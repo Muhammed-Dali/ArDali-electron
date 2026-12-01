@@ -120,8 +120,9 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
-            libevent-dev libseccomp-dev zlib1g-dev libssl-dev libpsl-dev pkg-config qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+            build-essential bubblewrap ca-certificates cmake curl ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
+            libevent-dev libseccomp-dev zlib1g-dev libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
             qt6-declarative-dev libglib2.0-dev
 
       - name: Checkout
@@ -241,15 +242,17 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl dpkg-dev file ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
-            libevent-dev libseccomp-dev zlib1g-dev libssl-dev libpsl-dev pkg-config qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+            build-essential bubblewrap ca-certificates cmake curl dpkg-dev file ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
+            libevent-dev libseccomp-dev zlib1g-dev libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
             qt6-declarative-dev libglib2.0-dev
 
       - name: Install Fedora build dependencies
         if: ${{ matrix.generator == 'RPM' }}
         run: |
           dnf install -y \
-            cmake curl ffmpeg-free gcc-c++ git gnupg2 make ninja-build nodejs python3 zstd openssl-devel libpsl-devel \
+            bubblewrap cmake curl ffmpeg-free gcc-c++ git gnupg2 make ninja-build nodejs python3 zstd \
+            sqlite-devel openssl-devel libpsl-devel libxcb-devel \
             libevent-devel libseccomp-devel zlib-devel binutils \
             pkgconf-pkg-config rpm-build file qt6-qtbase-devel qt6-qtimageformats \
             qt6-qtsvg-devel qt6-qtdeclarative-devel glib2-devel

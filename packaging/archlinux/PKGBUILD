@@ -79,6 +79,7 @@ makedepends=(
   'ninja'
   'nodejs'
   'python'
+  'wayland-protocols'
   'zstd'
 )
 provides=('dalinira')

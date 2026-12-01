@@ -62,8 +62,9 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake ffmpeg git ninja-build nodejs \
-            libssl-dev libpsl-dev pkg-config qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+            build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
+            libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
             qt6-declarative-dev libglib2.0-dev dbus
 
       - name: Install Fedora build dependencies
@@ -71,8 +72,8 @@ jobs:
         shell: bash
         run: |
           dnf install -y \
-            cmake ffmpeg-free gcc-c++ git ninja-build nodejs openssl-devel \
-            libpsl-devel pkgconf-pkg-config \
+            bubblewrap cmake ffmpeg-free gcc-c++ git ninja-build nodejs python3 \
+            sqlite-devel openssl-devel libpsl-devel libxcb-devel pkgconf-pkg-config \
             qt6-qtbase-devel qt6-qtimageformats qt6-qtsvg-devel \
             qt6-qtdeclarative-devel glib2-devel dbus
 
@@ -81,9 +82,9 @@ jobs:
         shell: bash
         run: |
           pacman -Syu --noconfirm --needed \
-            cmake ffmpeg git ninja nodejs openssl libpsl pkgconf \
-            qt6-base qt6-declarative qt6-imageformats qt6-svg glib2 libsecret \
-            dbus
+            bubblewrap cmake ffmpeg git ninja nodejs python sqlite openssl libpsl libxcb pkgconf \
+            qt6-base qt6-declarative qt6-imageformats qt6-svg qt6-wayland wayland-protocols libxkbcommon \
+            glib2 libsecret dbus
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
