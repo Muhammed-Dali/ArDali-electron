@@ -114,6 +114,8 @@ class PulseToolbarButton final : public QToolButton {
 
  private:
   void showQuickPopup();
+  void applyThemedIcon();
+  int iconLight_ = -1;  // -1 until first painted, then 0 (dark) or 1 (light) theme
 
   SongRecognitionService *service_ = nullptr;
   SongFinderSettings *settings_ = nullptr;

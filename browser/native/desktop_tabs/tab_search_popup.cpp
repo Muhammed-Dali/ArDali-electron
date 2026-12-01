@@ -3,12 +3,15 @@
 #include <QApplication>
 #include <QEvent>
 #include <QGraphicsDropShadowEffect>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QScreen>
 #include <QScrollBar>
+#include <QStyle>
 
 #include "browser_window.h"
 #include "browser_icons.h"
@@ -19,6 +22,11 @@
 namespace dalinira::desktop_tabs {
 
 namespace {
+
+bool popupUsesLightTheme() {
+  return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+         QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+}
 
 QString formatRelativeTime(const QDateTime &dt) {
   if (!dt.isValid()) return QString();
@@ -69,13 +77,6 @@ void TabSearchPopup::setupUi() {
 
   auto *card = new QWidget(this);
   card->setObjectName(QStringLiteral("tabSearchCard"));
-  card->setStyleSheet(QStringLiteral(
-      "#tabSearchCard {"
-      "  background-color: #26252b;"
-      "  border: 1px solid #3c3b45;"
-      "  border-radius: 12px;"
-      "}"
-  ));
 
   auto *cardLayout = new QVBoxLayout(card);
   cardLayout->setContentsMargins(0, 0, 0, 0);
@@ -84,17 +85,12 @@ void TabSearchPopup::setupUi() {
   // 1. Search Bar at Top
   auto *searchContainer = new QWidget(card);
   searchContainer->setObjectName(QStringLiteral("searchContainer"));
-  searchContainer->setStyleSheet(QStringLiteral(
-      "#searchContainer {"
-      "  background: transparent;"
-      "  border-bottom: 1px solid #36353f;"
-      "}"
-  ));
   auto *searchLayout = new QHBoxLayout(searchContainer);
   searchLayout->setContentsMargins(12, 10, 14, 10);
   searchLayout->setSpacing(10);
 
   auto *searchIcon = new QLabel(searchContainer);
+  searchIcon->setObjectName(QStringLiteral("tabSearchIcon"));
   searchIcon->setPixmap(BrowserIcons::icon(BrowserIcon::Search).pixmap(18, 18));
   searchIcon->setFixedSize(18, 18);
   searchLayout->addWidget(searchIcon);
@@ -102,24 +98,11 @@ void TabSearchPopup::setupUi() {
   searchEdit_ = new QLineEdit(searchContainer);
   searchEdit_->setObjectName(QStringLiteral("tabSearchInput"));
   searchEdit_->setPlaceholderText(I18n::text(QStringLiteral("tabsearch.placeholder")));
-  searchEdit_->setStyleSheet(QStringLiteral(
-      "#tabSearchInput {"
-      "  background: transparent;"
-      "  border: none;"
-      "  color: #f1f3f4;"
-      "  font-size: 13px;"
-      "  font-weight: 500;"
-      "  padding: 0px;"
-      "}"
-  ));
   searchLayout->addWidget(searchEdit_, 1);
 
   shortcutLabel_ = new QLabel(searchContainer);
   shortcutLabel_->setObjectName(QStringLiteral("tabSearchShortcutHint"));
   shortcutLabel_->hide();
-  shortcutLabel_->setStyleSheet(QStringLiteral(
-      "color: #9aa0a6; font-size: 11px; font-weight: 500; padding: 2px 6px; background: rgba(255, 255, 255, 0.06); border-radius: 4px;"
-  ));
   searchLayout->addWidget(shortcutLabel_);
 
   cardLayout->addWidget(searchContainer);
@@ -130,30 +113,9 @@ void TabSearchPopup::setupUi() {
   scrollArea_->setWidgetResizable(true);
   scrollArea_->setFrameShape(QFrame::NoFrame);
   scrollArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scrollArea_->setStyleSheet(QStringLiteral(
-      "#tabSearchScrollArea {"
-      "  background: transparent;"
-      "  border: none;"
-      "}"
-      "QScrollBar:vertical {"
-      "  border: none;"
-      "  background: transparent;"
-      "  width: 6px;"
-      "  margin: 2px 0 2px 0;"
-      "}"
-      "QScrollBar::handle:vertical {"
-      "  background: #50525b;"
-      "  min-height: 24px;"
-      "  border-radius: 3px;"
-      "}"
-      "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-      "  height: 0px;"
-      "}"
-  ));
 
   contentContainer_ = new QWidget(scrollArea_);
   contentContainer_->setObjectName(QStringLiteral("tabSearchContent"));
-  contentContainer_->setStyleSheet(QStringLiteral("#tabSearchContent { background: transparent; }"));
 
   contentLayout_ = new QVBoxLayout(contentContainer_);
   contentLayout_->setContentsMargins(6, 6, 6, 8);
@@ -166,6 +128,201 @@ void TabSearchPopup::setupUi() {
 
   connect(searchEdit_, &QLineEdit::textChanged, this, &TabSearchPopup::onSearchTextChanged);
   searchEdit_->installEventFilter(this);
+  refreshAppearance();
+}
+
+void TabSearchPopup::refreshAppearance() {
+  const bool light = popupUsesLightTheme();
+  if (auto *iconLbl = findChild<QLabel *>(QStringLiteral("tabSearchIcon"))) {
+    iconLbl->setPixmap(BrowserIcons::icon(BrowserIcon::Search).pixmap(18, 18));
+  }
+  if (light) {
+    setStyleSheet(QStringLiteral(
+        "#tabSearchCard {"
+        "  background-color: #ffffff;"
+        "  border: 1px solid #c7d1dc;"
+        "  border-radius: 12px;"
+        "}"
+        "#searchContainer {"
+        "  background: transparent;"
+        "  border-bottom: 1px solid #e1e6ec;"
+        "}"
+        "#tabSearchInput {"
+        "  background: transparent;"
+        "  border: none;"
+        "  color: #17212b;"
+        "  font-size: 13px;"
+        "  font-weight: 500;"
+        "  padding: 0px;"
+        "}"
+        "#tabSearchShortcutHint {"
+        "  color: #526274;"
+        "  font-size: 11px;"
+        "  font-weight: 500;"
+        "  padding: 2px 6px;"
+        "  background: #eef2f7;"
+        "  border-radius: 4px;"
+        "}"
+        "#tabSearchScrollArea, #tabSearchContent {"
+        "  background: transparent;"
+        "  border: none;"
+        "}"
+        "QScrollBar:vertical {"
+        "  border: none;"
+        "  background: transparent;"
+        "  width: 6px;"
+        "  margin: 2px 0 2px 0;"
+        "}"
+        "QScrollBar::handle:vertical {"
+        "  background: #b9c5d2;"
+        "  min-height: 24px;"
+        "  border-radius: 3px;"
+        "}"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+        "  height: 0px;"
+        "}"
+        "#tabSearchSectionHeader {"
+        "  color: #526274;"
+        "  font-size: 11px;"
+        "  font-weight: 600;"
+        "  padding: 6px 10px 4px 10px;"
+        "  text-transform: uppercase;"
+        "}"
+        "#tabSearchRow {"
+        "  background: transparent;"
+        "  border-radius: 8px;"
+        "}"
+        "#tabSearchRow:hover {"
+        "  background-color: rgba(25, 70, 110, 0.08);"
+        "}"
+        "#tabSearchRow[selected=\"true\"] {"
+        "  background-color: %1;"
+        "}"
+        "#tabSearchRow[selected=\"true\"]:hover {"
+        "  background-color: %2;"
+        "}"
+        "#tabSearchRowTitle {"
+        "  color: #17212b;"
+        "  font-size: 13px;"
+        "  font-weight: 500;"
+        "  background: transparent;"
+        "}"
+        "#tabSearchRowSub {"
+        "  color: #526274;"
+        "  font-size: 11px;"
+        "  background: transparent;"
+        "}"
+        "#tabSearchCloseBtn {"
+        "  color: #526274;"
+        "  background: transparent;"
+        "  border: none;"
+        "  border-radius: 4px;"
+        "  font-size: 11px;"
+        "  font-weight: bold;"
+        "}"
+        "#tabSearchCloseBtn:hover {"
+        "  background: rgba(25, 70, 110, 0.14);"
+        "  color: #101820;"
+        "}"
+    ).arg([&] {
+      QColor hl = QGuiApplication::palette().color(QPalette::Highlight);
+      if (!hl.isValid()) hl = QColor(QStringLiteral("#1873d1"));
+      return QStringLiteral("rgba(%1,%2,%3,0.14)").arg(hl.red()).arg(hl.green()).arg(hl.blue());
+    }(), [&] {
+      QColor hl = QGuiApplication::palette().color(QPalette::Highlight);
+      if (!hl.isValid()) hl = QColor(QStringLiteral("#1873d1"));
+      return QStringLiteral("rgba(%1,%2,%3,0.22)").arg(hl.red()).arg(hl.green()).arg(hl.blue());
+    }()));
+  } else {
+    setStyleSheet(QStringLiteral(
+        "#tabSearchCard {"
+        "  background-color: #26252b;"
+        "  border: 1px solid #3c3b45;"
+        "  border-radius: 12px;"
+        "}"
+        "#searchContainer {"
+        "  background: transparent;"
+        "  border-bottom: 1px solid #36353f;"
+        "}"
+        "#tabSearchInput {"
+        "  background: transparent;"
+        "  border: none;"
+        "  color: #f1f3f4;"
+        "  font-size: 13px;"
+        "  font-weight: 500;"
+        "  padding: 0px;"
+        "}"
+        "#tabSearchShortcutHint {"
+        "  color: #9aa0a6;"
+        "  font-size: 11px;"
+        "  font-weight: 500;"
+        "  padding: 2px 6px;"
+        "  background: rgba(255, 255, 255, 0.06);"
+        "  border-radius: 4px;"
+        "}"
+        "#tabSearchScrollArea, #tabSearchContent {"
+        "  background: transparent;"
+        "  border: none;"
+        "}"
+        "QScrollBar:vertical {"
+        "  border: none;"
+        "  background: transparent;"
+        "  width: 6px;"
+        "  margin: 2px 0 2px 0;"
+        "}"
+        "QScrollBar::handle:vertical {"
+        "  background: #50525b;"
+        "  min-height: 24px;"
+        "  border-radius: 3px;"
+        "}"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+        "  height: 0px;"
+        "}"
+        "#tabSearchSectionHeader {"
+        "  color: #9aa0a6;"
+        "  font-size: 11px;"
+        "  font-weight: 600;"
+        "  padding: 6px 10px 4px 10px;"
+        "  text-transform: uppercase;"
+        "}"
+        "#tabSearchRow {"
+        "  background: transparent;"
+        "  border-radius: 8px;"
+        "}"
+        "#tabSearchRow:hover {"
+        "  background-color: rgba(255, 255, 255, 0.08);"
+        "}"
+        "#tabSearchRow[selected=\"true\"] {"
+        "  background-color: rgba(255, 255, 255, 0.12);"
+        "}"
+        "#tabSearchRow[selected=\"true\"]:hover {"
+        "  background-color: rgba(255, 255, 255, 0.15);"
+        "}"
+        "#tabSearchRowTitle {"
+        "  color: #f1f3f4;"
+        "  font-size: 13px;"
+        "  font-weight: 500;"
+        "  background: transparent;"
+        "}"
+        "#tabSearchRowSub {"
+        "  color: #9aa0a6;"
+        "  font-size: 11px;"
+        "  background: transparent;"
+        "}"
+        "#tabSearchCloseBtn {"
+        "  color: #9aa0a6;"
+        "  background: transparent;"
+        "  border: none;"
+        "  border-radius: 4px;"
+        "  font-size: 11px;"
+        "  font-weight: bold;"
+        "}"
+        "#tabSearchCloseBtn:hover {"
+        "  background: rgba(255, 255, 255, 0.15);"
+        "  color: #ffffff;"
+        "}"
+    ));
+  }
 }
 
 void TabSearchPopup::setShortcutHint(const QString &text) {
@@ -174,6 +331,7 @@ void TabSearchPopup::setShortcutHint(const QString &text) {
 }
 
 void TabSearchPopup::showBelow(QWidget *anchorWidget) {
+  refreshAppearance();
   populateData();
   searchEdit_->clear();
   searchEdit_->setFocus();
@@ -248,9 +406,7 @@ void TabSearchPopup::populateData() {
   // Build Section: Açık Sekmeler
   if (!openItems.empty()) {
     openSectionHeader_ = new QLabel(I18n::text(QStringLiteral("tabsearch.open_tabs")), contentContainer_);
-    openSectionHeader_->setStyleSheet(QStringLiteral(
-        "color: #9aa0a6; font-size: 11px; font-weight: 600; padding: 6px 10px 4px 10px; text-transform: uppercase;"
-    ));
+    openSectionHeader_->setObjectName(QStringLiteral("tabSearchSectionHeader"));
     contentLayout_->addWidget(openSectionHeader_);
 
     for (auto &it : openItems) {
@@ -258,15 +414,6 @@ void TabSearchPopup::populateData() {
       row->setObjectName(QStringLiteral("tabSearchRow"));
       row->setCursor(Qt::PointingHandCursor);
       row->setFixedHeight(50);
-      row->setStyleSheet(QStringLiteral(
-          "#tabSearchRow {"
-          "  background: transparent;"
-          "  border-radius: 8px;"
-          "}"
-          "#tabSearchRow:hover {"
-          "  background-color: rgba(255, 255, 255, 0.08);"
-          "}"
-      ));
 
       auto *rowLayout = new QHBoxLayout(row);
       rowLayout->setContentsMargins(10, 4, 8, 4);
@@ -306,12 +453,12 @@ void TabSearchPopup::populateData() {
       }
 
       auto *titleLabel = new QLabel(it.title, titleRow);
-      titleLabel->setStyleSheet(QStringLiteral("color: #f1f3f4; font-size: 13px; font-weight: 500;"));
+      titleLabel->setObjectName(QStringLiteral("tabSearchRowTitle"));
       titleLabel->setText(fontMetrics().elidedText(it.title, Qt::ElideRight, 210));
       titleLayout->addWidget(titleLabel, 1, Qt::AlignVCenter);
 
       auto *subLabel = new QLabel(displaySubtitleForUrl(it.url), textCol);
-      subLabel->setStyleSheet(QStringLiteral("color: #9aa0a6; font-size: 11px;"));
+      subLabel->setObjectName(QStringLiteral("tabSearchRowSub"));
       subLabel->setText(fontMetrics().elidedText(subLabel->text(), Qt::ElideRight, 230));
 
       textLayout->addWidget(titleRow);
@@ -320,23 +467,10 @@ void TabSearchPopup::populateData() {
 
       // Close Button
       auto *closeBtn = new QToolButton(row);
+      closeBtn->setObjectName(QStringLiteral("tabSearchCloseBtn"));
       closeBtn->setText(QStringLiteral("✕"));
       closeBtn->setToolTip(I18n::text(QStringLiteral("tabsearch.close_tab")));
       closeBtn->setFixedSize(22, 22);
-      closeBtn->setStyleSheet(QStringLiteral(
-          "QToolButton {"
-          "  color: #9aa0a6;"
-          "  background: transparent;"
-          "  border: none;"
-          "  border-radius: 4px;"
-          "  font-size: 11px;"
-          "  font-weight: bold;"
-          "}"
-          "QToolButton:hover {"
-          "  background: rgba(255, 255, 255, 0.15);"
-          "  color: #ffffff;"
-          "}"
-      ));
 
       const QPointer<BrowserWindow> targetWin = it.window;
       const int targetIdx = it.tabIndex;
@@ -359,9 +493,7 @@ void TabSearchPopup::populateData() {
   // Build Section: Son Kapatılan
   if (!closedItems.empty()) {
     closedSectionHeader_ = new QLabel(I18n::text(QStringLiteral("tabsearch.recently_closed")), contentContainer_);
-    closedSectionHeader_->setStyleSheet(QStringLiteral(
-        "color: #9aa0a6; font-size: 11px; font-weight: 600; padding: 10px 10px 4px 10px; text-transform: uppercase;"
-    ));
+    closedSectionHeader_->setObjectName(QStringLiteral("tabSearchSectionHeader"));
     contentLayout_->addWidget(closedSectionHeader_);
 
     for (auto &it : closedItems) {
@@ -369,15 +501,6 @@ void TabSearchPopup::populateData() {
       row->setObjectName(QStringLiteral("tabSearchRow"));
       row->setCursor(Qt::PointingHandCursor);
       row->setFixedHeight(50);
-      row->setStyleSheet(QStringLiteral(
-          "#tabSearchRow {"
-          "  background: transparent;"
-          "  border-radius: 8px;"
-          "}"
-          "#tabSearchRow:hover {"
-          "  background-color: rgba(255, 255, 255, 0.08);"
-          "}"
-      ));
 
       auto *rowLayout = new QHBoxLayout(row);
       rowLayout->setContentsMargins(10, 4, 10, 4);
@@ -399,11 +522,11 @@ void TabSearchPopup::populateData() {
       textLayout->setSpacing(1);
 
       auto *titleLabel = new QLabel(it.title, textCol);
-      titleLabel->setStyleSheet(QStringLiteral("color: #f1f3f4; font-size: 13px; font-weight: 500;"));
+      titleLabel->setObjectName(QStringLiteral("tabSearchRowTitle"));
       titleLabel->setText(fontMetrics().elidedText(it.title, Qt::ElideRight, 250));
 
       auto *subLabel = new QLabel(displaySubtitleForUrl(it.url, it.time), textCol);
-      subLabel->setStyleSheet(QStringLiteral("color: #9aa0a6; font-size: 11px;"));
+      subLabel->setObjectName(QStringLiteral("tabSearchRowSub"));
       subLabel->setText(fontMetrics().elidedText(subLabel->text(), Qt::ElideRight, 250));
 
       textLayout->addWidget(titleLabel);
@@ -463,15 +586,9 @@ void TabSearchPopup::filterRows(const QString &query) {
 void TabSearchPopup::selectRow(int index) {
   if (selectedIndex_ >= 0 && selectedIndex_ < static_cast<int>(items_.size())) {
     if (auto *w = items_[selectedIndex_].rowWidget) {
-      w->setStyleSheet(QStringLiteral(
-          "#tabSearchRow {"
-          "  background: transparent;"
-          "  border-radius: 8px;"
-          "}"
-          "#tabSearchRow:hover {"
-          "  background-color: rgba(255, 255, 255, 0.08);"
-          "}"
-      ));
+      w->setProperty("selected", false);
+      w->style()->unpolish(w);
+      w->style()->polish(w);
     }
   }
 
@@ -479,15 +596,9 @@ void TabSearchPopup::selectRow(int index) {
 
   if (selectedIndex_ >= 0 && selectedIndex_ < static_cast<int>(items_.size())) {
     if (auto *w = items_[selectedIndex_].rowWidget) {
-      w->setStyleSheet(QStringLiteral(
-          "#tabSearchRow {"
-          "  background-color: rgba(255, 255, 255, 0.12);"
-          "  border-radius: 8px;"
-          "}"
-          "#tabSearchRow:hover {"
-          "  background-color: rgba(255, 255, 255, 0.15);"
-          "}"
-      ));
+      w->setProperty("selected", true);
+      w->style()->unpolish(w);
+      w->style()->polish(w);
       scrollArea_->ensureWidgetVisible(w);
     }
   }

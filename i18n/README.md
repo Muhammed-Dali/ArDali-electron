@@ -1,7 +1,7 @@
 # DaliNira Browser i18n
 
-This directory holds the single localization catalog shared by both rendering
-engines (Chromium and WebKit). There are no engine-specific translations.
+This directory holds DaliNira's single localization catalog (DaliNira's
+interface around its one engine, Mozilla Gecko).
 
 ```
 i18n/
@@ -24,13 +24,13 @@ i18n/
   must not pass literal fallbacks to `I18n::text`.
 - **Placeholders are preserved exactly** (`%1`, `%2`, `%s`, `{name}`), as are
   leading/trailing spaces, line breaks and markup tags in `*_html` keys.
-- **Proper names stay as they are**: DaliNira, Chromium, WebKit, Pulse,
+- **Proper names stay as they are**: DaliNira, Gecko, Firefox, Mozilla, Pulse,
   PipeWire, YouTube, DeepL, LibreTranslate, protocol names and URLs.
 - **Browser chrome is always left-to-right.** Arabic text is shaped naturally
   inside each widget, but the application layout direction stays
   `Qt::LeftToRight` and internal pages declare `dir="ltr"`: toolbar, tab strip,
-  menus, Settings and New Tab never mirror. `direction` in `languages.json`
-  is text metadata only.
+  menus, the Settings sidebar and New Tab keep their positions. Web app
+  panels and their Settings content use the locale's direction locally.
 
 ## Runtime
 

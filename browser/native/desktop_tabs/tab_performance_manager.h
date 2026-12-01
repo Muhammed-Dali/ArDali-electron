@@ -57,7 +57,7 @@ enum class DiscardPolicyRequirement {
  * @brief Tab sleeping mode (one policy for both engines).
  *
  * Two stages. Light sleep (Frozen) restricts a background page in place: no
- * rendering, timers stopped (Chromium) or throttled (WebKit), and the page,
+ * rendering, timers and events suspended, and the page,
  * its form input, scroll position and history stay in memory, so waking needs
  * no reload. Full sleep
  * (Discarded) releases the page's renderer / web process; waking restores it
@@ -134,6 +134,7 @@ class TabPerformanceManager : public QObject {
   static constexpr int kBalancedFullSleepFactor = 4;
   // How long the unsaved-input check before light sleep may take.
   static constexpr int kUnsavedInputCheckTimeoutMs = 2000;
+  static constexpr int kLifecycleTransitionTimeoutMs = 5000;
   static constexpr int kMaxDiscardPerEvaluation = 2;                           // Rate limiting burst max
   static constexpr int kReadyDeadlineDispatchMs = 1;
   static constexpr int kMinimumDeadlineRetryMs = 1000;
@@ -195,7 +196,8 @@ class TabPerformanceManager : public QObject {
   /// Verifies that targetState is not more aggressive than Qt's recommendedState.
   bool isAggressiveStatePermitted(TabManager::TabId id, TabLifecycleState targetState) const;
 
-  // Phase 2B & 2C: Freeze, Discard & Restore
+  // true means the transition was accepted (and may still be pending).
+  // State, counters and completion signals change only when it is reached.
   bool canFreeze(TabManager::TabId id) const;
   bool freezeTab(TabManager::TabId id);
   bool canDiscard(TabManager::TabId id) const;
@@ -215,7 +217,7 @@ class TabPerformanceManager : public QObject {
   bool wakeTab(TabManager::TabId id);
   // Sleeps every other eligible tab of the window; pinned tabs and tabs the
   // automatic policy protects (media unless allowed, never-sleep sites,
-  // unsaved forms) are left awake. Returns how many tabs went to sleep.
+  // unsaved forms) are left awake. Returns how many requests were accepted.
   int sleepOtherTabs(QObject *ownerWindow, TabManager::TabId keep);
   QList<TabManager::TabId> sleepingTabs() const;
 
@@ -251,6 +253,7 @@ class TabPerformanceManager : public QObject {
   void tabRecentlyAudibleChanged(TabManager::TabId id, bool audible);
   void tabRecommendedStateChanged(TabManager::TabId id, dalinira::TabLifecycleState state);
   void tabLifecycleStateChanged(TabManager::TabId id, dalinira::TabLifecycleState state);
+  void tabLifecycleTransitionFailed(TabManager::TabId id, dalinira::TabLifecycleState target);
   void tabFrozen(TabManager::TabId id);
   void tabResumed(TabManager::TabId id);
   void tabAboutToSleep(TabManager::TabId id);
@@ -290,15 +293,37 @@ class TabPerformanceManager : public QObject {
   // Unsaved input (typed form values) is checked in the page just before light
   // sleep, through the engine adapter; the answer holds until the tab is shown
   // or navigates again (a hidden page cannot be typed into).
-  enum class UnsavedInputCheck { NotChecked, Pending, Checked };
+  enum class UnsavedInputCheck { NotChecked, Pending, Checked, Unknown };
   void requestUnsavedInputCheck(TabManager::TabId id);
   void resetUnsavedInputCheck(TabManager::TabId id);
   QHash<TabManager::TabId, UnsavedInputCheck> unsavedInputChecks_;
   QHash<TabManager::TabId, quint64> unsavedInputRequestSerial_;
   quint64 unsavedInputSerial_ = 0;
   bool applySleep(TabManager::TabId id, bool manual);
+  struct PendingTransition {
+    quint64 serial;
+    TabLifecycleState target;
+    TabLifecycleState origin;
+    bool manual;
+    QPointer<TabLifecycleAdapter> page;
+    quint64 watchdogSerial = 0;
+    bool awaitingConfirmation = false;
+  };
+  bool requestTransition(TabManager::TabId id, TabLifecycleState target, bool manual = false);
+  void armTransitionTimeout(TabManager::TabId id, quint64 serial);
+  void finishTransition(TabManager::TabId id, quint64 serial, bool reached);
+  void cancelTransition(TabManager::TabId id, bool sleepingOnly = false);
+  QHash<TabManager::TabId, PendingTransition> pendingTransitions_;
+  quint64 transitionSerial_ = 0;
   void recomputeProtectedReasons(TabPerformanceMetadata &meta, const TabManager::TabRecord *record);
   bool isLifecycleEligible(const TabManager::TabRecord *record) const;
+  // The tab's engine has a mechanism for `state`; the policy neither offers
+  // nor attempts a state it lacks (Gecko has none today).
+  bool engineSupportsState(TabManager::TabId id, TabLifecycleState state) const;
+  // A transition the engine refused is retried after kMinimumDeadlineRetryMs,
+  // not on every 1 ms dispatch while the tab stays due.
+  int64_t refusalBackoffRemainingMs(TabManager::TabId id, int64_t now) const;
+  void noteEngineRefusal(TabManager::TabId id);
   void scheduleNextDeadlineCheck();
 
   TabManager *tabManager_ = nullptr;
@@ -326,6 +351,7 @@ class TabPerformanceManager : public QObject {
   QHash<TabManager::TabId, bool> explicitFormDirty_;
   QHash<TabManager::TabId, bool> explicitPermissionPrompt_;
   QHash<TabManager::TabId, bool> explicitPageDialog_;
+  QHash<TabManager::TabId, int64_t> lifecycleRetryAfterMs_;
 };
 
 } // namespace dalinira

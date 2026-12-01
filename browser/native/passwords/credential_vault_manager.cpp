@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCryptographicHash>
 #include <QMutexLocker>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -16,6 +17,7 @@
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include "device_keyring.h"
 #include "i18n/i18n.h"
 
 namespace {
@@ -43,7 +45,15 @@ bool validEnvelope(const QByteArray &bytes) { const QJsonObject root = QJsonDocu
 
 CredentialVaultManager::CredentialVaultManager(const QString &dataDirectory, QObject *parent)
     : QObject(parent), dataDirectory_(dataDirectory), indexPath_(dataDirectory + QStringLiteral("/credential-vault/vault-index.json")) {
-  loadIndex();
+  profileTag_ = QString::fromLatin1(QCryptographicHash::hash(
+      QByteArrayLiteral("dalinira-keyring-profile-v1:") + QFileInfo(dataDirectory).absoluteFilePath().toUtf8(),
+      QCryptographicHash::Sha256).toHex().left(32));
+  indexHealthy_ = loadIndex();
+}
+
+void CredentialVaultManager::applyKeyringContext(Entry *candidate) const {
+  if (candidate && candidate->vault)
+    candidate->vault->setKeyringContext(I18n::text(QStringLiteral("passwords.keyring_label")).arg(candidate->name), profileTag_);
 }
 
 bool CredentialVaultManager::setError(const QString &error) const { lastError_ = error; return false; }
@@ -71,7 +81,7 @@ bool CredentialVaultManager::loadIndex() {
     if (id.isEmpty() || name.isEmpty() || entries_.size() >= kMaxVaults) return false;
     auto *vault = new CredentialVault(dataDirectory_, this, legacy ? QString{} : id);
     if (timeProvider_) vault->setTimeProviderForTesting(timeProvider_);
-    entries_.append({id, name, vault, legacy}); attach(&entries_.last()); return true;
+    entries_.append({id, name, vault, legacy}); attach(&entries_.last()); applyKeyringContext(&entries_.last()); return true;
   };
   QFile file(indexPath_);
   if (file.exists()) {
@@ -184,10 +194,12 @@ void CredentialVaultManager::setTimeProviderForTesting(std::function<qint64()> p
 
 bool CredentialVaultManager::create(const QString &masterPassword) { return createVault(I18n::text(QStringLiteral("passwords.default_vault_name")), masterPassword); }
 bool CredentialVaultManager::createVault(const QString &rawName, const QString &masterPassword, QString *id) {
+  QMutexLocker listLock(&vaultListMutex_);
   const QString name = normalizedName(rawName); if (name.isEmpty() || entries_.size() >= kMaxVaults) return setError(QStringLiteral("invalid-vault-name"));
   for (const Entry &candidate : entries_) if (candidate.name.compare(name, Qt::CaseInsensitive) == 0) return setError(QStringLiteral("duplicate-vault-name"));
   const QString vaultId = QUuid::createUuid().toString(QUuid::WithoutBraces); auto *vault = new CredentialVault(dataDirectory_, this, vaultId);
   if (timeProvider_) vault->setTimeProviderForTesting(timeProvider_);
+  vault->setKeyringContext(I18n::text(QStringLiteral("passwords.keyring_label")).arg(name), profileTag_);
   if (!vault->create(masterPassword)) { lastError_ = vault->lastError(); vault->deleteLater(); return false; }
   entries_.append({vaultId, name, vault, false}); attach(&entries_.last()); activeId_ = vaultId;
   if (!persistIndex()) { vault->reset(); entries_.removeLast(); return false; }
@@ -200,8 +212,17 @@ bool CredentialVaultManager::unlockVault(const QString &id, const QString &maste
 QString CredentialVaultManager::owningVaultId(const QString &recordId) const { QString vaultId, localId; if (splitId(recordId, &vaultId, &localId) && entry(vaultId)) return vaultId; return entry(activeId_) ? activeId_ : QString{}; }
 void CredentialVaultManager::lock() { clearSensitiveAuthorization(); for (Entry &candidate : entries_) candidate.vault->lock(); }
 void CredentialVaultManager::lockVault(const QString &id) { clearSensitiveAuthorization(id); if (Entry *candidate = entry(id)) candidate->vault->lock(); }
-bool CredentialVaultManager::deleteVault(const QString &id) { Entry *candidate = entry(id); if (!candidate) return setError(QStringLiteral("vault-not-found")); if (!candidate->vault->reset()) { lastError_ = candidate->vault->lastError(); return false; } clearSensitiveAuthorization(id); const int index = int(candidate - entries_.data()); candidate->vault->deleteLater(); entries_.removeAt(index); if (activeId_ == id) activeId_ = entries_.isEmpty() ? QString{} : entries_.front().id; if (!persistIndex()) return false; emit changed(); return true; }
+bool CredentialVaultManager::deleteVault(const QString &id) { QMutexLocker listLock(&vaultListMutex_); Entry *candidate = entry(id); if (!candidate) return setError(QStringLiteral("vault-not-found")); if (!candidate->vault->reset()) { lastError_ = candidate->vault->lastError(); return false; } clearSensitiveAuthorization(id); const int index = int(candidate - entries_.data()); candidate->vault->deleteLater(); entries_.removeAt(index); if (activeId_ == id) activeId_ = entries_.isEmpty() ? QString{} : entries_.front().id; if (!persistIndex()) return false; emit changed(); return true; }
 bool CredentialVaultManager::clearActiveVault() { Entry *candidate = activeEntry(); if (!candidate || candidate->vault->isLocked()) return setError(QStringLiteral("vault-locked")); for (const CredentialMetadata &record : candidate->vault->list()) if (!candidate->vault->remove(record.id)) { lastError_ = candidate->vault->lastError(); return false; } return true; }
+bool CredentialVaultManager::exportAuthorizedBackup(const QString &filePath, const QString &backupPassword) const {
+  if (isLocked()) return setError(QStringLiteral("backup-authorization-expired"));
+  for (const Entry &candidate : entries_) {
+    if (!hasSensitiveAuthorization(candidate.id))
+      return setError(QStringLiteral("backup-authorization-expired"));
+  }
+  return exportBackup(filePath, backupPassword);
+}
+
 bool CredentialVaultManager::exportBackup(const QString &filePath, const QString &backupPassword) const {
   if (filePath.isEmpty() || !CredentialVault::isStrongMasterPassword(backupPassword)) return setError(QStringLiteral("weak-backup-password"));
   QJsonArray vaults;
@@ -228,6 +249,7 @@ bool CredentialVaultManager::exportBackup(const QString &filePath, const QString
   QSaveFile target(filePath); const QByteArray output = QJsonDocument(archive).toJson(QJsonDocument::Compact); const bool written = target.open(QIODevice::WriteOnly) && target.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && target.write(output) == output.size() && target.commit(); QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner); wipe(&ciphertext); wipe(&tag); return written ? true : setError(QStringLiteral("backup-write-failed"));
 }
 bool CredentialVaultManager::importBackup(const QString &filePath, const QString &backupPassword, QStringList *importedVaultNames) {
+  QMutexLocker listLock(&vaultListMutex_);
   if (importedVaultNames) importedVaultNames->clear();
   if (!CredentialVault::isStrongMasterPassword(backupPassword)) return setError(QStringLiteral("weak-backup-password"));
   QFile source(filePath); if (!source.open(QIODevice::ReadOnly) || source.size() <= 0 || source.size() > kMaxBackupBytes) return setError(QStringLiteral("backup-read-failed"));
@@ -243,6 +265,7 @@ bool CredentialVaultManager::importBackup(const QString &filePath, const QString
     if (duplicate || bytes.isEmpty() || bytes.size() > 16 * 1024 * 1024 || !validEnvelope(bytes)) continue;
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces); const QString path = dataDirectory_ + QStringLiteral("/credential-vault/vaults/") + id; QDir().mkpath(path); QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner); QSaveFile target(path + QStringLiteral("/vault-v2.json")); if (!target.open(QIODevice::WriteOnly) || !target.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) || target.write(bytes) != bytes.size() || !target.commit()) { for (const Entry &created : imported) QDir(dataDirectory_ + QStringLiteral("/credential-vault/vaults/") + created.id).removeRecursively(); return setError(QStringLiteral("backup-import-write-failed")); } QFile::setPermissions(path + QStringLiteral("/vault-v2.json"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     auto *vault = new CredentialVault(dataDirectory_, this, id);
+    vault->setKeyringContext(I18n::text(QStringLiteral("passwords.keyring_label")).arg(name), profileTag_);
     const QJsonObject importedEnvelope = QJsonDocument::fromJson(bytes).object();
     const bool deviceBound = importedEnvelope.value(QStringLiteral("schemaVersion")).toInt() >= 3 &&
         importedEnvelope.value(QStringLiteral("deviceBinding")).toString() == QLatin1String("secret-service");
@@ -271,6 +294,9 @@ bool CredentialVaultManager::saveToVault(const QString &id, const CredentialSecr
 bool CredentialVaultManager::update(const QString &id, const CredentialSecret &secret) { QString vaultId, recordId; if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; } Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->update(recordId, secret); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
 bool CredentialVaultManager::changeMasterPassword(const QString &currentPassword, const QString &nextPassword) { Entry *candidate = activeEntry(); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->changeMasterPassword(currentPassword, nextPassword); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
 bool CredentialVaultManager::remove(const QString &id) { QString vaultId, recordId; if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; } Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->remove(recordId); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
+bool CredentialVaultManager::hasRecoveryKey(const QString &vaultId) const { const Entry *candidate = entry(vaultId); return candidate && candidate->vault && candidate->vault->hasRecoveryKey(); }
+bool CredentialVaultManager::createRecoveryKey(const QString &vaultId, QString *recoveryKey) { Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); lastError_.clear(); const bool ok = candidate->vault->createRecoveryKey(recoveryKey); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
+bool CredentialVaultManager::resetMasterPasswordWithRecoveryKey(const QString &vaultId, const QString &recoveryKey, const QString &nextPassword) { Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); lastError_.clear(); const bool ok = candidate->vault->resetMasterPasswordWithRecoveryKey(recoveryKey, nextPassword); if (!ok) lastError_ = candidate->vault->lastError(); else clearSensitiveAuthorization(vaultId); return ok; }
 bool CredentialVaultManager::reset() { return deleteVault(activeId_); }
 QVector<CredentialMetadata> CredentialVaultManager::list() const { const Entry *candidate = activeEntry(); if (!candidate) return {}; QVector<CredentialMetadata> result = candidate->vault->list(); for (CredentialMetadata &record : result) { record.id = namespacedId(candidate->id, record.id); record.vaultId = candidate->id; record.vaultName = candidate->name; } return result; }
 bool CredentialVaultManager::reveal(const QString &id, CredentialSecret *secret) const { QString vaultId, recordId; if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; } const Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->reveal(recordId, secret); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
@@ -302,4 +328,29 @@ bool CredentialVaultManager::hasMatchingCredential(const QUrl &url) const {
     }
   }
   return false;
+}
+
+int CredentialVaultManager::sweepOrphanedKeyringItems() {
+  QMutexLocker listLock(&vaultListMutex_);
+  // A vault index that failed to load would make every key look orphaned.
+  if (!indexHealthy_ || profileTag_.isEmpty()) return -1;
+  QStringList known;
+  bool legacyVault = false;
+  for (const Entry &candidate : entries_) {
+    if (candidate.legacyStorage) legacyVault = true;
+    else known.append(candidate.id);
+  }
+  QStringList ids;
+  if (!DeviceKeyring::listProfileKeyIds(profileTag_, &ids)) return -1;
+  static const QRegularExpression vaultKey(QStringLiteral(
+      "^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})-([0-9a-f]{32}|nosalt)$"));
+  static const QRegularExpression legacyKey(QStringLiteral("^primary-([0-9a-f]{32}|nosalt)$"));
+  int removed = 0;
+  for (const QString &keyId : ids) {
+    const QRegularExpressionMatch match = vaultKey.match(keyId);
+    const bool orphan = match.hasMatch() ? !known.contains(match.captured(1))
+                                         : legacyKey.match(keyId).hasMatch() && !legacyVault;
+    if (orphan && DeviceKeyring::clearProfileSecret(keyId, profileTag_)) ++removed;
+  }
+  return removed;
 }

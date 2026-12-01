@@ -42,6 +42,33 @@ class MockKeyringProvider : public DeviceKeyring::Provider {
     if (!available) return false;
     ++clearCalls;
     storage.remove(vaultKeyId);
+    tags.remove(vaultKeyId);
+    labels.remove(vaultKeyId);
+    return true;
+  }
+  // Item attributes beyond vault_id (keyring labels, owning profile).
+  bool listSucceeds = true;
+  QMap<QString, QString> tags;
+  QMap<QString, QString> labels;
+  bool storeSecretWithContext(const QString &vaultKeyId, const QByteArray &secret,
+                              const QString &label, const QString &profileTag) override {
+    if (!storeSecret(vaultKeyId, secret)) return false;
+    tags[vaultKeyId] = profileTag;
+    labels[vaultKeyId] = label;
+    return true;
+  }
+  bool listProfileKeyIds(const QString &profileTag, QStringList *ids) override {
+    if (!available || !listSucceeds || !ids) return false;
+    ids->clear();
+    for (auto it = tags.cbegin(); it != tags.cend(); ++it)
+      if (it.value() == profileTag && storage.contains(it.key())) ids->append(it.key());
+    return true;
+  }
+  bool clearProfileSecret(const QString &vaultKeyId, const QString &profileTag) override {
+    if (!available || tags.value(vaultKeyId) != profileTag || !storage.contains(vaultKeyId)) return false;
+    storage.remove(vaultKeyId);
+    tags.remove(vaultKeyId);
+    labels.remove(vaultKeyId);
     return true;
   }
 };
@@ -49,6 +76,23 @@ class MockKeyringProvider : public DeviceKeyring::Provider {
 
 int main() {
   std::cout << "Starting DaliNira Credential Vault Security & Keyring Test Suite..." << std::endl;
+
+  // 0. A test never writes to the user's real Secret Service (CTest runs every
+  // test through scripts/isolated-test-run.py, which keeps the session bus).
+  {
+    std::cout << "[RUN] Real keyring is unreachable in an isolated test run" << std::endl;
+    if (DeviceKeyring::isIsolatedTestRun()) {
+      assert(!DeviceKeyring::isAvailable());
+      assert(!DeviceKeyring::storeSecret(QStringLiteral("must-not-reach-real-keyring"), QByteArrayLiteral("x")));
+      QTemporaryDir root; assert(root.isValid());
+      CredentialVault vault(root.path());
+      assert(vault.create(QStringLiteral("IsolatedMaster#2026")));
+      assert(!vault.isDeviceBound() && vault.deviceBinding() == QStringLiteral("none"));
+      std::cout << "[PASS] Real keyring is unreachable in an isolated test run" << std::endl;
+    } else {
+      std::cout << "[WARN] not run through scripts/isolated-test-run.py: vaults below without a mock keyring may reach the real keyring" << std::endl;
+    }
+  }
 
   // 1. Basic Vault Operations & Ciphertext-at-Rest Security Invariants
   {
@@ -393,12 +437,20 @@ int main() {
     const QString backupPassword = QStringLiteral("BackupPassword#2026");
     multi.lockVault(personalId);
     assert(multi.exportBackup(backupPath, backupPassword));
+    const QString authorizedPath = multiRoot.path() + QStringLiteral("/authorized.dalinira-vault-backup");
+    assert(multi.authorizeSensitiveAction(personalId, master));
+    assert(!multi.exportAuthorizedBackup(authorizedPath, backupPassword));
+    assert(!QFile::exists(authorizedPath));
+    assert(multi.authorizeSensitiveAction(workId, changedMaster));
+    assert(multi.exportAuthorizedBackup(authorizedPath, backupPassword));
+    assert(QFile::exists(authorizedPath));
     QFile backupFile(backupPath); assert(backupFile.open(QIODevice::ReadOnly)); const QByteArray backupBytes = backupFile.readAll(); assert(!backupBytes.contains("personal-secret") && !backupBytes.contains("work-secret"));
     QTemporaryDir restoredRoot;
     {
       CredentialVaultManager restored(restoredRoot.path()); QStringList imported;
       assert(!restored.importBackup(backupPath, QStringLiteral("WrongBackup#2026"), &imported));
       assert(restored.importBackup(backupPath, backupPassword, &imported) && imported.size() == 2 && restored.vaults().size() == 2);
+      assert(restored.isLocked() && restored.list().isEmpty());
     }
     // Genuine restart-equivalent reload: imported device secrets must be found
     // by their canonical salted ids rather than an in-memory cache.
@@ -479,13 +531,209 @@ int main() {
     assert(manager.authorizeSensitiveAction(secondId, QStringLiteral("SecondMaster#2026")));
     assert(manager.hasSensitiveAuthorization(secondId));
     assert(!manager.hasSensitiveAuthorization(firstId));
+    const QString expiredPath = managerRoot.filePath(QStringLiteral("expired.dalinira-vault-backup"));
+    const QString backupPassword = QStringLiteral("BackupPassword#2026");
+    assert(manager.authorizeSensitiveAction(firstId, QStringLiteral("FirstMaster#2026")));
     clock += 60001;
     assert(!manager.hasSensitiveAuthorization(secondId));
+    assert(!manager.exportAuthorizedBackup(expiredPath, backupPassword));
+    assert(manager.lastError() == QStringLiteral("backup-authorization-expired"));
+    assert(!QFile::exists(expiredPath));
     assert(manager.authorizeSensitiveAction(secondId, QStringLiteral("SecondMaster#2026")));
+    assert(manager.authorizeSensitiveAction(firstId, QStringLiteral("FirstMaster#2026")));
     manager.lockVault(secondId);
     assert(!manager.hasSensitiveAuthorization(secondId));
+    assert(!manager.exportAuthorizedBackup(expiredPath, backupPassword));
+    assert(!QFile::exists(expiredPath));
     DeviceKeyring::resetCustomProviderForTesting();
     std::cout << "[PASS] Keyed origin index and sensitive authorization" << std::endl;
+  }
+
+  // Recovery key: forgot master password.
+  {
+    std::cout << "[RUN] Recovery key resets a forgotten master password" << std::endl;
+    auto mockKeyring = std::make_shared<MockKeyringProvider>();
+    DeviceKeyring::setCustomProviderForTesting(mockKeyring);
+    QTemporaryDir root; assert(root.isValid());
+    const QString master = QStringLiteral("ForgottenMaster#2026");
+    const QString next = QStringLiteral("BrandNewMaster#2026");
+    QString recoveryKey;
+    {
+      CredentialVault vault(root.path());
+      assert(vault.create(master));
+      assert(vault.isDeviceBound());
+      assert(!vault.hasRecoveryKey());
+      assert(vault.save({QStringLiteral("https://recover.example"), QStringLiteral("ada"), QStringLiteral("KeptSecret#1"), QString{}}));
+      assert(vault.createRecoveryKey(&recoveryKey));
+      assert(recoveryKey.size() == 39 && recoveryKey.count(QLatin1Char('-')) == 7);
+      assert(CredentialVault::normalizedRecoveryKey(recoveryKey).size() == 32);
+      assert(vault.hasRecoveryKey());
+      // The recovery key is never stored in clear text.
+      QFile file(root.filePath(QStringLiteral("credential-vault/vault-v2.json"))); assert(file.open(QIODevice::ReadOnly));
+      const QByteArray bytes = file.readAll();
+      assert(!bytes.contains(recoveryKey.toLatin1()) && !bytes.contains(CredentialVault::normalizedRecoveryKey(recoveryKey).toLatin1()));
+      vault.lock();
+      QString unlockedKey;
+      assert(!vault.createRecoveryKey(&unlockedKey) && vault.lastError() == QStringLiteral("vault-locked") && unlockedKey.isEmpty());
+    }
+    {
+      // A fresh instance (browser restart, vault locked) still knows it has one.
+      CredentialVault vault(root.path());
+      assert(vault.isLocked() && vault.hasRecoveryKey());
+      assert(!vault.resetMasterPasswordWithRecoveryKey(QStringLiteral("not-a-key"), next));
+      assert(vault.lastError() == QStringLiteral("invalid-recovery-key") && vault.failedUnlockAttempts() == 0);
+      assert(!vault.resetMasterPasswordWithRecoveryKey(recoveryKey, QStringLiteral("weak")));
+      assert(vault.lastError() == QStringLiteral("weak-master-password"));
+      // A well-formed key of another vault counts as a failed attempt.
+      QString wrong = QStringLiteral("AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA");
+      if (CredentialVault::normalizedRecoveryKey(wrong) == CredentialVault::normalizedRecoveryKey(recoveryKey)) wrong.replace(0, 1, QStringLiteral("B"));
+      assert(!vault.resetMasterPasswordWithRecoveryKey(wrong, next));
+      assert(vault.lastError() == QStringLiteral("invalid-recovery-key") && vault.failedUnlockAttempts() == 1 && vault.isLocked());
+      vault.resetFailedUnlockAttempts();
+      // Keyring missing: nothing changes.
+      mockKeyring->available = false;
+      assert(!vault.resetMasterPasswordWithRecoveryKey(recoveryKey, next) && vault.lastError() == QStringLiteral("keyring-unavailable"));
+      mockKeyring->available = true;
+      const QString oldKeyringId = vault.canonicalKeyringId();
+      // Lower case, no dashes, spaces: accepted.
+      const QString typed = CredentialVault::normalizedRecoveryKey(recoveryKey).toLower().insert(8, QLatin1Char(' '));
+      assert(vault.resetMasterPasswordWithRecoveryKey(typed, next));
+      assert(!vault.isLocked());
+      assert(vault.list().size() == 1);
+      CredentialSecret secret; assert(vault.reveal(vault.list().front().id, &secret) && secret.password == QStringLiteral("KeptSecret#1"));
+      // The device secret moved to the new salt's keyring entry.
+      assert(!mockKeyring->storage.contains(oldKeyringId) && mockKeyring->storage.contains(vault.canonicalKeyringId()));
+      assert(mockKeyring->storage.size() == 1);
+      vault.lock();
+      assert(!vault.unlock(master) && vault.lastError() == QStringLiteral("invalid-master-password"));
+      vault.resetFailedUnlockAttempts();
+      assert(vault.unlock(next));
+      // The new master password must differ from the current one, in both flows.
+      assert(!vault.changeMasterPassword(next, next) && vault.lastError() == QStringLiteral("same-master-password"));
+      vault.lock();
+      assert(!vault.resetMasterPasswordWithRecoveryKey(recoveryKey, next));
+      assert(vault.lastError() == QStringLiteral("same-master-password"));
+      assert(vault.isLocked() && vault.failedUnlockAttempts() == 0);
+      assert(vault.unlock(next));
+      // A master password change keeps the recovery key valid.
+      const QString third = QStringLiteral("ThirdMaster#2026");
+      assert(vault.changeMasterPassword(next, third));
+      vault.lock();
+      assert(vault.resetMasterPasswordWithRecoveryKey(recoveryKey, next));
+      // Replacing the key: only the new one works.
+      QString replaced;
+      assert(vault.createRecoveryKey(&replaced) && replaced != recoveryKey);
+      vault.lock();
+      assert(!vault.resetMasterPasswordWithRecoveryKey(recoveryKey, third) && vault.lastError() == QStringLiteral("invalid-recovery-key"));
+      vault.resetFailedUnlockAttempts();
+      assert(vault.resetMasterPasswordWithRecoveryKey(replaced, third));
+      recoveryKey = replaced;
+      vault.lock();
+    }
+    {
+      // A tampered recovery wrap fails closed; the master password still opens the vault.
+      const QString path = root.filePath(QStringLiteral("credential-vault/vault-v2.json"));
+      QFile file(path); assert(file.open(QIODevice::ReadOnly));
+      QJsonObject envelope = QJsonDocument::fromJson(file.readAll()).object(); file.close();
+      QByteArray wrapped = QByteArray::fromBase64(envelope.value(QStringLiteral("recoveryWrappedKey")).toString().toLatin1());
+      assert(wrapped.size() == 32); wrapped[3] = char(wrapped[3] ^ 0x5a);
+      envelope.insert(QStringLiteral("recoveryWrappedKey"), QString::fromLatin1(wrapped.toBase64()));
+      QFile::remove(path + QStringLiteral(".bak"));
+      assert(file.open(QIODevice::WriteOnly | QIODevice::Truncate)); file.write(QJsonDocument(envelope).toJson(QJsonDocument::Compact)); file.close();
+      CredentialVault vault(root.path());
+      assert(!vault.resetMasterPasswordWithRecoveryKey(recoveryKey, master) && vault.lastError() == QStringLiteral("invalid-recovery-key"));
+      vault.resetFailedUnlockAttempts();
+      assert(vault.unlock(QStringLiteral("ThirdMaster#2026")) && vault.list().size() == 1);
+    }
+    {
+      // No recovery key: reported, and a locked vault can still be deleted.
+      QTemporaryDir managerRoot;
+      CredentialVaultManager manager(managerRoot.path());
+      QString plainId, keyedId;
+      assert(manager.createVault(QStringLiteral("Plain"), master, &plainId));
+      assert(manager.createVault(QStringLiteral("Keyed"), master, &keyedId));
+      QString managerKey;
+      assert(manager.createRecoveryKey(keyedId, &managerKey));
+      manager.lock();
+      assert(!manager.hasRecoveryKey(plainId) && manager.hasRecoveryKey(keyedId));
+      assert(!manager.resetMasterPasswordWithRecoveryKey(plainId, managerKey, next) && manager.lastError() == QStringLiteral("no-recovery-key"));
+      assert(manager.resetMasterPasswordWithRecoveryKey(keyedId, managerKey, next));
+      assert(!manager.isVaultLocked(keyedId) && manager.isVaultLocked(plainId));
+      assert(manager.deleteVault(plainId));
+      assert(manager.vaults().size() == 1 && manager.vaults().front().id == keyedId);
+      assert(!QFileInfo::exists(managerRoot.filePath(QStringLiteral("credential-vault/vaults/") + plainId + QStringLiteral("/vault-v2.json"))));
+    }
+    DeviceKeyring::resetCustomProviderForTesting();
+    std::cout << "[PASS] Recovery key resets a forgotten master password" << std::endl;
+  }
+
+  // Keyring item label + profile tag, and the orphan sweep.
+  {
+    std::cout << "[RUN] Keyring labels and orphaned-key sweep" << std::endl;
+    auto mockKeyring = std::make_shared<MockKeyringProvider>();
+    DeviceKeyring::setCustomProviderForTesting(mockKeyring);
+    QTemporaryDir root, otherRoot; assert(root.isValid() && otherRoot.isValid());
+    const QString master = QStringLiteral("SweepMaster#2026");
+    QString liveId, ownKey;
+    QString tag;
+    {
+      CredentialVaultManager manager(root.path());
+      tag = manager.keyringProfileTag();
+      assert(tag.size() == 32);
+      assert(CredentialVaultManager(otherRoot.path()).keyringProfileTag() != tag);
+      assert(manager.createVault(QStringLiteral("Kişisel"), master, &liveId));
+      assert(mockKeyring->storage.size() == 1);
+      ownKey = mockKeyring->storage.firstKey();
+      assert(ownKey.startsWith(liveId + QLatin1Char('-')));
+      assert(mockKeyring->tags.value(ownKey) == tag);
+      assert(mockKeyring->labels.value(ownKey).contains(QStringLiteral("Kişisel")));
+      assert(manager.sweepOrphanedKeyringItems() == 0);
+    }
+    const QByteArray secret(32, 'k');
+    const auto plant = [&](const QString &id, const QString &owner) {
+      mockKeyring->storage[id] = secret; mockKeyring->tags[id] = owner; mockKeyring->labels[id] = QStringLiteral("x");
+    };
+    const QString orphan = QStringLiteral("0b1e2c3d-4a5b-4c6d-8e9f-a0b1c2d3e4f5-0123456789abcdef0123456789abcdef");
+    const QString orphanNoSalt = QStringLiteral("1b1e2c3d-4a5b-4c6d-8e9f-a0b1c2d3e4f5-nosalt");
+    const QString legacyOrphan = QStringLiteral("primary-0123456789abcdef0123456789abcdef");
+    const QString liveOtherSalt = liveId + QStringLiteral("-fedcba9876543210fedcba9876543210");
+    const QString otherProfile = QStringLiteral("2b1e2c3d-4a5b-4c6d-8e9f-a0b1c2d3e4f5-0123456789abcdef0123456789abcdef");
+    const QString unknownFormat = QStringLiteral("something-else");
+    plant(orphan, tag); plant(orphanNoSalt, tag); plant(legacyOrphan, tag); plant(liveOtherSalt, tag);
+    plant(otherProfile, QStringLiteral("0123456789abcdef0123456789abcdef")); plant(unknownFormat, tag);
+    mockKeyring->storage[QStringLiteral("untagged-legacy")] = secret;  // pre-tag item: never listed
+    {
+      CredentialVaultManager manager(root.path());
+      // Locked keyring / listing unknown: nothing is touched.
+      mockKeyring->listSucceeds = false;
+      assert(manager.sweepOrphanedKeyringItems() == -1);
+      assert(mockKeyring->storage.size() == 8);
+      mockKeyring->listSucceeds = true;
+      assert(manager.sweepOrphanedKeyringItems() == 3);
+      assert(!mockKeyring->storage.contains(orphan) && !mockKeyring->storage.contains(orphanNoSalt) &&
+             !mockKeyring->storage.contains(legacyOrphan));
+      // Kept: the live vault's keys (any salt), another profile's, unknown and untagged items.
+      assert(mockKeyring->storage.contains(ownKey) && mockKeyring->storage.contains(liveOtherSalt) &&
+             mockKeyring->storage.contains(otherProfile) && mockKeyring->storage.contains(unknownFormat) &&
+             mockKeyring->storage.contains(QStringLiteral("untagged-legacy")));
+      assert(manager.sweepOrphanedKeyringItems() == 0);
+      assert(manager.unlockVault(liveId, master));
+      manager.lock();
+      // Deleting the vault removes its key; the sweep finds nothing left of it.
+      assert(manager.deleteVault(liveId));
+      assert(!mockKeyring->storage.contains(ownKey));
+    }
+    {
+      // An index that does not load must not make every key look orphaned.
+      plant(orphan, tag);
+      QFile index(root.filePath(QStringLiteral("credential-vault/vault-index.json")));
+      assert(index.open(QIODevice::WriteOnly | QIODevice::Truncate)); index.write("{broken"); index.close();
+      CredentialVaultManager manager(root.path());
+      assert(manager.sweepOrphanedKeyringItems() == -1);
+      assert(mockKeyring->storage.contains(orphan));
+    }
+    DeviceKeyring::resetCustomProviderForTesting();
+    std::cout << "[PASS] Keyring labels and orphaned-key sweep" << std::endl;
   }
 
   std::cout << "All DaliNira Credential Vault Security & Keyring tests passed successfully!" << std::endl;

@@ -30,16 +30,12 @@ for srcinfo in packaging/archlinux/.SRCINFO packaging/pacman/.SRCINFO packaging/
     fi
   done
 done
-# The private WebKitGTK runtime: the Arch source recipe builds the release
-# pinned in packaging/webkit-runtime/webkitgtk-runtime.env, with its checksum.
-# shellcheck source=../packaging/webkit-runtime/webkitgtk-runtime.env
-source packaging/webkit-runtime/webkitgtk-runtime.env
-if [ "$(sed -n 's/^_webkitver=//p' packaging/archlinux/PKGBUILD)" != "$WEBKITGTK_VERSION" ]; then
-  echo "packaging/archlinux/PKGBUILD: _webkitver differs from webkitgtk-runtime.env ($WEBKITGTK_VERSION)" >&2
-  status=1
-fi
-if ! grep -q "'${WEBKITGTK_SHA256}'" packaging/archlinux/PKGBUILD; then
-  echo "packaging/archlinux/PKGBUILD: the WebKitGTK checksum differs from webkitgtk-runtime.env" >&2
+# Gecko is the only engine: the Arch source recipe must not build, depend on
+# or bundle QtWebEngine (Chromium) or WebKitGTK.
+retired_engine_lines="$(cd packaging/archlinux && bash -c 'source ./PKGBUILD; printf "%s\n" "${depends[@]}" "${makedepends[@]}" "${optdepends[@]}" "${source[@]}"' | grep -Ei 'webengine|webkit|javascriptcore|libsoup' || true)"
+if [ -n "$retired_engine_lines" ]; then
+  echo "packaging/archlinux/PKGBUILD: retired engine dependency or source:" >&2
+  echo "$retired_engine_lines" >&2
   status=1
 fi
 
@@ -88,8 +84,6 @@ while IFS= read -r contact_file; do
   [ -z "$contact_file" ] && continue
   case "$contact_file" in
     .github/workflows/aur-publish.yml|packaging/archlinux/PKGBUILD|packaging/aur/dalinira-bin/PKGBUILD|packaging/aur/dalinira/PKGBUILD|packaging/linux/cpack.cmake|packaging/pacman/PKGBUILD) ;;
-    # Authorship of DaliNira's WebKitGTK patches (their From: header).
-    packaging/webkit-runtime/patches/*.patch) ;;
     # Settings > About > Feedback > Send Email: the one in-app destination.
     browser/native/settings/feedback_links.cpp) ;;
     *)
@@ -109,19 +103,6 @@ while IFS= read -r sample_file; do
       ;;
   esac
 done < <(git grep -l -F -e "$sample_email" -- . || true)
-
-# The test-only system-WebKit switch must never reach a package or release
-# build. It is allowed in CMakeLists.txt, the CI test workflow and Markdown
-# documentation that explains it; recipes, scripts and release workflows fail.
-system_webkit_flag='DALINIRA_ALLOW_SYSTEM_WEBKIT_FOR_TESTS'
-system_webkit_matches="$(grep -rl --exclude='*.md' -F -e "$system_webkit_flag" -- \
-  packaging scripts .github/workflows/packages.yml .github/workflows/release.yml \
-  .github/workflows/aur-publish.yml .github/workflows/pacman-repo.yml 2>/dev/null | grep -v '^scripts/check-release-metadata\.sh$' || true)"
-if [ -n "$system_webkit_matches" ]; then
-  echo "$system_webkit_flag is test-only but appears in release/packaging files:" >&2
-  echo "$system_webkit_matches" >&2
-  status=1
-fi
 
 # Shell scripts are run directly (README, CI, PKGBUILD check() through the GUI
 # gate), and release tarballs carry the modes git records, not the working

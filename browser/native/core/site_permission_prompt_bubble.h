@@ -9,9 +9,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-#include <QWebEnginePermission>
-#endif
+#include "core/site_permission.h"
 
 #include "browser_icons.h"
 
@@ -29,10 +27,9 @@ class SitePermissionPromptBubble : public QFrame {
   explicit SitePermissionPromptBubble(QWidget *parent = nullptr);
   ~SitePermissionPromptBubble() override = default;
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  void setupPrompt(const QUrl &origin, QWebEnginePermission::PermissionType type);
-#endif
+  void setupPrompt(const QUrl &origin, SitePermission::PermissionType type);
   void setupPromptLegacy(const QUrl &origin, const QString &featureText, BrowserIcon icon);
+  void refreshAppearance();
 
   QUrl origin() const { return origin_; }
   QString canonicalOrigin() const { return canonicalOrigin_; }

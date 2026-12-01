@@ -1,5 +1,6 @@
 #include "adult_content_protection.h"
 #include "core/application_identity.h"
+#include "core/privacy_defaults.h"
 
 #include "compact_domain_table.h"
 
@@ -9,6 +10,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QMutex>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QTextStream>
 
 namespace dalinira::core {
@@ -16,6 +20,30 @@ namespace dalinira::core {
 AdultContentProtectionService &AdultContentProtectionService::instance() {
   static AdultContentProtectionService s_instance;
   return s_instance;
+}
+
+namespace {
+QMutex s_preferencesMutex;
+QString s_preferencesFile;  // guarded by s_preferencesMutex; empty until named
+}  // namespace
+
+void AdultContentProtectionService::setPreferencesFile(const QString &path) {
+  const QMutexLocker locker(&s_preferencesMutex);
+  s_preferencesFile = path;
+}
+
+bool AdultContentProtectionService::protectionEnabled() {
+  QString path;
+  {
+    const QMutexLocker locker(&s_preferencesMutex);
+    path = s_preferencesFile;
+  }
+  if (path.isEmpty())
+    path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/browser-preferences.ini");
+  const QSettings preferences(path, QSettings::IniFormat);
+  if (preferences.status() != QSettings::NoError) return true;  // fail closed
+  const QVariant value = preferences.value(dalinira::privacy::adultContentProtectionKey());
+  return value.isValid() ? value.toBool() : dalinira::privacy::kDefaultAdultContentProtection;
 }
 
 AdultContentProtectionService::AdultContentProtectionService()

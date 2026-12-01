@@ -3,7 +3,6 @@
 #include "onboarding/onboarding_view.h"
 #include "onboarding/welcome_step.h"
 #include "onboarding/import_step.h"
-#include "onboarding/engine_step.h"
 #include "onboarding/layout_step.h"
 #include "onboarding/search_privacy_step.h"
 #include "onboarding/ready_step.h"
@@ -211,7 +210,7 @@ static void testOnboardingViewAndWelcomeStep() {
   OnboardingManager::instance().reset();
 
   OnboardingView view;
-  assert(view.stepCount() == 6);
+  assert(view.stepCount() == 5);
   assert(view.currentStepIndex() == 0);
 
   OnboardingStep *welcome = view.currentStep();
@@ -222,9 +221,21 @@ static void testOnboardingViewAndWelcomeStep() {
   assert(welcome->canGoNext());
   assert(welcome->canSkip());
 
-  // Verify 5 feature cards exist on WelcomeStep
+  // Verify 7 feature cards exist on WelcomeStep in the required order
   const auto featureCards = welcome->findChildren<QFrame *>(QStringLiteral("onboarding-feature-card"));
-  assert(featureCards.size() == 5);
+  assert(featureCards.size() == 7);
+  const QStringList expectedIds = {
+      QStringLiteral("gecko"),
+      QStringLiteral("lang_password"),
+      QStringLiteral("tor"),
+      QStringLiteral("ublock"),
+      QStringLiteral("audio"),
+      QStringLiteral("pulse"),
+      QStringLiteral("download"),
+  };
+  for (int i = 0; i < expectedIds.size(); ++i) {
+    assert(featureCards[i]->property("featureCardId").toString() == expectedIds[i]);
+  }
 
   // Verify application language selection combo exists on WelcomeStep
   auto *langCombo = welcome->findChild<QComboBox *>(QStringLiteral("welcome-language-combo"));
@@ -245,33 +256,21 @@ static void testOnboardingViewAndWelcomeStep() {
   assert(OnboardingManager::instance().currentStepIndex() == 1);
   assert(OnboardingManager::instance().currentStepId() == QStringLiteral("import"));
 
-  // Transition to step 2 (Engine Selection)
+  // Transition to step 2 (Layout & Panels — no engine step in Gecko-only DaliNira)
   view.goToNextStep();
   assert(view.currentStepIndex() == 2);
-  assert(view.currentStep()->stepId() == QStringLiteral("engine"));
-  assert(OnboardingManager::instance().currentStepIndex() == 2);
-  assert(OnboardingManager::instance().currentStepId() == QStringLiteral("engine"));
-
-  // Transition to step 3 (Layout & Panels)
-  view.goToNextStep();
-  assert(view.currentStepIndex() == 3);
   assert(view.currentStep()->stepId() == QStringLiteral("layout"));
-  assert(OnboardingManager::instance().currentStepIndex() == 3);
+  assert(OnboardingManager::instance().currentStepIndex() == 2);
   assert(OnboardingManager::instance().currentStepId() == QStringLiteral("layout"));
 
-  // Transition to step 4 (Search & Privacy), then back to verify navigation.
+  // Transition to step 3 (Search & Privacy), then back to verify navigation.
   view.goToNextStep();
-  assert(view.currentStepIndex() == 4);
+  assert(view.currentStepIndex() == 3);
   assert(view.currentStep()->stepId() == QStringLiteral("search_privacy"));
   assert(OnboardingManager::instance().currentStepId() == QStringLiteral("search_privacy"));
   view.goToPreviousStep();
-  assert(view.currentStepIndex() == 3);
-  assert(view.currentStep()->stepId() == QStringLiteral("layout"));
-
-  // Transition back to step 2 (Engine)
-  view.goToPreviousStep();
   assert(view.currentStepIndex() == 2);
-  assert(view.currentStep()->stepId() == QStringLiteral("engine"));
+  assert(view.currentStep()->stepId() == QStringLiteral("layout"));
 
   // Transition back to step 1 (Import)
   view.goToPreviousStep();
@@ -655,126 +654,6 @@ static void testDataReceiverImportExecution() {
   std::cout << "  -> testDataReceiverImportExecution PASSED\n";
 }
 
-static void testEngineSelectionAndPersistence() {
-  std::cout << "[TEST] Running testEngineSelectionAndPersistence...\n";
-  QTemporaryDir tempDir;
-  assert(tempDir.isValid());
-
-  const QString settingsPath = tempDir.path() + QStringLiteral("/test_settings.ini");
-  {
-    QSettings settings(settingsPath, QSettings::IniFormat);
-    OnboardingManager manager(&settings);
-
-    // Initial default should be chromium
-    assert(manager.selectedEngine() == QStringLiteral("chromium"));
-
-    bool signalFired = false;
-    QString signaledEngine;
-    QObject::connect(&manager, &OnboardingManager::engineSelectionChanged, [&](const QString &engine) {
-      signalFired = true;
-      signaledEngine = engine;
-    });
-
-    // Select webkit
-    manager.setSelectedEngine(QStringLiteral("webkit"));
-    assert(signalFired);
-    assert(signaledEngine == QStringLiteral("webkit"));
-    assert(manager.selectedEngine() == QStringLiteral("webkit"));
-  }
-
-  // Reload from disk to verify persistence using existing browser/engine settings architecture
-  {
-    QSettings settings(settingsPath, QSettings::IniFormat);
-    OnboardingManager resumed(&settings);
-    assert(resumed.selectedEngine() == QStringLiteral("webkit"));
-
-    // Select chromium
-    resumed.setSelectedEngine(QStringLiteral("chromium"));
-    assert(resumed.selectedEngine() == QStringLiteral("chromium"));
-  }
-
-  // Check again
-  {
-    QSettings settings(settingsPath, QSettings::IniFormat);
-    OnboardingManager reloaded(&settings);
-    assert(reloaded.selectedEngine() == QStringLiteral("chromium"));
-
-    // Reset should revert to default chromium
-    reloaded.setSelectedEngine(QStringLiteral("webkit"));
-    reloaded.reset();
-    assert(reloaded.selectedEngine() == QStringLiteral("chromium"));
-  }
-  std::cout << "  -> testEngineSelectionAndPersistence PASSED\n";
-}
-
-static void testEngineStepSelectionAndAnimationPolicy() {
-  std::cout << "[TEST] Running testEngineStepSelectionAndAnimationPolicy...\n";
-  QTemporaryDir tempDir;
-  assert(tempDir.isValid());
-
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
-
-  OnboardingManager::instance().reset();
-
-  EngineStep step;
-  assert(step.stepId() == QStringLiteral("engine"));
-  assert(!step.stepTitle().isEmpty());
-  assert(!step.stepSubtitle().isEmpty());
-  assert(step.canGoBack());
-  assert(step.canGoNext());
-  assert(step.canSkip());
-  assert(!step.nextButtonText().isEmpty());
-
-  // Test selecting WebKit
-  step.selectEngine(QStringLiteral("webkit"), false);
-  assert(step.selectedEngine() == QStringLiteral("webkit"));
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("webkit"));
-
-  // Test selecting Chromium
-  step.selectEngine(QStringLiteral("chromium"), false);
-  assert(step.selectedEngine() == QStringLiteral("chromium"));
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("chromium"));
-
-  // Setup does not offer Gecko yet: a Gecko key, from a call or saved
-  // settings, selects Chromium.
-  step.selectEngine(QStringLiteral("webkit"), false);
-  step.selectEngine(QStringLiteral(" Gecko "), false);
-  assert(step.selectedEngine() == QStringLiteral("chromium"));
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("chromium"));
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("gecko"));
-  step.onStepEntering();
-  assert(step.selectedEngine() == QStringLiteral("chromium"));
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("chromium"));
-  assert(step.findChild<QRadioButton *>(QStringLiteral("gecko-radio")) == nullptr);
-
-  // Exercise the real controls: the radios are inside different card parents
-  // and must still behave as one exclusive choice group.
-  auto *webkitRadio = step.findChild<QRadioButton *>(QStringLiteral("webkit-radio"));
-  auto *chromiumRadio = step.findChild<QRadioButton *>(QStringLiteral("chromium-radio"));
-  assert(webkitRadio != nullptr);
-  assert(chromiumRadio != nullptr);
-  webkitRadio->click();
-  assert(step.selectedEngine() == QStringLiteral("webkit"));
-  assert(webkitRadio->isChecked());
-  assert(!chromiumRadio->isChecked());
-  chromiumRadio->click();
-  assert(step.selectedEngine() == QStringLiteral("chromium"));
-  assert(chromiumRadio->isChecked());
-  assert(!webkitRadio->isChecked());
-
-  // Test onStepEntering and onStepLeaving
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("webkit"));
-  step.onStepEntering();
-  assert(step.selectedEngine() == QStringLiteral("webkit"));
-
-  step.selectEngine(QStringLiteral("chromium"), false);
-  step.onStepLeaving();
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("chromium"));
-
-  std::cout << "  -> testEngineStepSelectionAndAnimationPolicy PASSED\n";
-}
-
 // Keyboard navigation and assistive technologies (AT-SPI "Toggle") check a
 // radio without a click; every onboarding choice must still be saved.
 static QRadioButton *radioInside(QWidget *root, const QString &ancestorName) {
@@ -792,13 +671,6 @@ static void testRadiosSelectWithoutClick() {
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
   OnboardingManager::instance().reset();
-
-  EngineStep engine;
-  engine.findChild<QRadioButton *>(QStringLiteral("webkit-radio"))->setChecked(true);
-  assert(engine.selectedEngine() == QStringLiteral("webkit"));
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("webkit"));
-  engine.findChild<QRadioButton *>(QStringLiteral("chromium-radio"))->setChecked(true);
-  assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("chromium"));
 
   ImportStep import;
   import.findChild<QRadioButton *>(QStringLiteral("import-radio"))->setChecked(true);
@@ -840,27 +712,6 @@ static void testRadiosSelectWithoutClick() {
   std::cout << "  -> testRadiosSelectWithoutClick PASSED\n";
 }
 
-// With nothing saved yet the engine step offers the engine this session runs
-// (e.g. started with --engine webkit), so finishing setup does not switch.
-static void testEngineChoiceDefaultsToRunningEngine() {
-  std::cout << "[TEST] Running testEngineChoiceDefaultsToRunningEngine...\n";
-  QTemporaryDir tempDir;
-  assert(tempDir.isValid());
-  QSettings settings(tempDir.path() + QStringLiteral("/engine-default.ini"), QSettings::IniFormat);
-  OnboardingManager manager(&settings);
-  using dalinira::engine::EngineBackend;
-  using dalinira::engine::EngineType;
-  const EngineType before = EngineBackend::selectedEngineType();
-  EngineBackend::setSelectedEngineType(EngineType::WebKit);
-  assert(manager.selectedEngine() == QStringLiteral("webkit"));
-  EngineBackend::setSelectedEngineType(EngineType::Chromium);
-  assert(manager.selectedEngine() == QStringLiteral("chromium"));
-  manager.setSelectedEngine(QStringLiteral("webkit"));  // a saved choice wins
-  assert(manager.selectedEngine() == QStringLiteral("webkit"));
-  EngineBackend::setSelectedEngineType(before);
-  std::cout << "  -> testEngineChoiceDefaultsToRunningEngine PASSED\n";
-}
-
 // First-run state belongs to the profile's settings, not to the machine.
 static void testFirstRunStateIsPerProfile() {
   std::cout << "[TEST] Running testFirstRunStateIsPerProfile...\n";
@@ -892,7 +743,7 @@ static void testWelcomeCardsFitTheirText() {
   host.show();
   for (int i = 0; i < 5; ++i) QCoreApplication::processEvents();
   const auto cards = step->findChildren<QFrame *>(QStringLiteral("onboarding-feature-card"));
-  assert(cards.size() == 5);
+  assert(cards.size() == 7);
   for (QFrame *card : cards) {
     const QList<QLabel *> labels = card->findChildren<QLabel *>();
     QLabel *title = nullptr;
@@ -907,7 +758,7 @@ static void testWelcomeCardsFitTheirText() {
     const int width = card->width() - m.left() - m.right();
     const int needed = m.top() + m.bottom() + 32 + 2 * card->layout()->spacing() +
                        title->heightForWidth(width) + description->heightForWidth(width);
-    if (card->height() < needed || card->height() > std::max(needed, 154) + 40) {
+    if (card->height() < needed || card->height() > std::max(needed, 136) + 40) {
       std::cerr << "card height " << card->height() << " for needed " << needed << "\n";
       assert(false && "welcome card does not fit its text");
     }
@@ -1181,7 +1032,7 @@ static void testSixStepNavigationAndResume() {
   MockSearchPrivacyPreferences searchPrivacy;
   {
     OnboardingView view(&receiver, &searchPrivacy);
-    assert(view.stepCount() == 6);
+    assert(view.stepCount() == 5);
     assert(view.currentStepIndex() == 0);
     assert(view.currentStep()->stepId() == QStringLiteral("welcome"));
 
@@ -1195,40 +1046,27 @@ static void testSixStepNavigationAndResume() {
     assert(view.currentStep()->stepId() == QStringLiteral("import"));
     assert(OnboardingManager::instance().currentStepIndex() == 1);
 
-    // Step 1 -> Step 2: Choose Engine
+    // Step 1 -> Step 2: Choose Layout & Panels (no engine step)
     view.goToNextStep();
     assert(view.currentStepIndex() == 2);
-    assert(view.currentStep()->stepId() == QStringLiteral("engine"));
+    assert(view.currentStep()->stepId() == QStringLiteral("layout"));
     assert(OnboardingManager::instance().currentStepIndex() == 2);
 
-    // Select WebKit on Step 2
-    auto *engineStep = qobject_cast<EngineStep *>(view.currentStep());
-    assert(engineStep != nullptr);
-    engineStep->selectEngine(QStringLiteral("webkit"), false);
-    assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("webkit"));
-
-    // Step 2 -> Step 3: Choose Layout & Panels
-    view.goToNextStep();
-    assert(view.currentStepIndex() == 3);
-    assert(view.currentStep()->stepId() == QStringLiteral("layout"));
-    assert(OnboardingManager::instance().currentStepIndex() == 3);
-
-    // Step 3 allows Back and Next
+    // Step 2 allows Back and Next
     assert(view.currentStep()->canGoBack());
     assert(view.currentStep()->canGoNext());
 
-    // Back to Step 2: Engine
+    // Back to Step 1: Import
     view.goToPreviousStep();
-    assert(view.currentStepIndex() == 2);
-    assert(view.currentStep()->stepId() == QStringLiteral("engine"));
-    assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("webkit"));
+    assert(view.currentStepIndex() == 1);
+    assert(view.currentStep()->stepId() == QStringLiteral("import"));
 
-    // Forward back to Step 3: Layout
+    // Forward back to Step 2: Layout
     view.goToNextStep();
-    assert(view.currentStepIndex() == 3);
+    assert(view.currentStepIndex() == 2);
     assert(view.currentStep()->stepId() == QStringLiteral("layout"));
 
-    // User chooses Left Panel on Step 3
+    // User chooses Left Panel on Step 2
     auto *layoutStep = qobject_cast<LayoutStep *>(view.currentStep());
     assert(layoutStep != nullptr);
     layoutStep->setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::LeftPanel);
@@ -1236,10 +1074,10 @@ static void testSixStepNavigationAndResume() {
     layoutStep->setSelectedTheme(dalinira::layout::AppearanceTheme::Dark);
     assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("dark"));
 
-    // Step 3 -> Step 4: Search & Privacy. Selections apply immediately to the
+    // Step 2 -> Step 3: Search & Privacy. Selections apply immediately to the
     // existing profile/blocker preferences and the step index is resumable.
     view.goToNextStep();
-    assert(view.currentStepIndex() == 4);
+    assert(view.currentStepIndex() == 3);
     assert(view.currentStep()->stepId() == QStringLiteral("search_privacy"));
     auto *searchStep = qobject_cast<SearchPrivacyStep *>(view.currentStep());
     assert(searchStep != nullptr);
@@ -1252,10 +1090,9 @@ static void testSixStepNavigationAndResume() {
   // Simulate browser restart while user was on Search & Privacy.
   {
     OnboardingView resumedView(&receiver, &searchPrivacy);
-    assert(resumedView.currentStepIndex() == 4);
+    assert(resumedView.currentStepIndex() == 3);
     assert(resumedView.currentStep()->stepId() == QStringLiteral("search_privacy"));
-    // Engine and Layout choices are preserved across restart
-    assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("webkit"));
+    // Layout choices are preserved across restart
     assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("left_panel"));
     assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("dark"));
     auto *resumedSearchStep = qobject_cast<SearchPrivacyStep *>(resumedView.currentStep());
@@ -1272,10 +1109,10 @@ static void testSixStepNavigationAndResume() {
 
     resumedView.goToNextStep();
     assert(!finished);
-    assert(resumedView.currentStepIndex() == 5);
+    assert(resumedView.currentStepIndex() == 4);
     auto *readyStep = qobject_cast<ReadyStep *>(resumedView.currentStep());
     assert(readyStep != nullptr);
-    assert(readyStep->engineSummary() == QStringLiteral("WebKit"));
+    assert(readyStep->engineSummary() == QStringLiteral("Firefox (Gecko)"));
     assert(readyStep->layoutThemeSummary().contains(
         dalinira::i18n::I18n::text(QStringLiteral("settings.appearance.theme_dark"))));
     assert(readyStep->searchSummary() == QStringLiteral("Mojeek"));
@@ -1283,7 +1120,6 @@ static void testSixStepNavigationAndResume() {
     assert(finished);
     assert(OnboardingManager::instance().isOnboardingCompleted());
     assert(!OnboardingManager::instance().shouldShowOnboarding());
-    assert(OnboardingManager::instance().selectedEngine() == QStringLiteral("webkit"));
     assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("left_panel"));
     assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("dark"));
     assert(searchPrivacy.engine == QStringLiteral("Mojeek"));
@@ -1301,34 +1137,27 @@ static void testEngineParityLayoutSupport() {
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
 
-  // Test layout under WebKit engine
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("webkit"));
   dalinira::layout::setPersistedLayoutMode(dalinira::layout::BrowserLayoutMode::LeftPanel);
   dalinira::layout::setPersistedAppearanceTheme(dalinira::layout::AppearanceTheme::Dark);
   assert(dalinira::layout::currentLayoutMode() == dalinira::layout::BrowserLayoutMode::LeftPanel);
   assert(dalinira::layout::currentAppearanceTheme() == dalinira::layout::AppearanceTheme::Dark);
 
-  // Test layout under Chromium engine
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("chromium"));
   dalinira::layout::setPersistedLayoutMode(dalinira::layout::BrowserLayoutMode::RightPanel);
   dalinira::layout::setPersistedAppearanceTheme(dalinira::layout::AppearanceTheme::Light);
   assert(dalinira::layout::currentLayoutMode() == dalinira::layout::BrowserLayoutMode::RightPanel);
   assert(dalinira::layout::currentAppearanceTheme() == dalinira::layout::AppearanceTheme::Light);
 
-  // Both engines share identical layout behavior and settings
   dalinira::layout::setPersistedLayoutMode(dalinira::layout::BrowserLayoutMode::Classic);
   dalinira::layout::setPersistedAppearanceTheme(dalinira::layout::AppearanceTheme::System);
   assert(dalinira::layout::currentLayoutMode() == dalinira::layout::BrowserLayoutMode::Classic);
 
   MockSearchPrivacyPreferences sharedPreferences;
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("webkit"));
-  SearchPrivacyStep webKitStep(&sharedPreferences);
-  webKitStep.selectSearchEngine(QStringLiteral("Google"), false);
-  webKitStep.setBlockerEnabled(false, false);
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("chromium"));
-  SearchPrivacyStep chromiumStep(&sharedPreferences);
-  assert(chromiumStep.selectedSearchEngine() == QStringLiteral("Google"));
-  assert(!chromiumStep.blockerEnabled());
+  SearchPrivacyStep firstStep(&sharedPreferences);
+  firstStep.selectSearchEngine(QStringLiteral("Google"), false);
+  firstStep.setBlockerEnabled(false, false);
+  SearchPrivacyStep secondStep(&sharedPreferences);
+  assert(secondStep.selectedSearchEngine() == QStringLiteral("Google"));
+  assert(!secondStep.blockerEnabled());
 
   std::cout << "  -> testEngineParityLayoutSupport PASSED\n";
 }
@@ -1340,7 +1169,6 @@ static void testReadySummaryAndDefaultBrowserPaths() {
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
   OnboardingManager::instance().reset();
-  OnboardingManager::instance().setSelectedEngine(QStringLiteral("webkit"));
   OnboardingManager::instance().setSelectedLayout(QStringLiteral("left_panel"));
   OnboardingManager::instance().setSelectedTheme(QStringLiteral("dark"));
 
@@ -1356,7 +1184,7 @@ static void testReadySummaryAndDefaultBrowserPaths() {
     integration.result = result;
     ReadyStep step(&preferences, &integration);
     step.onStepEntering();
-    assert(step.engineSummary() == QStringLiteral("WebKit"));
+    assert(step.engineSummary() == QStringLiteral("Firefox (Gecko)"));
     assert(step.layoutThemeSummary().contains(
         dalinira::i18n::I18n::text(QStringLiteral("settings.appearance.theme_dark"))));
     assert(step.searchSummary() == QStringLiteral("Startpage"));
@@ -1395,7 +1223,6 @@ static void testReopenPreservesPreferences() {
   QSettings settings(tempDir.path() + QStringLiteral("/test_settings.ini"),
                      QSettings::IniFormat);
   OnboardingManager manager(&settings);
-  manager.setSelectedEngine(QStringLiteral("webkit"));
   manager.setSelectedLayout(QStringLiteral("floating"));
   manager.setSelectedTheme(QStringLiteral("dark"));
   manager.completeOnboarding();
@@ -1409,7 +1236,6 @@ static void testReopenPreservesPreferences() {
   assert(manager.shouldShowOnboarding());
   assert(manager.currentStepIndex() == 0);
   assert(manager.currentStepId() == QStringLiteral("welcome"));
-  assert(manager.selectedEngine() == QStringLiteral("webkit"));
   assert(manager.selectedLayout() == QStringLiteral("floating"));
   assert(manager.selectedTheme() == QStringLiteral("dark"));
   std::cout << "  -> testReopenPreservesPreferences PASSED\n";
@@ -1512,14 +1338,12 @@ static void testStandaloneOnboardingWindowAndAuroraBackground() {
   combo->hidePopup();
   QApplication::processEvents();
 
-  // Navigate to step 2 (EngineStep) and verify modern engine radio buttons
+  // Navigate to step 2 (LayoutStep — no engine step)
   window.view()->goToStep(2);
   QApplication::processEvents();
-
-  auto *chromiumRadio = window.findChild<QRadioButton *>(QStringLiteral("chromium-radio"));
-  auto *webkitRadio = window.findChild<QRadioButton *>(QStringLiteral("webkit-radio"));
-  assert(chromiumRadio != nullptr && chromiumRadio->width() == 24 && chromiumRadio->height() == 24);
-  assert(webkitRadio != nullptr && webkitRadio->width() == 24 && webkitRadio->height() == 24);
+  assert(window.view()->currentStep() != nullptr && window.view()->currentStep()->stepId() == QStringLiteral("layout"));
+  assert(window.findChild<QRadioButton *>(QStringLiteral("chromium-radio")) == nullptr);
+  assert(window.findChild<QRadioButton *>(QStringLiteral("webkit-radio")) == nullptr);
 
   bool finishedFired = false;
   QObject::connect(&window, &OnboardingWindow::onboardingFinished, [&] {
@@ -1531,6 +1355,204 @@ static void testStandaloneOnboardingWindowAndAuroraBackground() {
   assert(finishedFired);
 
   std::cout << "  -> testStandaloneOnboardingWindowAndAuroraBackground PASSED\n";
+}
+
+static void testOnboardingRevisionCardsNavAndAbout() {
+  std::cout << "[TEST] Running testOnboardingRevisionCardsNavAndAbout...\n";
+  QTemporaryDir tempDir;
+  assert(tempDir.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
+
+  OnboardingManager::instance().reset();
+  auto &langMgr = dalinira::i18n::LanguageManager::instance();
+  const QString priorPref = langMgr.languagePreference();
+
+  OnboardingWindow window;
+  window.resize(1200, 800);
+  window.show();
+  QApplication::processEvents();
+
+  OnboardingView *view = window.view();
+  assert(view != nullptr);
+  assert(view->stepCount() == 5);
+  assert(!view->isAboutPageVisible());
+
+  // Old full-width footer bar must be removed; centered nav container must exist
+  assert(view->findChild<QFrame *>(QStringLiteral("onboarding-footer-bar")) == nullptr);
+  auto *navContainer = view->findChild<QWidget *>(QStringLiteral("onboarding-nav-container"));
+  auto *navBack = view->findChild<QPushButton *>(QStringLiteral("onboarding-nav-back-btn"));
+  auto *navNext = view->findChild<QPushButton *>(QStringLiteral("onboarding-nav-next-btn"));
+  auto *navSkip = view->findChild<QPushButton *>(QStringLiteral("onboarding-nav-skip-btn"));
+  auto *stepIndicator = view->findChild<QLabel *>(QStringLiteral("onboarding-step-indicator"));
+  assert(navContainer && navBack && navNext && navSkip && stepIndicator);
+  assert(!navContainer->isVisible());  // Hidden on step 0 (Welcome has its own centered CTAs)
+
+  // About button exists and does not overlap the window's top-right close button
+  auto *aboutBtn = view->findChild<QPushButton *>(QStringLiteral("onboarding-about-btn"));
+  auto *closeBtn = window.findChild<QToolButton *>(QStringLiteral("onboarding-close-button"));
+  assert(aboutBtn != nullptr && aboutBtn->isVisible());
+  assert(closeBtn != nullptr && closeBtn->isVisible());
+  const QRect aboutRect(aboutBtn->mapTo(&window, QPoint(0, 0)), aboutBtn->size());
+  const QRect closeRect(closeBtn->mapTo(&window, QPoint(0, 0)), closeBtn->size());
+  assert(!aboutRect.intersects(closeRect));
+
+  // Verify 7 Welcome cards, no uBlock mention inside Lang Password card, and 4-language live updates
+  const auto welcomeCards = view->currentStep()->findChildren<QFrame *>(QStringLiteral("onboarding-feature-card"));
+  assert(welcomeCards.size() == 7);
+  QFrame *langPasswordCard = nullptr;
+  QFrame *torCard = nullptr;
+  QFrame *ublockCard = nullptr;
+  for (QFrame *card : welcomeCards) {
+    const QString id = card->property("featureCardId").toString();
+    if (id == QLatin1String("lang_password")) langPasswordCard = card;
+    if (id == QLatin1String("tor")) torCard = card;
+    if (id == QLatin1String("ublock")) ublockCard = card;
+  }
+  assert(langPasswordCard && torCard && ublockCard);
+
+  auto cardTexts = [](QFrame *card) {
+    QString combined;
+    for (QLabel *lbl : card->findChildren<QLabel *>()) {
+      if (!lbl->text().isEmpty()) combined += lbl->text() + QLatin1Char('\n');
+    }
+    return combined;
+  };
+
+  for (const QString &code : {QStringLiteral("tr"), QStringLiteral("en"), QStringLiteral("ar"), QStringLiteral("fr")}) {
+    langMgr.setLanguagePreference(code);
+    QApplication::processEvents();
+    assert(QApplication::layoutDirection() == Qt::LeftToRight);
+    assert(!cardTexts(langPasswordCard).contains(QStringLiteral("uBlock"), Qt::CaseInsensitive));
+    assert(!cardTexts(torCard).trimmed().isEmpty());
+    assert(cardTexts(ublockCard).contains(QStringLiteral("uBlock Origin")));
+  }
+  langMgr.setLanguagePreference(QStringLiteral("tr"));
+  QApplication::processEvents();
+  assert(cardTexts(torCard).contains(QStringLiteral("Tor Ağı")));
+
+  // Step through 2..5 and verify centered navigation visibility and step indicator
+  view->goToNextStep();  // step 1: import
+  QApplication::processEvents();
+  assert(view->currentStepIndex() == 1);
+  assert(navContainer->isVisible());
+  assert(navBack->isVisible() && navNext->isVisible() && navSkip->isVisible());
+  assert(stepIndicator->text() == QStringLiteral("2 / 5"));
+
+  view->goToNextStep();  // step 2: layout
+  QApplication::processEvents();
+  assert(view->currentStepIndex() == 2);
+  assert(stepIndicator->text() == QStringLiteral("3 / 5"));
+  auto *layoutStep = qobject_cast<LayoutStep *>(view->currentStep());
+  assert(layoutStep != nullptr);
+  layoutStep->setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::LeftPanel);
+  layoutStep->setSelectedTheme(dalinira::layout::AppearanceTheme::Light);
+
+  view->goToNextStep();  // step 3: search_privacy
+  QApplication::processEvents();
+  assert(view->currentStepIndex() == 3);
+  assert(stepIndicator->text() == QStringLiteral("4 / 5"));
+  assert(view->findChild<QFrame *>(QStringLiteral("search-privacy-container")) != nullptr);
+  auto *searchPrivacyStep = qobject_cast<SearchPrivacyStep *>(view->currentStep());
+  assert(searchPrivacyStep != nullptr);
+  searchPrivacyStep->selectSearchEngine(QStringLiteral("Startpage"), false);
+  searchPrivacyStep->setBlockerEnabled(false, false);
+
+  // Open in-wizard About page from step 3
+  aboutBtn->click();
+  QApplication::processEvents();
+  assert(view->isAboutPageVisible());
+  assert(view->stepCount() == 5);
+  assert(view->currentStepIndex() == 3);
+  assert(!OnboardingManager::instance().isOnboardingCompleted());
+
+  auto *aboutVersion = view->findChild<QLabel *>(QStringLiteral("onboarding-about-version"));
+  assert(aboutVersion != nullptr && !aboutVersion->text().isEmpty());
+  if (!QCoreApplication::applicationVersion().isEmpty()) {
+    assert(aboutVersion->text().contains(QCoreApplication::applicationVersion()));
+  }
+  const auto aboutItems = view->findChildren<QFrame *>(QStringLiteral("onboarding-about-item"));
+  assert(aboutItems.size() == 8);
+  for (QFrame *item : aboutItems) {
+    auto *t = item->findChild<QLabel *>(QStringLiteral("onboarding-about-item-title"));
+    auto *d = item->findChild<QLabel *>(QStringLiteral("onboarding-about-item-desc"));
+    assert(t && !t->text().isEmpty());
+    assert(d && !d->text().isEmpty());
+  }
+
+  // Switch language while About page is visible and verify live retranslation + LTR chrome
+  langMgr.setLanguagePreference(QStringLiteral("ar"));
+  QApplication::processEvents();
+  assert(QApplication::layoutDirection() == Qt::LeftToRight);
+  auto *aboutBackBtn = view->findChild<QPushButton *>(QStringLiteral("onboarding-about-back-btn"));
+  assert(aboutBackBtn != nullptr && !aboutBackBtn->text().isEmpty());
+  langMgr.setLanguagePreference(QStringLiteral("tr"));
+  QApplication::processEvents();
+  assert(aboutBackBtn->text() == QStringLiteral("Kuruluma Geri Dön"));
+
+  // Return to setup: exact step and all selections must be preserved, not completed
+  aboutBackBtn->click();
+  QApplication::processEvents();
+  assert(!view->isAboutPageVisible());
+  assert(view->currentStepIndex() == 3);
+  assert(aboutBtn->isVisible());
+  assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("left_panel"));
+  assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("light"));
+  assert(searchPrivacyStep->selectedSearchEngine() == QStringLiteral("Startpage"));
+  assert(!searchPrivacyStep->blockerEnabled());
+  assert(!OnboardingManager::instance().isOnboardingCompleted());
+
+  // Navigate to step 4 (ready) and back to step 3
+  view->goToNextStep();
+  QApplication::processEvents();
+  assert(view->currentStepIndex() == 4);
+  assert(stepIndicator->text() == QStringLiteral("5 / 5"));
+  auto *readyContainer = view->findChild<QFrame *>(QStringLiteral("ready-card-container"));
+  assert(readyContainer != nullptr);
+  assert(!navNext->isVisible());  // ReadyStep has its own centered completion/default-browser actions
+
+  // Verify all 4 summary cards on ReadyStep fit heading + value cleanly with zero clipping/overlap
+  for (const QString &code : {QStringLiteral("tr"), QStringLiteral("en"), QStringLiteral("ar"), QStringLiteral("fr")}) {
+    langMgr.setLanguagePreference(code);
+    for (int i = 0; i < 6; ++i) QApplication::processEvents();
+    const auto summaryCards = readyContainer->findChildren<QWidget *>(QStringLiteral("readySummaryCard"));
+    assert(summaryCards.size() == 4);
+    for (QWidget *card : summaryCards) {
+      auto *heading = card->findChild<QLabel *>(QStringLiteral("readySummaryHeading"));
+      auto *value = card->findChild<QLabel *>(QStringLiteral("readySummaryValue"));
+      assert(heading != nullptr && !heading->text().isEmpty());
+      assert(value != nullptr && !value->text().isEmpty());
+      const int neededHeading = heading->hasHeightForWidth()
+          ? heading->heightForWidth(heading->width()) : heading->sizeHint().height();
+      const int neededValue = value->hasHeightForWidth()
+          ? value->heightForWidth(value->width()) : value->sizeHint().height();
+      if (heading->width() <= 0 || heading->height() < neededHeading ||
+          value->width() <= 0 || value->height() < neededValue ||
+          heading->geometry().bottom() >= value->geometry().top() ||
+          !card->rect().contains(heading->geometry()) ||
+          !card->rect().contains(value->geometry())) {
+        std::cerr << "Ready summary card clip/overlap (" << code.toStdString() << "): "
+                  << "card=" << card->width() << "x" << card->height()
+                  << " heading='" << heading->text().toStdString() << "' "
+                  << heading->geometry().x() << "," << heading->geometry().y() << " "
+                  << heading->width() << "x" << heading->height() << " (need " << neededHeading << ")"
+                  << " value='" << value->text().toStdString() << "' "
+                  << value->geometry().x() << "," << value->geometry().y() << " "
+                  << value->width() << "x" << value->height() << " (need " << neededValue << ")\n";
+        assert(false && "ready summary card text clipped or overlapped");
+      }
+    }
+  }
+  langMgr.setLanguagePreference(QStringLiteral("tr"));
+  QApplication::processEvents();
+
+  navBack->click();
+  QApplication::processEvents();
+  assert(view->currentStepIndex() == 3);
+
+  langMgr.setLanguagePreference(priorPref);
+  OnboardingManager::instance().reset();
+  std::cout << "  -> testOnboardingRevisionCardsNavAndAbout PASSED\n";
 }
 
 int main(int argc, char *argv[]) {
@@ -1550,10 +1572,7 @@ int main(int argc, char *argv[]) {
   testSqliteBookmarkAndHistoryImport();
   testDetectedBrowsersAndRealSystemDetection();
   testDataReceiverImportExecution();
-  testEngineSelectionAndPersistence();
-  testEngineStepSelectionAndAnimationPolicy();
   testRadiosSelectWithoutClick();
-  testEngineChoiceDefaultsToRunningEngine();
   testFirstRunStateIsPerProfile();
   testWelcomeCardsFitTheirText();
   testLayoutModePersistence();
@@ -1565,6 +1584,7 @@ int main(int argc, char *argv[]) {
   testReadySummaryAndDefaultBrowserPaths();
   testReopenPreservesPreferences();
   testStandaloneOnboardingWindowAndAuroraBackground();
+  testOnboardingRevisionCardsNavAndAbout();
 
   std::cout << "\nALL ONBOARDING COMPLETION, DEFAULT, SEARCH, LAYOUT & RESUME TESTS PASSED!\n";
   return 0;

@@ -1,4 +1,5 @@
 #include "translate_service.h"
+#include "core/proxy_policy.h"
 
 #include "providers/none_provider.h"
 #include "providers/libretranslate_provider.h"
@@ -25,6 +26,7 @@ TranslateService::TranslateService(QObject *parent, QNetworkAccessManager *netwo
   if (!network_) {
     network_ = new QNetworkAccessManager(this);
   }
+  dalinira::network::applyProxyPolicy(network_);
 
   connect(&secretStore_, &TranslationSecretStore::secretChanged, this, [this](const QString &) {
     instantiateProvider();
@@ -162,6 +164,7 @@ void TranslateService::clearCache() {
 }
 
 void TranslateService::loadPreferences(QSettings &prefs) {
+  preferencesFile_ = prefs.fileName();
   enabled_ = prefs.value(QStringLiteral("translation/enabled"), true).toBool();
   // Until the user picks one, pages are translated into the interface language.
   QString interfaceLanguage = dalinira::i18n::LanguageManager::instance().activeLanguageCode();
@@ -186,6 +189,12 @@ void TranslateService::loadPreferences(QSettings &prefs) {
   secretStore_.migrateLegacySecrets(prefs);
 
   instantiateProvider();
+}
+
+void TranslateService::savePreferences() {
+  if (preferencesFile_.isEmpty()) return;
+  QSettings prefs(preferencesFile_, QSettings::IniFormat);
+  savePreferences(prefs);
 }
 
 void TranslateService::savePreferences(QSettings &prefs) {

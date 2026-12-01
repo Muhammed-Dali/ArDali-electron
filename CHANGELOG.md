@@ -2,6 +2,32 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.0.0] - Unreleased
+
+### Changed
+
+- Mozilla Gecko is DaliNira's only engine. It runs in a dedicated, sandboxed Gecko host; the Chromium (QtWebEngine) and WebKitGTK engines, the private WebKitGTK runtime and their packaging were removed.
+- Native Wayland presentation through DaliNira's nested Wayland compositor is used on Wayland sessions, with the X11 transport as fallback (`DALINIRA_NATIVE_WAYLAND=0`). An optional dmabuf GPU presentation path is available at build time (`-DDALINIRA_NATIVE_WAYLAND_GPU=ON`).
+
+### Added
+
+- Installable web apps: install a site with a web app manifest from the address bar; it opens in its own window with its own launcher, name and icon in the taskbar (Wayland app ID, X11 window class).
+- Smart Quick Access for web app windows: a curved, animated shortcut ring on the window edge with platform shortcuts, single-window platform switching, media-aware pausing, downloads, Pulse, live sound effects and settings, opened as in-window panels over the playing page.
+- Tor tabs: a bundled C Tor client and a separate, jailed Gecko host and profile per Tor session, with New Identity. Tor tabs do not provide Tor Browser-equivalent anonymity.
+- uBlock Origin 1.76.4 bundled with the Gecko host for ad and tracker blocking; Gecko's Enhanced Tracking Protection runs in Strict mode by default.
+
+### Removed
+
+- The native DaliNira filter engine (`dalinira://blocker`) and its bundled rulesets; blocking is provided by uBlock Origin and Gecko's tracking protection.
+- Lang Password recovery key for a forgotten master password.
+- Bundled standard fonts (Noto, Liberation) for consistent page rendering.
+
+### Fixed
+
+- The Gecko "Leave page?" dialog's buttons are localized.
+- Going back on a same-document navigation (for example from a YouTube video page to its home feed) no longer leaves a native Wayland page frozen.
+- Native overlays (side panel, Quick Access) stay above the Gecko page on native Wayland.
+
 ## [8.0.2] - 2026-10-13
 
 ### Fixed

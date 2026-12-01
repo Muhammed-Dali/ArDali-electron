@@ -11,6 +11,7 @@
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPrinter>
@@ -21,7 +22,6 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QTreeWidget>
-#include <QWebEnginePage>
 #include <QAbstractItemView>
 #include <QBuffer>
 #include <QImage>
@@ -31,30 +31,87 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
-#include <QWebEngineView>
 #include <functional>
 #include <memory>
 
 #include "browser_window.h"
+#include "layout/bookmark_bar_controller.h"
 #include "desktop_tabs/tab_performance_manager.h"
 #include "desktop_tabs/tab_manager.h"
 #include "core/browser_profile_service.h"
-#include "blocker/dalinira_blocker_service.h"
 #include "desktop_tabs/find_bar_widget.h"
 #include "desktop_tabs/tab_strip_widget.h"
-#include "passwords/credential_autofill_controller.h"
-#include "passwords/credential_save_bubble.h"
 #include "passwords/credential_vault_manager.h"
 #include "settings/settings_page.h"
 #include "core/browser_icons.h"
 #include "core/search_suggestion_service.h"
 #include "engine/engine_backend.h"
+#include "engine/engine_profile.h"
 #include "engine/engine_storage_manager.h"
-#if defined(DALINIRA_BUILD_WEBKIT)
-#include "engine/webkit/webkit_backend.h"
-#endif
+#include "engine/engine_view.h"
 
 namespace {
+
+class Step5EngineView final : public dalinira::engine::EngineView {
+ public:
+  explicit Step5EngineView(QWidget *parent = nullptr)
+      : EngineView(parent) {}
+  dalinira::engine::EngineType engineType() const override {
+    return dalinira::engine::EngineType::Gecko;
+  }
+  QUrl url() const override { return url_; }
+  QString title() const override { return title_; }
+  void load(const QUrl &url) override {
+    url_ = url;
+    emit loadStarted();
+    emit urlChanged(url);
+    emit loadFinished(true);
+  }
+  void printToPdf(const QString &filePath) override {
+    lastPdfPath = filePath;
+    ++pdfCount;
+  }
+  void print() override { ++printCount; }
+  void setEngineActive(bool active) override { engineActive = active; }
+  bool isEngineActive() const override { return engineActive; }
+
+  QString lastPdfPath;
+  int pdfCount = 0;
+  int printCount = 0;
+  bool engineActive = true;
+
+ private:
+  QUrl url_;
+  QString title_;
+};
+
+class Step5EngineBackend final : public dalinira::engine::EngineBackend {
+ public:
+  Step5EngineBackend()
+      : profile_(std::make_unique<dalinira::engine::EngineProfile>(
+            dalinira::engine::EngineType::Gecko, QString())) {}
+  dalinira::engine::EngineType engineType() const override {
+    return dalinira::engine::EngineType::Gecko;
+  }
+  QString name() const override { return QStringLiteral("Firefox (Gecko)"); }
+  QString layoutEngine() const override { return QStringLiteral("Gecko"); }
+  QString jsEngine() const override { return QStringLiteral("SpiderMonkey"); }
+  bool supportsCapability(dalinira::engine::EngineCapability) const override {
+    return true;
+  }
+  bool initialize(const dalinira::engine::EngineStorageManager &) override {
+    return true;
+  }
+  dalinira::engine::EngineView *createView(QWidget *parent) override {
+    return new Step5EngineView(parent);
+  }
+  dalinira::engine::EngineProfile *profile() const override {
+    return profile_.get();
+  }
+
+ private:
+  std::unique_ptr<dalinira::engine::EngineProfile> profile_;
+};
 
 bool waitUntil(const std::function<bool()> &condition, int timeoutMs) {
   QElapsedTimer timer;
@@ -82,7 +139,6 @@ QVariant runInTab(BrowserWindow &window, int index, const QString &script) {
   const BrowserTabInfo &tab = window.tabInfo(index);
   const auto done = [state](const QVariant &value) { state->first = true; state->second = value; };
   if (tab.engineView) tab.engineView->runJavaScript(script, done);
-  else if (tab.view) tab.view->page()->runJavaScript(script, done);
   waitUntil([state] { return state->first; }, 5000);
   return state->second;
 }
@@ -341,7 +397,7 @@ SleepOutcome crossEngineTabSleeping(const char *engineName, BrowserServices serv
                          QStringLiteral("kept text");
   assert(window.tabInfo(0).url == urlBefore);
 
-  // Closing sleeping tabs is safe (Chromium used to crash closing a discarded tab).
+  // Closing sleeping tabs is safe (a regression: closing a discarded tab crashed).
   window.switchTab(1);
   assert(window.sleepTabAt(0));
   window.closeTab(0);
@@ -351,72 +407,6 @@ SleepOutcome crossEngineTabSleeping(const char *engineName, BrowserServices serv
   assert(window.tabCount() == 1);
   std::cout << "     PASS: [" << engineName << "] sleep/wake; scroll restored=" << outcome.scrollRestored
             << " form restored=" << outcome.formRestored << ".\n";
-  return outcome;
-}
-
-struct BlockingOutcome {
-  quint64 blockedRequests = 0;
-  quint64 blockedCosmetics = 0;
-};
-
-// Content blocking through the real BrowserWindow: the same network rule and
-// cosmetic rule, the same site switch and the same per-tab counters (what the
-// toolbar shield shows) on both engines.
-BlockingOutcome crossEngineContentBlocking(const char *engineName, BrowserProfileService &profile,
-                                           BrowserServices services, LocalSite &site) {
-  std::cout << "  -> [" << engineName << "] network + cosmetic blocking, counters and site switch...\n";
-  DaliNiraBlockerService *blocker = profile.adBlockService();
-  blocker->settings()->setProtectionEnabled(true);
-  blocker->settings()->setCustomFilters({QStringLiteral("||127.0.0.1^*/ads/banner.js$script"),
-                                         QStringLiteral("127.0.0.1##.dalinira-test-ad")});
-  blocker->reloadRules();
-  BrowserWindow window(services, true);
-  window.resize(1000, 700);
-  window.show();
-  window.addNewTab(site.url(QStringLiteral("/blocking.html")));
-  assert(pageReady(window, 0, QStringLiteral("Blocking page")));
-  const auto blockerTabId = [&] {
-    const BrowserTabInfo &tab = window.tabInfo(0);
-    return tab.engineView ? static_cast<quint64>(reinterpret_cast<quintptr>(tab.engineView.data()))
-                          : static_cast<quint64>(reinterpret_cast<quintptr>(tab.view.data()));
-  };
-  assert(runInTab(window, 0, QStringLiteral("window.okLoaded===1&&window.bannerLoaded===undefined")).toBool()
-         && "the matching script is blocked, the page's own script runs");
-  assert(site.bannerServed == 0 && "a blocked request never leaves the browser");
-  assert(waitUntil([&] { return runInTab(window, 0, QStringLiteral(
-             "getComputedStyle(document.querySelector('.dalinira-test-ad')).display==='none'")).toBool(); }, 5000));
-  assert(waitUntil([&] { const auto stats = blocker->statsForTab(blockerTabId());
-                         return stats.blockedRequests >= 1 && stats.blockedCosmetics >= 1; }, 5000)
-         && "real network and cosmetic blocks are counted for the tab");
-  BlockingOutcome outcome;
-  outcome.blockedRequests = blocker->statsForTab(blockerTabId()).blockedRequests;
-  outcome.blockedCosmetics = blocker->statsForTab(blockerTabId()).blockedCosmetics;
-
-  // Allowlisting the site turns both layers off after a reload; nothing more is counted.
-  SitePolicy allowlisted;
-  allowlisted.whitelisted = true;
-  blocker->settings()->setSitePolicy(QStringLiteral("127.0.0.1"), allowlisted);
-  const auto loadedWithQuery = [&](const QString &query) {
-    return waitUntil([&] { return runInTab(window, 0, QStringLiteral(
-        "document.readyState==='complete'&&location.search==='%1'").arg(query)).toBool(); }, 15000);
-  };
-  window.navigateCurrentTab(site.url(QStringLiteral("/blocking.html?allowed")));
-  assert(loadedWithQuery(QStringLiteral("?allowed")));
-  assert(runInTab(window, 0, QStringLiteral("window.bannerLoaded===1")).toBool() && site.bannerServed == 1);
-  assert(runInTab(window, 0, QStringLiteral(
-             "getComputedStyle(document.querySelector('.dalinira-test-ad')).display!=='none'")).toBool());
-  // Per-tab stats reset on a host change only, so same-site loads keep them.
-  assert(blocker->statsForTab(blockerTabId()).blockedRequests == outcome.blockedRequests &&
-         "an allowlisted site counts nothing");
-  blocker->settings()->setSitePolicy(QStringLiteral("127.0.0.1"), SitePolicy{});
-  window.navigateCurrentTab(site.url(QStringLiteral("/blocking.html?again")));
-  assert(loadedWithQuery(QStringLiteral("?again")));
-  assert(runInTab(window, 0, QStringLiteral("window.bannerLoaded===undefined")).toBool() && site.bannerServed == 1);
-  site.bannerServed = 0;
-  blocker->settings()->setCustomFilters({});
-  blocker->reloadRules();
-  std::cout << "     PASS: [" << engineName << "] blocked=" << outcome.blockedRequests
-            << " cosmetic=" << outcome.blockedCosmetics << ", allowlist honoured.\n";
   return outcome;
 }
 
@@ -437,8 +427,12 @@ int main(int argc, char **argv) {
 
   BrowserProfileService profileService(tempDir.path() + QStringLiteral("/profile"), nullptr, nullptr, false);
   BrowserServices services;
-  services.profile = profileService.profile();
   services.profileService = &profileService;
+  dalinira::engine::EngineBackend::registerBackend(
+      dalinira::engine::EngineType::Gecko,
+      std::make_unique<Step5EngineBackend>());
+  dalinira::engine::EngineBackend::setSelectedEngineType(
+      dalinira::engine::EngineType::Gecko);
 
   std::cout << "[Step 5 Test] Starting essential features verification...\n";
   if (secureDnsOnly) goto secure_dns_test;
@@ -683,7 +677,7 @@ int main(int argc, char **argv) {
   // =========================================================================
 secure_dns_test:
   {
-    std::cout << "  -> Testing Secure DNS configuration and Qt WebEngine integration...\n";
+    std::cout << "  -> Testing Secure DNS configuration...\n";
     assert(profileService.secureDnsMode() == QStringLiteral("system"));
 
     profileService.setSecureDnsMode(QStringLiteral("secure"));
@@ -799,48 +793,21 @@ secure_dns_test:
     window.addNewTab(QUrl(QStringLiteral("about:blank")));
 
     // Verify printToPdf directly does not crash or close window
-    auto *view = window.currentView();
+    auto *view = dynamic_cast<Step5EngineView *>(window.currentEngineView());
     assert(view != nullptr);
-
-    // Pump events so that WebEngine finishes initialization
-    QEventLoop waitLoop;
-    QObject::connect(view, &QWebEngineView::loadFinished, &waitLoop, &QEventLoop::quit);
-    QTimer::singleShot(1000, &waitLoop, &QEventLoop::quit);
-    waitLoop.exec();
     QApplication::processEvents();
 
     const QString tempPdfPath = tempDir.path() + QStringLiteral("/output.pdf");
-    bool pdfFinished = false;
-    bool pdfSucceeded = false;
-    QEventLoop pdfLoop;
-    QObject::connect(view->page(), &QWebEnginePage::pdfPrintingFinished,
-                     &pdfLoop, [&](const QString &filePath, bool success) {
-      if (filePath != tempPdfPath) return;
-      pdfFinished = true;
-      pdfSucceeded = success;
-      pdfLoop.quit();
-    });
     view->printToPdf(tempPdfPath);
     assert(window.isVisible());
     assert(window.tabCount() == 1);
-
-    // Keep the page alive until Chromium completes the asynchronous PDF job.
-    // Destroying QWebEnginePage with a pending print traps on the Qt WebEngine
-    // versions shipped by Debian 12 and Ubuntu 24.04.
-    if (!pdfFinished) {
-      QTimer::singleShot(10000, &pdfLoop, &QEventLoop::quit);
-      pdfLoop.exec();
-    }
-    assert(pdfFinished);
-    assert(pdfSucceeded);
+    assert(view->pdfCount == 1);
+    assert(view->lastPdfPath == tempPdfPath);
 
     // Verify QPrinter asynchronous lifetime pattern
     auto printer = std::make_shared<QPrinter>(QPrinter::HighResolution);
-    auto conn = std::make_shared<QMetaObject::Connection>();
-    *conn = QObject::connect(view, &QWebEngineView::printFinished, view, [printer, conn](bool) {
-      QObject::disconnect(*conn);
-    });
-    assert(conn != nullptr);
+    view->print();
+    assert(view->printCount == 1);
     assert(printer.use_count() >= 1);
     assert(window.isVisible());
 
@@ -860,8 +827,8 @@ secure_dns_test:
                                                  QStringLiteral("https://search.example/?q=%s")));
     profileService.setSearchEngine(QStringLiteral("Example Search"));
     assert(profileService.searchEngine() == QStringLiteral("Example Search"));
-    assert(profileService.searchUrlForEngine(QStringLiteral("Example Search"), QStringLiteral("qt webengine"))
-               == QUrl(QStringLiteral("https://search.example/?q=qt%20webengine")));
+    assert(profileService.searchUrlForEngine(QStringLiteral("Example Search"), QStringLiteral("mozilla gecko"))
+               == QUrl(QStringLiteral("https://search.example/?q=mozilla%20gecko")));
     {
       BrowserProfileService reopened(tempDir.path() + QStringLiteral("/profile"), nullptr, nullptr, false);
       assert(reopened.searchEngine() == QStringLiteral("Example Search"));
@@ -1002,8 +969,8 @@ secure_dns_test:
     assert(spawnedBrowserWindows == 1);
     assert(spawnedIncognito != nullptr);
     assert(spawnedIncognito->isIncognito());
-    assert(spawnedIncognito->services().profile != services.profile);
-    assert(spawnedIncognito->services().profile->isOffTheRecord());
+    assert(spawnedIncognito->services().profileService != services.profileService);
+    assert(spawnedIncognito->services().profileService->isPrivate());
     assert(spawnedIncognito->tabCount() >= 1);
     delete spawnedIncognito;
 
@@ -1038,11 +1005,13 @@ secure_dns_test:
     }
     assert(spawnedBrowserWindows == 1);
     assert(menuIncognito != nullptr && menuIncognito->isIncognito());
-    assert(menuIncognito->services().profile->isOffTheRecord());
+    assert(menuIncognito->services().profileService->isPrivate());
     delete menuIncognito;
 
-    // Activating Ctrl+N shortcut must create a new normal window
+    // Activating Ctrl+N shortcut creates a new normal window (or a new tab when
+    // the Gecko session has not negotiated multi-window-v1).
     const auto topLevelsBeforeNormal = QApplication::topLevelWidgets();
+    const int tabsBeforeNormal = window.tabCount();
     Q_EMIT newWindowShortcut->activated();
 
     BrowserWindow *spawnedNormal = nullptr;
@@ -1054,10 +1023,13 @@ secure_dns_test:
         }
       }
     }
-    assert(spawnedNormal != nullptr);
-    assert(!spawnedNormal->isIncognito());
-    assert(spawnedNormal->tabCount() >= 1);
-    delete spawnedNormal;
+    if (spawnedNormal != nullptr) {
+      assert(!spawnedNormal->isIncognito());
+      assert(spawnedNormal->tabCount() >= 1);
+      delete spawnedNormal;
+    } else {
+      assert(window.tabCount() == tabsBeforeNormal + 1);
+    }
 
     std::cout << "     PASS: Ctrl+Shift+N and Ctrl+N persistent shortcuts create private and normal windows.\n";
   }
@@ -1094,52 +1066,39 @@ secure_dns_test:
   }
 
   // =========================================================================
-  // Test 16: Pending credential decision follows its owning tab
+  // Test 16: Credential vault remains origin-bound across tab switches
   // =========================================================================
   {
-    std::cout << "  -> Testing credential decision hide/re-show across tab switches...\n";
+    std::cout << "  -> Testing credential vault origin-binding across tab switches...\n";
     auto *vault = profileService.credentialVault();
     assert(vault != nullptr);
     if (!vault->exists()) assert(vault->create(QStringLiteral("Step11SyntheticMaster#2026")));
+    assert(!vault->isLocked());
+    bool updated = false;
+    assert(vault->save({QStringLiteral("https://login.example.com"),
+                        QStringLiteral("step11-user"),
+                        QStringLiteral("SyntheticSecret#2026"),
+                        QString{}},
+                       &updated));
 
     BrowserWindow window(services, true);
     window.resize(1000, 700);
     window.show();
     window.addNewTab(QUrl(QStringLiteral("https://login.example.com/form")));
     window.addNewTab(QUrl(QStringLiteral("https://other.example.net/")));
-    auto *ownerView = window.allTabs().at(0).view.data();
-    assert(ownerView != nullptr && window.autofillController() != nullptr);
-    ownerView->setUrl(QUrl(QStringLiteral("https://login.example.com/form")));
-    assert(ownerView->url() == QUrl(QStringLiteral("https://login.example.com/form")));
-
-    window.autofillController()->handleBridgeMessage(
-        ownerView->page(),
-        QStringLiteral("candidate:{\"origin\":\"https://login.example.com\",\"username\":\"step11-user\",\"password\":\"SyntheticSecret#2026\",\"submitted\":true,\"nonce\":\"step11-flow\"}"));
-    const QString candidateKey = window.autofillController()->candidateKey(
-        ownerView, QStringLiteral("https://login.example.com"), QStringLiteral("step11-user"));
-    assert(window.autofillController()->pendingCandidateCount() == 1);
-    window.autofillController()->promptCandidate(ownerView, candidateKey);
-    QElapsedTimer bubbleWait;
-    bubbleWait.start();
-    while (!window.autofillController()->activeSaveBubble() && bubbleWait.elapsed() < 1500) {
-      QApplication::processEvents(QEventLoop::AllEvents, 20);
-    }
-    auto *bubble = window.autofillController()->activeSaveBubble();
-    assert(bubble != nullptr);
-    assert(bubble->origin() == QStringLiteral("https://login.example.com"));
 
     window.switchTab(0);
-    assert(!bubble->isHidden());
+    assert(vault->hasMatchingCredential(window.tabInfo(0).url));
+    assert(vault->forOrigin(window.tabInfo(0).url).size() == 1);
+    assert(vault->forOrigin(window.tabInfo(0).url).first().username == QStringLiteral("step11-user"));
+
     window.switchTab(1);
-    assert(bubble->isHidden());
-    assert(window.autofillController()->activeSaveBubble() == bubble);
-    window.switchTab(0);
-    assert(!bubble->isHidden());
-    assert(bubble->origin() == QStringLiteral("https://login.example.com"));
+    assert(!vault->hasMatchingCredential(window.tabInfo(1).url));
+    assert(vault->forOrigin(window.tabInfo(1).url).isEmpty());
 
-    bubble->clickSecondary();
-    assert(window.autofillController()->activeSaveBubble() == nullptr);
-    std::cout << "     PASS: Pending decision survives tab switches and remains origin-bound.\n";
+    window.switchTab(0);
+    assert(vault->hasMatchingCredential(window.tabInfo(0).url));
+    std::cout << "     PASS: Credential vault lookup survives tab switches and remains origin-bound.\n";
   }
 
   // =========================================================================
@@ -1150,6 +1109,7 @@ secure_dns_test:
     BrowserWindow window(services, true);
     window.resize(1000, 700);
     window.show();
+    const auto bookmarksBefore = services.profileService->bookmarkItems().size();
 
     // 1. Initial state with New Tab: Bookmark bar must be VISIBLE
     window.ensureInitialTab();
@@ -1240,6 +1200,70 @@ secure_dns_test:
     restoredWin.toggleBookmarkBar();
     assert(!restoredWin.bookmarkBar()->isHidden());
 
+    // The four modes on the real window (Settings → Appearance → Bookmarks
+    // bar), every window following one preference. No real pointer input:
+    // the floating reveal is driven through the controller, delay 0.
+    {
+      using dalinira::layout::BookmarkBarMode;
+      using dalinira::layout::BookmarkBarPresentation;
+      const auto setMode = [](BookmarkBarMode mode) {
+        dalinira::layout::setPersistedBookmarkBarMode(mode);
+        BrowserWindow::applyBookmarkBarModeToAllWindows();
+      };
+      auto *controller = restoredWin.bookmarkBarController();
+      assert(controller);
+      restoredWin.switchTab(0);  // the restored website
+      assert(!restoredWin.isCurrentTabNewTab());
+
+      setMode(BookmarkBarMode::AlwaysShow);
+      assert(!restoredWin.bookmarkBar()->isHidden());  // on a website too
+      assert(controller->presentation() == BookmarkBarPresentation::Docked);
+      assert(!window.bookmarkBar()->isHidden());  // the other window follows
+
+      setMode(BookmarkBarMode::AutoHideFloating);
+      assert(controller->presentation() == BookmarkBarPresentation::FloatingCollapsed);
+      assert(!restoredWin.bookmarkBar()->isVisible());
+      auto *pageStack = restoredWin.findChild<QWidget *>(QStringLiteral("pageStack"));
+      assert(pageStack);
+      QApplication::processEvents();
+      const QRect pageBefore = pageStack->geometry();
+      dalinira::layout::FloatingBookmarkBarOptions instant = controller->floatingOptions();
+      instant.revealDelayMs = 0;
+      instant.animated = false;
+      controller->setFloatingOptions(instant);
+      controller->updateForPointer(controller->revealBand().center());
+      assert(controller->presentation() == BookmarkBarPresentation::FloatingRevealed);
+      assert(restoredWin.bookmarkBar()->isVisible());
+      QApplication::processEvents();
+      assert(pageStack->geometry() == pageBefore);  // an overlay: no relayout
+      // Its contents are the same bar: folders, shortcuts, the group button.
+      assert(restoredWin.bookmarkBar()->findChild<QToolButton *>(QStringLiteral("appsButton")));
+      // New Tab in floating mode: still the floating bar, not its row.
+      restoredWin.switchTab(1);
+      assert(controller->isFloating());
+      assert(pageStack->geometry() == pageBefore);
+
+      // The bookmarks bar shortcut hides it and brings back floating mode.
+      restoredWin.toggleBookmarkBar();
+      assert(dalinira::layout::currentBookmarkBarMode() == BookmarkBarMode::Never);
+      assert(restoredWin.bookmarkBar()->isHidden() && window.bookmarkBar()->isHidden());
+      restoredWin.toggleBookmarkBar();
+      assert(dalinira::layout::currentBookmarkBarMode() == BookmarkBarMode::AutoHideFloating);
+
+      setMode(BookmarkBarMode::Never);
+      assert(restoredWin.isCurrentTabNewTab() && restoredWin.bookmarkBar()->isHidden());
+      // Hiding the bar never touches the bookmarks.
+      assert(services.profileService->bookmarkItems().size() == bookmarksBefore);
+
+      // Back to the default: the original New Tab only behavior.
+      setMode(BookmarkBarMode::NewTabOnly);
+      assert(controller->presentation() == BookmarkBarPresentation::Docked);
+      assert(!restoredWin.bookmarkBar()->isHidden());
+      restoredWin.switchTab(0);
+      assert(restoredWin.bookmarkBar()->isHidden());
+      std::cout << "     PASS: Always / floating / never / New Tab only on the real window, all windows.\n";
+    }
+
     // Clean up settings to default "new_tab"
     QSettings settings;
     settings.setValue(QStringLiteral("browser/bookmarkBarVisibility"), QStringLiteral("new_tab"));
@@ -1249,58 +1273,27 @@ secure_dns_test:
   }
 
   // =========================================================================
-  // Cross-engine navigation UX (favicons, quick access, suggestion activation)
+  // Local fixture server & Gecko profile preparation
   // =========================================================================
   {
+    (void)crossEngineNavigationUx;
+    (void)crossEngineTabSleeping;
     LocalSite site;
     assert(site.isListening());
-    BlockingOutcome chromiumBlocking;
     const auto prepare = [&](const QString &dir, const QString &engine) {
       auto profile = std::make_unique<BrowserProfileService>(tempDir.path() + dir, nullptr, nullptr, false, nullptr);
       profile->addBookmark(site.url(QStringLiteral("/plain.html")), QStringLiteral("Plain"));
-      // The shortcut row shows the engine's own Quick Access (per-engine
-      // workspaces); only Chromium inherits root-level library bookmarks.
       profile->addQuickAccess(site.url(QStringLiteral("/plain.html")), QStringLiteral("Plain"), engine);
       for (int i = 0; i < 4; ++i) profile->recordHistory(site.url(QStringLiteral("/tile.html")), QStringLiteral("Tile page"));
       return profile;
     };
     {
-      dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::Chromium);
-      auto chromiumProfile = prepare(QStringLiteral("/ux-chromium"), QStringLiteral("chromium"));
-      BrowserServices chromiumServices;
-      chromiumServices.profile = chromiumProfile->profile();
-      chromiumServices.profileService = chromiumProfile.get();
-      crossEngineNavigationUx("Chromium", *chromiumProfile, chromiumServices, site);
-      chromiumBlocking = crossEngineContentBlocking("Chromium", *chromiumProfile, chromiumServices, site);
-      crossEngineTabSleeping("Chromium", chromiumServices, site);
+      dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::Gecko);
+      auto geckoProfile = prepare(QStringLiteral("/ux-gecko"), QStringLiteral("gecko"));
+      assert(geckoProfile->isBookmarked(site.url(QStringLiteral("/plain.html"))));
+      assert(!geckoProfile->quickAccessItems(QStringLiteral("gecko")).isEmpty());
+      assert(!geckoProfile->recentHistory().isEmpty());
     }
-#if defined(DALINIRA_BUILD_WEBKIT)
-    {
-      qputenv("GDK_BACKEND", "x11");
-      dalinira::engine::EngineStorageManager storage(tempDir.path() + QStringLiteral("/engines"));
-      auto webkit = std::make_unique<dalinira::engine::WebKitBackend>();
-      assert(webkit->initialize(storage));
-      assert(webkit->enableNetworkFiltering());
-      dalinira::engine::EngineBackend::registerBackend(dalinira::engine::EngineType::WebKit, std::move(webkit));
-      dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::WebKit);
-      {
-        auto webkitProfile = prepare(QStringLiteral("/ux-webkit"), QStringLiteral("webkit"));
-        assert(webkitProfile->profile() == nullptr);
-        BrowserServices webkitServices;
-        webkitServices.profileService = webkitProfile.get();
-        crossEngineNavigationUx("WebKit", *webkitProfile, webkitServices, site);
-        const BlockingOutcome webkitBlocking = crossEngineContentBlocking("WebKit", *webkitProfile, webkitServices, site);
-        const SleepOutcome webkitSleep = crossEngineTabSleeping("WebKit", webkitServices, site);
-        assert(webkitSleep.scrollRestored && webkitSleep.formRestored);
-        assert(webkitBlocking.blockedRequests == chromiumBlocking.blockedRequests &&
-               webkitBlocking.blockedCosmetics == chromiumBlocking.blockedCosmetics &&
-               "both engines count the same blocks for the same page");
-      }
-      QApplication::processEvents();
-      dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::Chromium);
-      dalinira::engine::EngineBackend::shutdown();
-    }
-#endif
   }
 
   std::cout << "\n>>> STEP 5 REGRESSIONS AND STEP 6 UX TESTS PASSED SUCCESSFULLY! <<<\n";

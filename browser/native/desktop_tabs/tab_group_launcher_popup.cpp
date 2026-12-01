@@ -1,9 +1,11 @@
 #include "tab_group_launcher_popup.h"
 
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPainter>
+#include <QPalette>
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
@@ -13,6 +15,11 @@
 namespace dalinira::desktop_tabs {
 
 namespace {
+bool popupUsesLightTheme() {
+  return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+         QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+}
+
 QIcon createTabGroupLauncherIcon(const QColor &color = QColor("#c4c7c5")) {
   QPixmap pm(20, 20);
   pm.fill(Qt::transparent);
@@ -41,26 +48,6 @@ TabGroupLauncherPopup::TabGroupLauncherPopup(QWidget *parent)
 
 void TabGroupLauncherPopup::setupUi() {
   setFixedWidth(280);
-  setStyleSheet(QStringLiteral(
-      "QWidget#launcherRoot {"
-      "  background-color: #28292a;"
-      "  border: 1px solid rgba(255, 255, 255, 0.12);"
-      "  border-radius: 8px;"
-      "}"
-      "QPushButton#actionRow {"
-      "  text-align: left;"
-      "  border: none;"
-      "  background: transparent;"
-      "  border-radius: 6px;"
-      "  padding: 8px 10px;"
-      "}"
-      "QPushButton#actionRow:hover {"
-      "  background-color: rgba(255, 255, 255, 0.08);"
-      "}"
-      "QPushButton#actionRow:pressed {"
-      "  background-color: rgba(255, 255, 255, 0.14);"
-      "}"
-  ));
   setObjectName(QStringLiteral("launcherRoot"));
 
   auto *mainLayout = new QVBoxLayout(this);
@@ -76,16 +63,16 @@ void TabGroupLauncherPopup::setupUi() {
   rowLayout->setSpacing(10);
 
   auto *iconLabel = new QLabel(rowBtn);
-  iconLabel->setPixmap(createTabGroupLauncherIcon().pixmap(18, 18));
+  iconLabel->setObjectName(QStringLiteral("launcherRowIcon"));
   iconLabel->setFixedSize(18, 18);
   rowLayout->addWidget(iconLabel, 0, Qt::AlignVCenter);
 
   auto *titleLabel = new QLabel(I18n::text(QStringLiteral("toolbar.new_tab_group")), rowBtn);
-  titleLabel->setStyleSheet(QStringLiteral("color: #f1f3f4; font-size: 13px; font-weight: 500;"));
+  titleLabel->setObjectName(QStringLiteral("launcherRowTitle"));
   rowLayout->addWidget(titleLabel, 1, Qt::AlignVCenter);
 
   auto *shortcutLabel = new QLabel(rowBtn);
-  shortcutLabel->setStyleSheet(QStringLiteral("color: #9aa0a6; font-size: 11px; font-weight: 500;"));
+  shortcutLabel->setObjectName(QStringLiteral("launcherRowShortcut"));
   // The current "New tab group" shortcut, following changes made in Settings.
   const auto updateShortcut = [shortcutLabel] {
     const QString text = dalinira::KeyboardShortcutService::primaryText(QStringLiteral("tabs.group_new"));
@@ -103,10 +90,67 @@ void TabGroupLauncherPopup::setupUi() {
   });
 
   mainLayout->addWidget(rowBtn);
+  refreshAppearance();
+}
+
+void TabGroupLauncherPopup::refreshAppearance() {
+  const bool light = popupUsesLightTheme();
+  if (auto *iconLabel = findChild<QLabel *>(QStringLiteral("launcherRowIcon"))) {
+    iconLabel->setPixmap(createTabGroupLauncherIcon(
+        light ? QColor(QStringLiteral("#3d4b5a")) : QColor(QStringLiteral("#c4c7c5"))).pixmap(18, 18));
+  }
+  if (light) {
+    setStyleSheet(QStringLiteral(
+        "QWidget#launcherRoot {"
+        "  background-color: #ffffff;"
+        "  border: 1px solid #c7d1dc;"
+        "  border-radius: 8px;"
+        "}"
+        "QPushButton#actionRow {"
+        "  text-align: left;"
+        "  border: none;"
+        "  background: transparent;"
+        "  border-radius: 6px;"
+        "  padding: 8px 10px;"
+        "}"
+        "QPushButton#actionRow:hover {"
+        "  background-color: rgba(25, 70, 110, 0.08);"
+        "}"
+        "QPushButton#actionRow:pressed {"
+        "  background-color: rgba(25, 70, 110, 0.14);"
+        "}"
+        "QLabel#launcherRowTitle { color: #17212b; font-size: 13px; font-weight: 500; background: transparent; }"
+        "QLabel#launcherRowShortcut { color: #526274; font-size: 11px; font-weight: 500; background: transparent; }"
+    ));
+  } else {
+    setStyleSheet(QStringLiteral(
+        "QWidget#launcherRoot {"
+        "  background-color: #28292a;"
+        "  border: 1px solid rgba(255, 255, 255, 0.12);"
+        "  border-radius: 8px;"
+        "}"
+        "QPushButton#actionRow {"
+        "  text-align: left;"
+        "  border: none;"
+        "  background: transparent;"
+        "  border-radius: 6px;"
+        "  padding: 8px 10px;"
+        "}"
+        "QPushButton#actionRow:hover {"
+        "  background-color: rgba(255, 255, 255, 0.08);"
+        "}"
+        "QPushButton#actionRow:pressed {"
+        "  background-color: rgba(255, 255, 255, 0.14);"
+        "}"
+        "QLabel#launcherRowTitle { color: #f1f3f4; font-size: 13px; font-weight: 500; background: transparent; }"
+        "QLabel#launcherRowShortcut { color: #9aa0a6; font-size: 11px; font-weight: 500; background: transparent; }"
+    ));
+  }
 }
 
 void TabGroupLauncherPopup::showBelow(QWidget *anchorWidget) {
   if (!anchorWidget) return;
+  refreshAppearance();
 
   adjustSize();
   const QPoint globalBelow = anchorWidget->mapToGlobal(QPoint(0, anchorWidget->height() + 4));

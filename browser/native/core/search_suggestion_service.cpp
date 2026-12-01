@@ -1,4 +1,5 @@
 #include "search_suggestion_service.h"
+#include "core/proxy_policy.h"
 #include "search_engine_definition.h"
 #include "address_input_resolver.h"
 #include <QJsonDocument>
@@ -12,6 +13,7 @@
 
 SearchSuggestionService::SearchSuggestionService(QObject *parent, QNetworkAccessManager *network)
     : QObject(parent), network_(network ? network : new QNetworkAccessManager(this)) {
+  dalinira::network::applyProxyPolicy(network_);
   debounce_.setSingleShot(true);
   debounce_.setInterval(200);
   connect(&debounce_, &QTimer::timeout, this, [this] { start(); });

@@ -8,9 +8,9 @@ namespace dalinira {
 // memory saver (TabPerformanceManager). Engines map it onto their own
 // mechanisms:
 //   Active     full speed.
-//   Frozen     background: Chromium freezes the page's tasks; WebKit runs the
-//              page hidden, where WebKit throttles timers and stops rendering.
-//   Discarded  "sleeping": the renderer / web process resources are released
+//   Frozen     background: Gecko suspends the page's windows (timers and
+//              events) and stops rendering it.
+//   Discarded  "sleeping": the content process resources are released
 //              and only URL, title, favicon and session history are kept. The
 //              page is restored (reloaded from its history entry) on waking.
 enum class TabLifecycleState { Active, Frozen, Discarded };

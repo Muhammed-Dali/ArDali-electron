@@ -14,6 +14,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTcpServer>
+#include <QNetworkCookie>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -22,6 +23,7 @@
 #include <cassert>
 #include <csignal>
 #include <functional>
+#include <memory>
 #include <iostream>
 
 namespace {
@@ -1397,6 +1399,107 @@ int main(int argc, char **argv) {
     }
   }
 
+  // A context's cookies never follow a redirect to another site (M3-B6: a
+  // Gecko page's HttpOnly session cookies): host-only for 127.0.0.1, sent
+  // there, not to the redirect target localhost.
+  {
+    QTcpServer redirecting;
+    assert(redirecting.listen(QHostAddress::LocalHost, 0));
+    const quint16 port = redirecting.serverPort();
+    bool cookieAtSource = false, cookieAtTarget = false, targetReached = false;
+    bool anonymousCookie = false, held = false;
+    QObject::connect(&redirecting, &QTcpServer::newConnection, &app, [&] {
+      while (QTcpSocket *socket = redirecting.nextPendingConnection()) {
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer] {
+          *buffer += socket->readAll();
+          if (!buffer->contains("\r\n\r\n")) return;
+          const bool head = buffer->startsWith("HEAD ");
+          const bool cookie = buffer->toLower().contains("\r\ncookie:");
+          QByteArray response;
+          if (buffer->contains(" /hold")) {
+            held = true;  // leave response pending until cancellation
+            return;
+          } else if (buffer->contains(" /seed")) {
+            response = "HTTP/1.1 200 OK\r\nSet-Cookie: task-secret=private; Path=/\r\nContent-Length: 1\r\nConnection: close\r\n\r\n" +
+                       (head ? QByteArray() : QByteArray("x"));
+          } else if (buffer->contains(" /anonymous")) {
+            anonymousCookie = anonymousCookie || cookie;
+            response = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n" +
+                       (head ? QByteArray() : QByteArray("x"));
+          } else if (buffer->contains(" /loop")) {
+            response = "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+          } else if (buffer->contains(" /redirect")) {
+            cookieAtSource = cookieAtSource || cookie;
+            response = "HTTP/1.1 302 Found\r\nLocation: http://localhost:" + QByteArray::number(port) +
+                       "/target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+          } else {
+            targetReached = true;
+            cookieAtTarget = cookieAtTarget || cookie;
+            const QByteArray body("redirect target\n");
+            response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
+                       QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + (head ? QByteArray() : body);
+          }
+          socket->write(response);
+          socket->disconnectFromHost();
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+      }
+    });
+    GeneralDownloadRequest request;
+    request.url = QUrl(QStringLiteral("http://127.0.0.1:%1/redirect").arg(port));
+    request.targetDirectory = temporary.path();
+    request.suggestedFileName = QStringLiteral("redirected.bin");
+    request.connectionCount = 1;
+    QNetworkCookie session(QByteArrayLiteral("session"), QByteArrayLiteral("leak-check"));
+    session.setDomain(QStringLiteral("127.0.0.1"));
+    session.setPath(QStringLiteral("/"));
+    session.setHttpOnly(true);
+    request.cookies.append(session);
+    const QUuid redirectedId = manager.enqueue(request);
+    assert(!redirectedId.isNull());
+    assert(waitFor([&] { return manager.job(redirectedId).state == GeneralDownloadState::Completed; }));
+    assert(readAll(manager.job(redirectedId).targetPath) == QByteArrayLiteral("redirect target\n"));
+    assert(cookieAtSource && targetReached && !cookieAtTarget);
+    // An endless redirect chain ends the download (at most 10 hops).
+    request.url = QUrl(QStringLiteral("http://127.0.0.1:%1/loop").arg(port));
+    request.suggestedFileName = QStringLiteral("loop.bin");
+    const QUuid loopId = manager.enqueue(request);
+    assert(waitFor([&] { return manager.job(loopId).state == GeneralDownloadState::Failed; }));
+    // A later anonymous Gecko download must not receive cookies learned by
+    // an earlier task (or a shared network manager).
+    request.cookies.clear();
+    request.sourceEngine = dalinira::engine::EngineType::Gecko;
+    request.url = QUrl(QStringLiteral("http://127.0.0.1:%1/seed").arg(port));
+    request.suggestedFileName = QStringLiteral("seed.bin");
+    const QUuid seedId = manager.enqueue(request);
+    assert(waitFor([&] { return manager.job(seedId).state == GeneralDownloadState::Completed; }));
+    request.url = QUrl(QStringLiteral("http://127.0.0.1:%1/anonymous").arg(port));
+    request.suggestedFileName = QStringLiteral("anonymous.bin");
+    const QUuid anonymousId = manager.enqueue(request);
+    assert(waitFor([&] { return manager.job(anonymousId).state == GeneralDownloadState::Completed; }));
+    assert(!anonymousCookie);
+    {
+      GeneralDownloadManager restored(QDir(temporary.path()).filePath(QStringLiteral("history.json")));
+      assert(restored.job(anonymousId).sourceEngine == dalinira::engine::EngineType::Gecko);
+      assert(restored.request(anonymousId).sourceEngine == dalinira::engine::EngineType::Gecko);
+      assert(restored.request(seedId).cookies.isEmpty());  // secrets are not persisted
+    }
+    // Cancel while the manual redirect/header probe is outstanding. It
+    // must not resurrect the task or create a completed destination.
+    request.url = QUrl(QStringLiteral("http://127.0.0.1:%1/hold").arg(port));
+    request.suggestedFileName = QStringLiteral("cancelled-probe.bin");
+    const QUuid cancelledId = manager.enqueue(request);
+    assert(waitFor([&] { return held; }));
+    assert(manager.cancel(cancelledId));
+    QElapsedTimer cancelledWait;
+    cancelledWait.start();
+    while (cancelledWait.elapsed() < 100) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    assert(manager.job(cancelledId).state == GeneralDownloadState::Cancelled);
+    assert(!QFileInfo::exists(manager.job(cancelledId).targetPath));
+  }
+
+  std::cout << "cookies scoped per URL across redirects: ok\n";
   std::cout << "general download range, fallback, headers, pause/resume/cancel/retry, history, direct-offset preallocation, part-level retry, error classification, premature EOF protection, global concurrency budget, fairness, slot lifecycle, adaptive scale-up (1->2->4->8), bandwidth cap, 429 throttling scale-down, adaptive pause/resume, adaptive segment retry, global 12 limit multi-download, Stage 5 dynamic work stealing / remaining-range splitting, Stage 6 real-world adaptive ramp + pause responsiveness (Scenarios A-K), and Stage 10 oscillation/thrashing prevention (Scenarios A-G): ok\n";
   return 0;
 }

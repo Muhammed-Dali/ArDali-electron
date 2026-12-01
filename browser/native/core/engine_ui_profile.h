@@ -16,11 +16,8 @@ inline QString profilePrefix() {
 }
 
 inline QString scopedKey(const QString &baseKey) {
-  // A key already scoped to an engine keeps that scope.
-  for (const auto engine : {::dalinira::engine::EngineType::Chromium, ::dalinira::engine::EngineType::WebKit,
-                            ::dalinira::engine::EngineType::Gecko}) {
-    if (baseKey.startsWith(profilePrefix(engine))) return baseKey;
-  }
+  // A key already scoped to the engine keeps that scope.
+  if (baseKey.startsWith(profilePrefix())) return baseKey;
   return profilePrefix() + baseKey;
 }
 
@@ -30,12 +27,9 @@ inline QVariant getVisualValue(const QString &key, const QVariant &defaultValue 
   if (s.contains(scoped)) {
     return s.value(scoped);
   }
-  // Unscoped values predate engine profiles and belong to the original
-  // Chromium UI. Never leak them into another engine's appearance profile.
-  if (::dalinira::engine::EngineBackend::selectedEngineType() ==
-          ::dalinira::engine::EngineType::Chromium && s.contains(key)) {
-    return s.value(key);
-  }
+  // Unscoped values predate engine profiles and belonged to the original
+  // Chromium interface; they are not Gecko's (RetiredEngineMigration seeds
+  // Gecko from the last engine's scoped profile instead).
   return defaultValue;
 }
 

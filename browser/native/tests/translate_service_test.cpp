@@ -252,6 +252,9 @@ void testLanguageDetection() {
   assert(LanguageDetector::detectLanguage(QStringLiteral("ar"), QString(), arSample) == QStringLiteral("ar"));
   // Visible page text wins over incorrect metadata.
   assert(LanguageDetector::detectLanguage(QStringLiteral("tr"), QString(), enSample) == QStringLiteral("en"));
+  // An English page with a single Turkish location/currency word (e.g. "Ship to Türkiye" on eBay) must still detect English.
+  const QString enWithTurkishCity = QStringLiteral("Shop by category and search for anything on the marketplace with fast shipping to İstanbul for you.");
+  assert(LanguageDetector::detectLanguage(QStringLiteral("en"), QString(), enWithTurkishCity) == QStringLiteral("en"));
   // Tiny/empty documents are deliberately not offered unreliable translation.
   assert(LanguageDetector::detectLanguage(QStringLiteral("en"), QString(), QStringLiteral("Hello")) .isEmpty());
 

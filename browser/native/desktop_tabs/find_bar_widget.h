@@ -60,6 +60,7 @@ class FindBarWidget : public QWidget {
   QToolButton *caseBtn_ = nullptr;
   QFrame *divider_ = nullptr;
   bool styledDark_ = false;
+  QRgb styledAccent_ = 0;
   bool styled_ = false;
   bool applyingStyle_ = false;
   QToolButton *closeBtn_ = nullptr;

@@ -1,18 +1,21 @@
 #include "browser_side_panel.h"
 #include "browser_layout.h"
 #include "core/browser_icons.h"
+#include "core/browser_ui_metrics.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 
 using dalinira::i18n::I18n;
 
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QToolButton>
 #include <QStyle>
 #include <QApplication>
+#include <QCursor>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QRegularExpression>
@@ -24,6 +27,7 @@ using dalinira::i18n::I18n;
 #include <QPointer>
 #include <QTimer>
 #include <functional>
+#include <utility>
 
 
 namespace {
@@ -119,8 +123,8 @@ class SidePanelTabList final : public QListWidget {
  public:
   explicit SidePanelTabList(BrowserSidePanel *owner) : QListWidget(owner), owner_(owner) {
     // QDrag starts a nested native drag loop. That loop changes the X11 focus
-    // while WebKitGTK is embedded through XEmbed and can make the WebKit plug
-    // handle a stale focus window. Keep this drag entirely in Qt mouse events;
+    // while the Gecko host window is embedded and can leave the embedded
+    // page with a stale focus window. Keep this drag entirely in Qt mouse events;
     // the actual tab/window transfer happens only after mouse release.
     setAcceptDrops(false);
     setDragEnabled(false);
@@ -133,6 +137,8 @@ class SidePanelTabList final : public QListWidget {
   std::function<void(bool)> dragActive;
   std::function<void(int, QPoint)> detach;
   std::function<void(BrowserSidePanel *, int, int)> transfer;
+  // Rows and their widgets get valid geometry now, not at the next event loop turn.
+  void settleLayout() { doItemsLayout(); }
 
  protected:
   void mousePressEvent(QMouseEvent *event) override {
@@ -200,7 +206,7 @@ class SidePanelTabList final : public QListWidget {
     event->accept();
 
     // Run mutations after the release event has completely unwound. In
-    // particular this prevents reparenting an XEmbed WebKit surface from an
+    // particular this prevents reparenting an embedded page surface from an
     // active mouse/native-event callback.
     if (targetList == this) {
       const int boundedTarget = qBound(0, targetRow, qMax(0, count() - 1));
@@ -314,6 +320,39 @@ void BrowserSidePanel::setupUi() {
   topLayout_->addStretch(1);
   rootLayout->addWidget(topBar_);
 
+  navigationRow_ = new QWidget(this);
+  navigationRow_->setObjectName(QStringLiteral("sidePanelNavigation"));
+  navigationLayout_ = new QHBoxLayout(navigationRow_);
+  navigationLayout_->setContentsMargins(0, 0, 0, 0);
+  navigationLayout_->setSpacing(2);
+  navigationLayout_->addStretch(1);
+  navigationRow_->hide();
+  rootLayout->addWidget(navigationRow_);
+
+  addressRow_ = new QWidget(this);
+  addressRow_->setObjectName(QStringLiteral("sidePanelAddress"));
+  addressLayout_ = new QHBoxLayout(addressRow_);
+  addressLayout_->setContentsMargins(0, 0, 0, 0);
+  addressRow_->hide();
+  rootLayout->addWidget(addressRow_);
+
+  featureRow_ = new QWidget(this);
+  featureRow_->setObjectName(QStringLiteral("sidePanelActions"));
+  featureLayout_ = new QGridLayout(featureRow_);
+  featureLayout_->setContentsMargins(0, 0, 0, 0);
+  featureLayout_->setSpacing(2);
+  featureRow_->hide();
+  rootLayout->addWidget(featureRow_);
+
+  quickAccess_ = new SidePanelQuickAccessWidget(this);
+  rootLayout->addWidget(quickAccess_);
+  connect(quickAccess_, &SidePanelQuickAccessWidget::activated, this, &BrowserSidePanel::quickAccessActivated);
+  connect(quickAccess_, &SidePanelQuickAccessWidget::removeRequested, this, &BrowserSidePanel::quickAccessRemoveRequested);
+
+  bookmarks_ = new SidePanelBookmarksWidget(this);
+  rootLayout->addWidget(bookmarks_);
+  connect(bookmarks_, &SidePanelBookmarksWidget::activated, this, &BrowserSidePanel::bookmarkActivated);
+
   // 2. Tabs Section Header
   auto *tabsHeaderWidget = new QWidget(this);
   auto *tabsHeaderLayout = new QHBoxLayout(tabsHeaderWidget);
@@ -353,7 +392,13 @@ void BrowserSidePanel::setupUi() {
     requestTabTransfer(source, sourceIndex, targetIndex);
   };
   tabList_->closeRow = [this](int row) { emit tabCloseRequested(row); };
-  tabList_->dragActive = [this](bool active) { emit tabDragActiveChanged(active); };
+  tabList_->dragActive = [this](bool active) {
+    if (active) endTabHover();
+    emit tabDragActiveChanged(active);
+  };
+  hoverTimer_ = new QTimer(this);
+  hoverTimer_->setSingleShot(true);
+  connect(hoverTimer_, &QTimer::timeout, this, &BrowserSidePanel::emitTabHover);
   tabList_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(tabList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
     const int row = tabList_->indexAt(position).row();
@@ -401,17 +446,24 @@ void BrowserSidePanel::updateStyles() {
   const bool dark = isDarkAppearance(currentAppearanceTheme());
   // Flat and compact, as Zen's sidebar: no boxed list, rounded rows, a soft
   // highlight for the active tab; sleeping tabs are muted.
-  setStyleSheet((dark ? QStringLiteral(
+  using Metrics = dalinira::ui::BrowserChromeMetrics;
+  // Tokens shared with the toolbar buttons (hover shape, button size).
+  const auto tokens = [](QString css) {
+    return css.replace(QStringLiteral("%HOVER_RADIUS%"), QString::number(Metrics::hoverRadius))
+        .replace(QStringLiteral("%BUTTON%"), QString::number(Metrics::sidePanelButtonSize));
+  };
+  setStyleSheet(tokens(dark ? QStringLiteral(
       // A dark, near-black glass panel (Zen's sidebar feel); its own border.
       "#browserSidePanel { background-color:rgba(6, 8, 11, 0.93); border-left:1px solid rgba(255,255,255,0.07);"
       "  border-right:1px solid rgba(255,255,255,0.07); }"
       "#browserSidePanel[floatingCard=\"true\"] { border:1px solid rgba(255,255,255,0.10); border-radius:12px; }"
-      "#sidePanelTopBar QToolButton { color:#e8eef5; background:transparent; border:none; border-radius:8px; padding:0;"
-      "  min-width:30px; max-width:30px; min-height:30px; max-height:30px; font-size:16px; font-weight:bold; }"
-      "#sidePanelTopBar QToolButton:hover { background:rgba(255,255,255,0.10); }"
-      "#sidePanelTopBar QToolButton:checked { background:rgba(100,181,246,0.22); }"
-      "#sidePanelTopBar QToolButton:disabled { color:#5b5b66; }"
-      "#sidePanelTopBar QToolButton:focus { border:1px solid #62a9c8; }"
+      "#sidePanelTopBar QToolButton, #sidePanelNavigation QToolButton, #sidePanelActions QToolButton { color:#e8eef5; background:transparent; border:none; border-radius:%HOVER_RADIUS%px; padding:0;"
+      "  min-width:%BUTTON%px; max-width:%BUTTON%px; min-height:%BUTTON%px; max-height:%BUTTON%px; font-size:16px; font-weight:bold; }"
+      "#sidePanelTopBar QToolButton:hover, #sidePanelNavigation QToolButton:hover, #sidePanelActions QToolButton:hover { background:rgba(255,255,255,0.10); }"
+      "#sidePanelTopBar QToolButton:pressed, #sidePanelNavigation QToolButton:pressed, #sidePanelActions QToolButton:pressed { background:rgba(255,255,255,0.16); }"
+      "#sidePanelTopBar QToolButton:checked, #sidePanelNavigation QToolButton:checked, #sidePanelActions QToolButton:checked { background:rgba(100,181,246,0.22); }"
+      "#sidePanelTopBar QToolButton:disabled, #sidePanelNavigation QToolButton:disabled, #sidePanelActions QToolButton:disabled { color:#5b5b66; }"
+      "#sidePanelTopBar QToolButton:focus, #sidePanelNavigation QToolButton:focus, #sidePanelActions QToolButton:focus { border:1px solid #62a9c8; }"
       "#sidePanelTabTitle { color:#dfe7ef; font-weight:500; }"
       "#sidePanelTabTitle[sleeping=\"true\"] { color:#7d8b99; font-style:italic; }"
       "#sidePanelTabsHeader { color:#8899aa; font-size:11px; letter-spacing:0.5px; }"
@@ -430,11 +482,12 @@ void BrowserSidePanel::updateStyles() {
       "QToolButton#sidePanelSettingsBtn:hover { background:rgba(255,255,255,0.10); }") : QStringLiteral(
       "#browserSidePanel { background:#f3f6fa; border-left:1px solid #ccd5df; border-right:1px solid #ccd5df; }"
       "#browserSidePanel[floatingCard=\"true\"] { border:1px solid #c7d1dc; border-radius:12px; }"
-      "#sidePanelTopBar QToolButton { color:#263442; background:transparent; border:none; border-radius:8px; padding:0;"
-      "  min-width:30px; max-width:30px; min-height:30px; max-height:30px; font-size:16px; font-weight:bold; }"
-      "#sidePanelTopBar QToolButton:hover { background:rgba(25,70,110,0.10); }"
-      "#sidePanelTopBar QToolButton:checked { background:#d9eaff; }"
-      "#sidePanelTopBar QToolButton:focus { border:1px solid #1873d1; }"
+      "#sidePanelTopBar QToolButton, #sidePanelNavigation QToolButton, #sidePanelActions QToolButton { color:#263442; background:transparent; border:none; border-radius:%HOVER_RADIUS%px; padding:0;"
+      "  min-width:%BUTTON%px; max-width:%BUTTON%px; min-height:%BUTTON%px; max-height:%BUTTON%px; font-size:16px; font-weight:bold; }"
+      "#sidePanelTopBar QToolButton:hover, #sidePanelNavigation QToolButton:hover, #sidePanelActions QToolButton:hover { background:rgba(25,70,110,0.10); }"
+      "#sidePanelTopBar QToolButton:pressed, #sidePanelNavigation QToolButton:pressed, #sidePanelActions QToolButton:pressed { background:rgba(25,70,110,0.16); }"
+      "#sidePanelTopBar QToolButton:checked, #sidePanelNavigation QToolButton:checked, #sidePanelActions QToolButton:checked { background:#d9eaff; }"
+      "#sidePanelTopBar QToolButton:focus, #sidePanelNavigation QToolButton:focus, #sidePanelActions QToolButton:focus { border:1px solid #1873d1; }"
       "#sidePanelTabTitle { color:#1f2b38; font-weight:500; }"
       "#sidePanelTabTitle[sleeping=\"true\"] { color:#7a8796; font-style:italic; }"
       "#sidePanelTabsHeader { color:#637487; font-size:11px; }"
@@ -461,7 +514,7 @@ void BrowserSidePanel::retranslateUi() {
   newTabButton_->setAccessibleName(I18n::text(QStringLiteral("menu.new_tab")));
   tabsHeader_->setText(I18n::text(QStringLiteral("onboarding.side_panel_tabs")));
   newTabButton_->setToolTip(I18n::text(QStringLiteral("menu.new_tab")));
-  bookmarksButton_->setToolTip(I18n::text(QStringLiteral("menu.bookmarks")));
+  bookmarksButton_->setToolTip(I18n::text(QStringLiteral("bookmark.open_manager")));
   historyButton_->setToolTip(I18n::text(QStringLiteral("menu.history")));
   settingsButton_->setToolTip(I18n::text(QStringLiteral("menu.settings")));
   for (QToolButton *button : {bookmarksButton_, historyButton_, settingsButton_})
@@ -470,12 +523,15 @@ void BrowserSidePanel::retranslateUi() {
 }
 
 void BrowserSidePanel::setChromeControls(const QList<QWidget *> &leading, const QList<QWidget *> &trailing) {
-  for (QWidget *control : std::as_const(chromeControls_)) topLayout_->removeWidget(control);
+  for (QWidget *control : std::as_const(chromeControls_)) {
+    topLayout_->removeWidget(control);
+    navigationLayout_->removeWidget(control);
+  }
   chromeControls_.clear();
-  // [pin] [leading...] <stretch> [trailing...]
-  int index = topLayout_->indexOf(pinButton_) + 1;
+  // Keep both rows usable at the panel's 180px minimum width.
+  int index = 0;
   for (QWidget *control : leading) {
-    topLayout_->insertWidget(index++, control);
+    navigationLayout_->insertWidget(index++, control);
     chromeControls_.append(control);
   }
   for (QWidget *control : trailing) {
@@ -483,6 +539,161 @@ void BrowserSidePanel::setChromeControls(const QList<QWidget *> &leading, const 
     chromeControls_.append(control);
   }
   for (QWidget *control : std::as_const(chromeControls_)) control->show();
+  navigationRow_->setVisible(!leading.isEmpty());
+}
+
+void BrowserSidePanel::setAddressControl(QWidget *address) {
+  while (auto *item = addressLayout_->takeAt(0)) delete item;
+  if (address) {
+    addressLayout_->addWidget(address);
+    address->show();
+  }
+  addressRow_->setVisible(address != nullptr);
+}
+
+void BrowserSidePanel::setFeatureControls(const QList<QWidget *> &controls) {
+  for (const auto &control : std::as_const(featureControls_))
+    if (control) control->removeEventFilter(this);
+  featureControls_.clear();
+  while (auto *item = featureLayout_->takeAt(0)) delete item;
+  for (QWidget *control : controls) {
+    const bool hidden = control->isHidden();
+    control->setParent(featureRow_);
+    control->setVisible(!hidden); // Zoom/translation retain their contextual visibility.
+    featureControls_.append(control);
+    control->installEventFilter(this);
+  }
+  reflowFeatureControls();
+  featureRow_->setVisible(!controls.isEmpty());
+}
+
+void BrowserSidePanel::reflowFeatureControls() {
+  while (auto *item = featureLayout_->takeAt(0)) delete item;
+  int index = 0;
+  for (const auto &control : std::as_const(featureControls_)) {
+    if (!control || control->isHidden()) continue;
+    featureLayout_->addWidget(control, index / 5, index % 5, Qt::AlignLeft);
+    ++index;
+  }
+}
+
+// The hover card for a tab row: the window's own card (TabHoverCard), driven
+// by the same signals and delay as the horizontal tab strip, so a side tab
+// shows the same state and memory lines.
+bool BrowserSidePanel::tabRowEvent(QWidget *row, QEvent *event) {
+  switch (event->type()) {
+    case QEvent::Enter:
+      hoverRow_ = row;
+      if (hoverCardActive_) emitTabHover();  // moving between rows keeps the card
+      else hoverTimer_->start(400);
+      break;
+    case QEvent::Leave:
+      if (hoverRow_ == row) endTabHover();
+      break;
+    case QEvent::ToolTip:
+      // The card carries the title; a tooltip next to it would only repeat it.
+      if (hoverCardActive_ && hoverRow_ == row) return true;
+      break;
+    default:
+      break;
+  }
+  return false;
+}
+
+void BrowserSidePanel::emitTabHover() {
+  if (!hoverRow_ || !tabList_) return;
+  for (int i = 0; i < tabList_->count(); ++i) {
+    if (tabList_->itemWidget(tabList_->item(i)) != hoverRow_) continue;
+    hoverCardActive_ = true;
+    emit tabHovered(i, QCursor::pos(), QRect(hoverRow_->mapToGlobal(QPoint(0, 0)), hoverRow_->size()));
+    return;
+  }
+}
+
+void BrowserSidePanel::endTabHover() {
+  hoverRow_.clear();
+  hoverResume_ = {};
+  hoverTimer_->stop();
+  emit tabHoverLeave();
+  // The next row entered within a moment still shows its card at once.
+  QTimer::singleShot(150, this, [this] {
+    if (!hoverRow_) hoverCardActive_ = false;
+  });
+}
+
+// The rows are rebuilt under a resting pointer (title, favicon, loading
+// updates): Qt may deliver no Enter to the new row, so the hover is carried
+// over without a leave (no card flicker) and resumed once the rows are laid out.
+void BrowserSidePanel::suspendTabHoverForRebuild() {
+  int index = -1;
+  qulonglong id = 0;
+  for (int i = 0; i < tabList_->count(); ++i) {
+    if (tabList_->itemWidget(tabList_->item(i)) != hoverRow_) continue;
+    index = i;
+    id = tabList_->item(i)->data(Qt::UserRole).toULongLong();
+    break;
+  }
+  if (index < 0) {
+    endTabHover();
+    return;
+  }
+  if (!hoverResume_.queued) {
+    hoverResume_ = {true, hoverCardActive_, id, index, hoverTimer_->remainingTime()};
+    QTimer::singleShot(0, this, &BrowserSidePanel::resumeTabHover);
+  }
+  hoverRow_.clear();
+  hoverTimer_->stop();
+}
+
+void BrowserSidePanel::resumeTabHover() {
+  if (!hoverResume_.queued) return;  // the hover ended meanwhile (drag, hide, leave)
+  const HoverResume resume = std::exchange(hoverResume_, {});
+  if (hoverRow_) return;  // a real Enter already took the new row
+  QWidget *row = nullptr;
+  qulonglong id = 0;
+  int index = -1;
+  if (isVisible() && tabList_) {
+    tabList_->settleLayout();
+    const QPoint local = tabList_->viewport()->mapFromGlobal(QCursor::pos());
+    if (tabList_->viewport()->rect().contains(local)) {
+      if (QListWidgetItem *item = tabList_->itemAt(local)) {
+        row = tabList_->itemWidget(item);
+        index = tabList_->row(item);
+        id = item->data(Qt::UserRole).toULongLong();
+      }
+    }
+  }
+  if (!row) {
+    endTabHover();  // the pointer is no longer on a tab: the card goes
+    return;
+  }
+  // Same tab: by identity where the caller gave one (ids are 0 for plain
+  // title lists, which only have the position).
+  const bool sameTab = resume.id != 0 ? id == resume.id : index == resume.index;
+  hoverRow_ = row;
+  if (resume.showing && sameTab) {
+    emitTabHover();  // same card, updated title and anchor, no leave
+  } else if (resume.showing) {
+    // A different tab is under the pointer now: a fresh hover of that row.
+    emit tabHoverLeave();
+    hoverCardActive_ = false;
+    hoverTimer_->start(400);
+  } else {
+    hoverTimer_->start(sameTab && resume.remainingMs >= 0 ? resume.remainingMs : 400);
+  }
+}
+
+bool BrowserSidePanel::eventFilter(QObject *watched, QEvent *event) {
+  if (watched->objectName() == QLatin1String("sidePanelTabRow"))
+    return tabRowEvent(static_cast<QWidget *>(watched), event);
+  if ((event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent) && !featureReflowQueued_) {
+    featureReflowQueued_ = true;
+    QTimer::singleShot(0, this, [this] {
+      featureReflowQueued_ = false;
+      reflowFeatureControls();
+    });
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void BrowserSidePanel::setPinned(bool pinned) {
@@ -603,6 +814,7 @@ bool BrowserSidePanel::event(QEvent *event) {
     style()->polish(this);
     updateCardShape();
   }
+  if (event->type() == QEvent::Hide && (hoverRow_ || hoverResume_.queued)) endTabHover();
   return QWidget::event(event);
 }
 
@@ -611,7 +823,7 @@ void BrowserSidePanel::resizeEvent(QResizeEvent *event) {
   updateCardShape();
 }
 
-// Over a WebKit page the panel is a native window, which cannot be
+// Over a Gecko page the panel is a native window, which cannot be
 // translucent: its rounded corners need a window shape.
 void BrowserSidePanel::updateCardShape() {
   if (property("floatingCard").toBool() && internalWinId()) {
@@ -630,8 +842,29 @@ void BrowserSidePanel::setTabs(const QStringList &tabTitles, int activeIndex) {
   setTabs(tabs, activeIndex);
 }
 
+void BrowserSidePanel::setQuickAccess(const QVector<SidePanelQuickAccessItem> &items) {
+  quickAccess_->setItems(items);
+}
+
+void BrowserSidePanel::setBookmarks(const QVector<SidePanelBookmarkNode> &roots) {
+  bookmarks_->setRoots(roots);
+}
+
+void BrowserSidePanel::setBookmarkIcon(const QUrl &url, const QIcon &icon) {
+  bookmarks_->setIconForHost(url, icon);
+}
+
+void BrowserSidePanel::setTabIcon(int index, const QIcon &icon) {
+  if (index < 0 || index >= tabList_->count()) return;
+  auto *row = tabList_->itemWidget(tabList_->item(index));
+  if (!row) return;
+  if (auto *label = row->findChild<QLabel *>(QStringLiteral("sidePanelTabIcon")))
+    label->setPixmap(icon.pixmap(16, 16, row->property("sleeping").toBool() ? QIcon::Disabled : QIcon::Normal));
+}
+
 void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int activeIndex) {
   updating_ = true;
+  if (hoverRow_) suspendTabHoverForRebuild();  // the hovered row is about to be replaced
   tabList_->clear();
   for (int i = 0; i < tabs.size(); ++i) {
     const QString title = tabs[i].title.isEmpty() ? I18n::text(QStringLiteral("menu.new_tab")) : tabs[i].title;
@@ -649,10 +882,12 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
     auto *row = new QWidget(tabList_);
     row->setObjectName(QStringLiteral("sidePanelTabRow"));
     row->setProperty("sleeping", tabs[i].sleeping);
+    row->installEventFilter(this);
     auto *rowLayout = new QHBoxLayout(row);
     rowLayout->setContentsMargins(7, 2, 3, 2);
     rowLayout->setSpacing(7);
     auto *icon = new QLabel(row);
+    icon->setObjectName(QStringLiteral("sidePanelTabIcon"));
     icon->setFixedSize(18, 18);
     icon->setPixmap(tabs[i].icon.pixmap(16, 16, tabs[i].sleeping ? QIcon::Disabled : QIcon::Normal));
     rowLayout->addWidget(icon);
@@ -674,11 +909,12 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
     });
     rowLayout->addWidget(close);
     tabList_->setItemWidget(item, row);
+    item->setHidden(tabs[i].hidden);
   }
   activeIndex_ = activeIndex;
   if (activeIndex >= 0 && activeIndex < tabList_->count()) {
     tabList_->setCurrentRow(activeIndex);
-    tabList_->scrollToItem(tabList_->item(activeIndex));
+    if (!tabList_->item(activeIndex)->isHidden()) tabList_->scrollToItem(tabList_->item(activeIndex));
   }
   updating_ = false;
 }
@@ -711,7 +947,7 @@ void BrowserSidePanel::setActiveTab(int activeIndex) {
   updating_ = true;
   if (activeIndex >= 0 && activeIndex < tabList_->count()) {
     tabList_->setCurrentRow(activeIndex);
-    tabList_->scrollToItem(tabList_->item(activeIndex));  // the active tab stays in view
+    if (!tabList_->item(activeIndex)->isHidden()) tabList_->scrollToItem(tabList_->item(activeIndex));
   }
   updating_ = false;
 }

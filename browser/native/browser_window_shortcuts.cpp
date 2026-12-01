@@ -14,8 +14,6 @@
 #include <QLineEdit>
 #include <QShortcut>
 #include <QToolButton>
-#include <QWebEngineHistory>
-#include <QWebEnginePage>
 
 using dalinira::KeyboardShortcutService;
 using dalinira::i18n::I18n;
@@ -37,18 +35,21 @@ void BrowserWindow::setupBrowserShortcuts() {
       {QStringLiteral("navigation.stop"), [this] {
          if (auto *engineView = currentEngineView()) {
            if (engineView->isLoading()) engineView->stop();
-         } else if (auto *view = currentView()) {
-           view->stop();
          }
        }},
       {QStringLiteral("navigation.home"), [this] { onHomeClicked(); }},
       {QStringLiteral("navigation.focus_address"), [this] {
          if (!omnibox_) return;
+         if (isWebFullScreen_) {
+           if (auto *view = currentEngineView()) view->exitFullScreen();
+           setPageFullScreen(false);
+         }
+         if (layoutController_) layoutController_->revealForKeyboard();
          omnibox_->setFocus();
          omnibox_->selectAll();
        }},
 
-      {QStringLiteral("tabs.new"), [this] { addNewTab(QUrl(QStringLiteral("dalinira://newtab/"))); }},
+      {QStringLiteral("tabs.new"), [this] { openConfiguredNewTab(); }},
       {QStringLiteral("tabs.close"), [this, currentIndex] {
          const int index = currentIndex();
          if (index >= 0 && index < tabs_.size()) closeTab(index);
@@ -66,7 +67,8 @@ void BrowserWindow::setupBrowserShortcuts() {
       {QStringLiteral("tabs.duplicate"), [this, currentIndex] {
          // As the tab context menu's "Duplicate".
          const int index = currentIndex();
-         if (index >= 0 && index < tabs_.size()) addNewTab(tabs_[index].url, index + 1);
+         if (index >= 0 && index < tabs_.size())
+           addNewTab(tabActionUrl(index), index + 1);
        }},
       {QStringLiteral("tabs.search"), [this] { toggleTabSearchPopup(); }},
       {QStringLiteral("tabs.sleep_others"), [this, currentIndex] {
@@ -112,8 +114,9 @@ void BrowserWindow::setupBrowserShortcuts() {
       {QStringLiteral("downloads.open"), [this] { showDownloadsMenu(); }},
       {QStringLiteral("history.open"), [this] { showSettings(SettingsPage::Category::History); }},
       {QStringLiteral("bookmarks.add_current"), [this] { toggleCurrentBookmark(); }},
-      {QStringLiteral("bookmarks.manager"), [this] { showSettings(SettingsPage::Category::Bookmarks); }},
+      {QStringLiteral("bookmarks.manager"), [this] { showBookmarksLibrary(); }},
       {QStringLiteral("bookmarks.toggle_bar"), [this] { toggleBookmarkBar(); }},
+      {QStringLiteral("bookmarks.focus_bar"), [this] { focusBookmarkBar(); }},
 
       {QStringLiteral("sidepanel.toggle"), [this] {
          // The panel's pin toggle: pinned open <-> auto-hide (side layouts).
@@ -199,19 +202,13 @@ void BrowserWindow::refreshShortcutHints() {
   }
 }
 
+// Gecko saves the page as a PDF (the engine has no page-save format choice).
 void BrowserWindow::saveCurrentPage() {
-  if (auto *view = currentView()) {
-    if (view->page()) view->page()->triggerAction(QWebEnginePage::SavePage);
-  } else if (currentEngineView()) {
-    printCurrentPageToPdf();
-  }
+  if (currentEngineView()) printCurrentPageToPdf();
 }
 
 void BrowserWindow::viewCurrentPageSource() {
-  if (auto *view = currentView()) {
-    if (view->page()) view->page()->triggerAction(QWebEnginePage::ViewSource);
-    return;
-  }
+  if (isActiveTabTor()) return;
   const QUrl pageUrl = currentTabUrl();
   if (!currentEngineView() || !pageUrl.isValid() || pageUrl.isEmpty()) return;
   addNewTab(QUrl(QStringLiteral("view-source:") + pageUrl.toString()));

@@ -18,6 +18,7 @@
 #include "desktop_tabs/tab_strip_animator.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "desktop_tabs/tab_window_registry.h"
+#include "core/engine_ui_profile.h"
 
 using namespace dalinira::desktop_tabs;
 
@@ -26,79 +27,75 @@ static void testTabAppearanceAndPersistence() {
 
   assert(tabStyleFromPreference(QStringLiteral("chrome_curved")) ==
          TabStyle::ChromeCurved);
-  assert(tabStyleFromPreference(QStringLiteral("DALINIRA_SIGNATURE")) ==
-         TabStyle::DaliNiraSignature);
+  assert(tabStyleFromPreference(QStringLiteral("floating_pill")) ==
+         TabStyle::FloatingPill);
   assert(tabStyleFromPreference(QStringLiteral("modern_pill")) ==
          TabStyle::FloatingPill);
-  assert(tabStyleFromPreference(QStringLiteral("dalinira_connected")) ==
-         TabStyle::DaliNiraConnected);
-  assert(tabStyleFromPreference(QStringLiteral("connected")) ==
-         TabStyle::DaliNiraConnected);
-  assert(tabStyleFromPreference(QStringLiteral("dalinira_baglantili")) ==
-         TabStyle::DaliNiraConnected);
   assert(tabStyleFromPreference(QStringLiteral("standart")) ==
          TabStyle::ChromeCurved);
   assert(tabStyleFromPreference(QStringLiteral("standard")) ==
          TabStyle::ChromeCurved);
+  // Legacy removed styles and empty/invalid values safely migrate to Standard.
+  assert(tabStyleFromPreference(QStringLiteral("DALINIRA_SIGNATURE")) ==
+         TabStyle::ChromeCurved);
+  assert(tabStyleFromPreference(QStringLiteral("dalinira_signature")) ==
+         TabStyle::ChromeCurved);
+  assert(tabStyleFromPreference(QStringLiteral("dalinira_connected")) ==
+         TabStyle::ChromeCurved);
+  assert(tabStyleFromPreference(QStringLiteral("connected")) ==
+         TabStyle::ChromeCurved);
+  assert(tabStyleFromPreference(QStringLiteral("dalinira_baglantili")) ==
+         TabStyle::ChromeCurved);
   assert(tabStyleFromPreference(QStringLiteral("")) ==
-         TabStyle::DaliNiraConnected);
+         TabStyle::ChromeCurved);
   assert(tabStyleFromPreference(QStringLiteral("unknown_value")) ==
-         TabStyle::DaliNiraConnected);
+         TabStyle::ChromeCurved);
+  assert(tabStylePreferenceValue(TabStyle::ChromeCurved) ==
+         QStringLiteral("chrome_curved"));
   assert(tabStylePreferenceValue(TabStyle::FloatingPill) ==
          QStringLiteral("floating_pill"));
-  assert(tabStylePreferenceValue(TabStyle::DaliNiraConnected) ==
-         QStringLiteral("dalinira_connected"));
 
   const auto &chrome = tabAppearance(TabStyle::ChromeCurved);
-  const auto &dalinira = tabAppearance(TabStyle::DaliNiraSignature);
   const auto &pill = tabAppearance(TabStyle::FloatingPill);
-  const auto &connected = tabAppearance(TabStyle::DaliNiraConnected);
   assert(chrome.layout.tabHeight == 40);
   assert(chrome.layout.preferredTabWidth == 240);
   assert(chrome.layout.faviconSize == 18);
   assert(chrome.connectsToToolbar);
-  assert(dalinira.paintsSignatureAccent);
   assert(!pill.connectsToToolbar);
-  assert(!connected.connectsToToolbar);
-  assert(connected.layout.preferredTabWidth == 236);
 
   const QRectF bounds(100, 0, 240, 40);
   const QPainterPath chromePath = tabSurfacePath(
       bounds, 40, TabStyle::ChromeCurved, true);
   const QPainterPath pillPath = tabSurfacePath(
       bounds, 40, TabStyle::FloatingPill, true);
-  const QPainterPath connectedPath = tabSurfacePath(
-      bounds, 40, TabStyle::DaliNiraConnected, true);
   assert(chromePath.boundingRect().left() < bounds.left());
   assert(chromePath.boundingRect().bottom() > bounds.bottom());
   assert(pillPath.boundingRect().left() > bounds.left());
   assert(pillPath.boundingRect().bottom() < bounds.bottom());
-  assert(connectedPath.boundingRect().bottom() == 40.0);
-  assert(connectedPath.boundingRect().right() > bounds.right() - 4.0);
 
   QSettings settings;
-  // 1. Fresh profile test: no saved preference -> defaults to DaliNiraConnected
-  settings.remove(QStringLiteral("browser/tabStyle"));
+  // 1. Fresh profile: Standard ("chrome_curved") is the true default.
+  settings.remove(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")));
   settings.sync();
   TabStripWidget freshStrip;
-  assert(freshStrip.tabStyle() == TabStyle::DaliNiraConnected);
+  assert(freshStrip.tabStyle() == TabStyle::ChromeCurved);
 
   // 2. Select Standart ("chrome_curved") -> simulated restart preserves Standart
-  settings.setValue(QStringLiteral("browser/tabStyle"),
+  settings.setValue(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")),
                     QStringLiteral("chrome_curved"));
   settings.sync();
   freshStrip.loadSettings();
   assert(freshStrip.tabStyle() == TabStyle::ChromeCurved);
 
-  // 3. Select another style ("floating_pill") -> simulated restart preserves that style
-  settings.setValue(QStringLiteral("browser/tabStyle"),
+  // 3. Select Modern Capsule ("floating_pill") -> simulated restart preserves that style
+  settings.setValue(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")),
                     QStringLiteral("floating_pill"));
   settings.sync();
   freshStrip.loadSettings();
   assert(freshStrip.tabStyle() == TabStyle::FloatingPill);
 
-  // 4. Existing explicit saved preference is preserved and never overwritten
-  assert(settings.value(QStringLiteral("browser/tabStyle")).toString() ==
+  // 4. Existing explicit Modern Capsule preference is preserved and never overwritten
+  assert(settings.value(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle"))).toString() ==
          QStringLiteral("floating_pill"));
 
   TabStripWidget firstWindowStrip;
@@ -106,27 +103,35 @@ static void testTabAppearanceAndPersistence() {
   assert(firstWindowStrip.layoutModel().metrics().preferredTabWidth ==
          pill.layout.preferredTabWidth);
 
-  settings.setValue(QStringLiteral("browser/tabStyle"),
+  // 5. Legacy removed styles safely migrate to Standard on reload and new windows
+  settings.setValue(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")),
                     QStringLiteral("dalinira_signature"));
   settings.sync();
   firstWindowStrip.loadSettings();
-  assert(firstWindowStrip.tabStyle() == TabStyle::DaliNiraSignature);
+  assert(firstWindowStrip.tabStyle() == TabStyle::ChromeCurved);
 
-  settings.setValue(QStringLiteral("browser/tabStyle"),
+  settings.setValue(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")),
                     QStringLiteral("dalinira_connected"));
   settings.sync();
   firstWindowStrip.loadSettings();
-  assert(firstWindowStrip.tabStyle() == TabStyle::DaliNiraConnected);
+  assert(firstWindowStrip.tabStyle() == TabStyle::ChromeCurved);
 
   TabStripWidget newWindowStrip;
-  assert(newWindowStrip.tabStyle() == TabStyle::DaliNiraConnected);
+  assert(newWindowStrip.tabStyle() == TabStyle::ChromeCurved);
 
   QWidget firstWindow;
   QWidget secondWindow;
   TabWindowRegistry::instance().clear();
   TabWindowRegistry::instance().registerWindow(&firstWindow, &firstWindowStrip);
   TabWindowRegistry::instance().registerWindow(&secondWindow, &newWindowStrip);
-  settings.setValue(QStringLiteral("browser/tabStyle"),
+  settings.setValue(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")),
+                    QStringLiteral("floating_pill"));
+  settings.sync();
+  TabWindowRegistry::instance().reloadTabAppearances();
+  assert(firstWindowStrip.tabStyle() == TabStyle::FloatingPill);
+  assert(newWindowStrip.tabStyle() == TabStyle::FloatingPill);
+
+  settings.setValue(dalinira::ui_profile::scopedKey(QStringLiteral("browser/tabStyle")),
                     QStringLiteral("chrome_curved"));
   settings.sync();
   TabWindowRegistry::instance().reloadTabAppearances();
@@ -170,25 +175,14 @@ static void testDistinctPaintingHoverAndNewTabHitArea() {
   strip.setCurrentIndex(0);
 
   const QImage chromeImage = renderTabStrip(strip);
-  strip.setTabStyle(TabStyle::DaliNiraSignature);
-  const QImage daliniraImage = renderTabStrip(strip);
   strip.setTabStyle(TabStyle::FloatingPill);
   const QImage pillImage = renderTabStrip(strip);
-  strip.setTabStyle(TabStyle::DaliNiraConnected);
-  const QImage connectedImage = renderTabStrip(strip);
-  assert(chromeImage != daliniraImage);
   assert(chromeImage != pillImage);
-  assert(chromeImage != connectedImage);
-  assert(daliniraImage != pillImage);
-  assert(daliniraImage != connectedImage);
-  assert(pillImage != connectedImage);
   const QString snapshotDirectory = qEnvironmentVariable(
       "DALINIRA_TAB_SNAPSHOT_DIR");
   if (!snapshotDirectory.isEmpty()) {
     chromeImage.save(snapshotDirectory + QStringLiteral("/chrome-curved.png"));
-    daliniraImage.save(snapshotDirectory + QStringLiteral("/dalinira-signature.png"));
     pillImage.save(snapshotDirectory + QStringLiteral("/floating-pill.png"));
-    connectedImage.save(snapshotDirectory + QStringLiteral("/dalinira-connected.png"));
   }
 
   strip.setTabStyle(TabStyle::ChromeCurved);

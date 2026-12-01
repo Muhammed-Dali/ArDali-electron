@@ -1,9 +1,11 @@
 #include "media_download_service.h"
+#include "core/proxy_policy.h"
 #include "core/application_identity.h"
 
 #include "adult_content_protection.h"
 #include "security_utils.h"
 #include "yt_dlp_update_manager.h"
+#include "local_media_routing.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -174,6 +176,12 @@ QProcessEnvironment trustedProcessEnvironment(const QString &ytDlpPath, const QS
   paths.removeDuplicates();
   environment.insert(QStringLiteral("PATH"), paths.join(QDir::listSeparator()));
   return environment;
+}
+
+// DaliNira's proxy decision refused the network for yt-dlp (no credentials in
+// the reason: the policy never puts them there).
+QString proxyBlockedMessage(const QString &reason) {
+  return I18n::text(QStringLiteral("media.proxy_blocked")).arg(reason);
 }
 
 bool isTerminal(MediaDownloadState state) {
@@ -462,7 +470,7 @@ QString MediaDownloadService::defaultDownloadDirectory() const { return defaultD
 QVector<MediaDownloadJob> MediaDownloadService::jobs() const { return jobs_; }
 bool MediaDownloadService::analysisRunning() const {
   return analysisProcess_ != nullptr || jsRuntimeProcess_ != nullptr
-      || !pendingAnalysisUrl_.isEmpty() || !runtimePendingAnalysisUrl_.isEmpty();
+      || !pendingAnalysisUrl_.isEmpty() || !runtimePendingAnalysisUrl_.isEmpty() || !proxyPendingAnalysisUrl_.isEmpty();
 }
 
 void MediaDownloadService::setDefaultDownloadDirectory(const QString &directory) {
@@ -582,6 +590,31 @@ void MediaDownloadService::startAnalysisProcess(const QUrl &url) {
     emit analysisFailed(kAdultProtectionAnalysisMessage);
     return;
   }
+  // yt-dlp reaches the network only as DaliNira's proxy decision allows: a
+  // PAC still being validated is waited for (bounded); a blocked or
+  // unresolved policy never starts it. The proxy (and its credentials) only
+  // travel in the child's environment, never in its arguments.
+  using dalinira::network::ProxyDecision;
+  if (dalinira::network::ProxyPolicy::instance().decision().state == ProxyDecision::State::Pending) {
+    proxyPendingAnalysisUrl_ = url;
+    const QPointer<MediaDownloadService> self(this);
+    dalinira::network::ProxyPolicy::instance().whenResolved(6000, [self, url](const ProxyDecision &decision) {
+      if (!self || self->proxyPendingAnalysisUrl_ != url) return;  // cancelled meanwhile
+      self->proxyPendingAnalysisUrl_ = QUrl{};
+      if (decision.state == ProxyDecision::State::Pending) {
+        emit self->analysisFailed(proxyBlockedMessage(QStringLiteral("the proxy policy is not resolved")));
+        return;
+      }
+      self->startAnalysisProcess(url);
+    });
+    return;
+  }
+  QString proxyError;
+  const auto proxyEnvironment = dalinira::network::proxyEnvironmentFor(url, &proxyError);
+  if (!proxyEnvironment) {
+    emit analysisFailed(proxyBlockedMessage(proxyError));
+    return;
+  }
   analysisUrl_ = url;
   analysisStdout_.clear();
   analysisStderr_.clear();
@@ -589,7 +622,9 @@ void MediaDownloadService::startAnalysisProcess(const QUrl &url) {
   analysisProcess_ = new QProcess(this);
   QProcess *const launchedAnalysis = analysisProcess_;
   analysisProcess_->setProgram(ytDlpPath_);
-  analysisProcess_->setProcessEnvironment(trustedProcessEnvironment(ytDlpPath_, ffmpegPath_));
+  QProcessEnvironment analysisEnvironment = trustedProcessEnvironment(ytDlpPath_, ffmpegPath_);
+  for (const auto &[name, value] : *proxyEnvironment) analysisEnvironment.insert(name, value);
+  analysisProcess_->setProcessEnvironment(analysisEnvironment);
   QStringList analysisArguments{QStringLiteral("--dump-single-json"), QStringLiteral("--no-playlist"),
       QStringLiteral("--no-warnings"), QStringLiteral("--no-config"), QStringLiteral("--no-update")};
   if (!jsRuntimeArgument_.isEmpty())
@@ -646,6 +681,11 @@ void MediaDownloadService::startAnalysisProcess(const QUrl &url) {
 }
 
 void MediaDownloadService::cancelAnalysis() {
+  if (!proxyPendingAnalysisUrl_.isEmpty()) {
+    proxyPendingAnalysisUrl_ = QUrl{};
+    emit analysisCancelled();
+    return;
+  }
   if (!pendingAnalysisUrl_.isEmpty()) {
     pendingAnalysisUrl_ = QUrl{};
     if (updateManager_) updateManager_->cancel();
@@ -800,6 +840,29 @@ void MediaDownloadService::startNextDownload() {
     finishCurrent(MediaDownloadState::Failed, kAdultProtectionDownloadMessage);
     return;
   }
+  // The same proxy decision as the analysis (see startAnalysisProcess).
+  using dalinira::network::ProxyDecision;
+  if (dalinira::network::ProxyPolicy::instance().decision().state == ProxyDecision::State::Pending) {
+    queue_.prepend(currentJobId_);
+    currentJobId_ = {};
+    const QPointer<MediaDownloadService> self(this);
+    dalinira::network::ProxyPolicy::instance().whenResolved(6000, [self](const ProxyDecision &decision) {
+      if (!self || self->downloadProcess_ || self->queue_.isEmpty()) return;
+      if (decision.state == ProxyDecision::State::Pending) {
+        self->currentJobId_ = self->queue_.dequeue();
+        self->finishCurrent(MediaDownloadState::Failed, proxyBlockedMessage(QStringLiteral("the proxy policy is not resolved")));
+        return;
+      }
+      self->startNextDownload();
+    });
+    return;
+  }
+  QString proxyError;
+  const auto proxyEnvironment = dalinira::network::proxyEnvironmentFor(request->url, &proxyError);
+  if (!proxyEnvironment) {
+    finishCurrent(MediaDownloadState::Failed, proxyBlockedMessage(proxyError));
+    return;
+  }
   jobs_[index].state = MediaDownloadState::Downloading;
   jobs_[index].statusText = stateText(jobs_[index].state);
   currentCancelRequested_ = false;
@@ -810,7 +873,9 @@ void MediaDownloadService::startNextDownload() {
   QProcess *const launchedDownload = downloadProcess_;
   downloadProcess_->setWorkingDirectory(request->targetDirectory);
   downloadProcess_->setProgram(ytDlpPath_);
-  downloadProcess_->setProcessEnvironment(trustedProcessEnvironment(ytDlpPath_, ffmpegPath_));
+  QProcessEnvironment downloadEnvironment = trustedProcessEnvironment(ytDlpPath_, ffmpegPath_);
+  for (const auto &[name, value] : *proxyEnvironment) downloadEnvironment.insert(name, value);
+  downloadProcess_->setProcessEnvironment(downloadEnvironment);
   downloadProcess_->setArguments(buildDownloadArguments(*request, ffmpegPath_, jsRuntimeArgument_));
   connect(downloadProcess_, &QProcess::readyReadStandardOutput, this, [this] {
     processDownloadOutput(&downloadStdoutBuffer_, downloadProcess_->readAllStandardOutput());
@@ -869,7 +934,7 @@ void MediaDownloadService::processDownloadLine(const QString &line) {
   const int index = jobIndex(currentJobId_);
   if (index < 0 || line.isEmpty()) return;
   if (line.startsWith(QStringLiteral("DALINIRA_PROGRESS:"))) {
-    const QStringList fields = line.mid(16).split(QLatin1Char('|'));
+    const QStringList fields = line.mid(QStringLiteral("DALINIRA_PROGRESS:").size()).split(QLatin1Char('|'));
     if (fields.size() >= 5) {
       QString cleanPercent;
       for (const QChar c : fields.value(0)) {
@@ -913,7 +978,7 @@ void MediaDownloadService::processDownloadLine(const QString &line) {
     return;
   }
   if (line.startsWith(QStringLiteral("DALINIRA_POST:"))) {
-    const QString status = line.mid(12).trimmed();
+    const QString status = line.mid(QStringLiteral("DALINIRA_POST:").size()).trimmed();
     if (status != QLatin1String("finished")) {
       jobs_[index].state = MediaDownloadState::Processing;
       const MediaDownloadRequest request = requests_.value(currentJobId_);
@@ -929,7 +994,7 @@ void MediaDownloadService::processDownloadLine(const QString &line) {
     return;
   }
   if (line.startsWith(QStringLiteral("DALINIRA_FILE:"))) {
-    QString reported = line.mid(12).trimmed();
+    QString reported = line.mid(QStringLiteral("DALINIRA_FILE:").size()).trimmed();
     if (reported.startsWith(QLatin1Char('"')) && reported.endsWith(QLatin1Char('"')) && reported.size() >= 2) {
       reported = reported.mid(1, reported.size() - 2).trimmed();
     }
@@ -1005,20 +1070,31 @@ void MediaDownloadService::finishCurrent(MediaDownloadState state, const QString
     jobs_[index].errorText = error;
     if (state == MediaDownloadState::Completed) {
       jobs_[index].percent = 100.0;
-      if (jobs_[index].outputPath.isEmpty() || !QFileInfo::exists(jobs_[index].outputPath)) {
-        const QString resolved = resolveCompletedFilePath(jobs_[index]);
-        if (!resolved.isEmpty()) {
-          jobs_[index].outputPath = resolved;
-        }
+      const bool media = jobs_[index].kind == MediaDownloadKind::Video
+          || jobs_[index].kind == MediaDownloadKind::AudioOriginal
+          || jobs_[index].kind == MediaDownloadKind::AudioConvert;
+      if (media && !recoverCompletedMediaOutput(jobs_[index])) {
+        state = MediaDownloadState::Failed;
+        jobs_[index].state = state;
+        jobs_[index].statusText = stateText(state);
+        jobs_[index].errorText = I18n::text(QStringLiteral("media.output_not_identified"));
       }
-      const QFileInfo output(jobs_[index].outputPath);
-      if (output.isFile()) {
-        QMimeDatabase database;
-        QMimeType mime = database.mimeTypeForFile(output, QMimeDatabase::MatchContent);
-        if (!mime.isValid() || mime.name() == QLatin1String("application/octet-stream")) {
-          mime = database.mimeTypeForFile(output, QMimeDatabase::MatchExtension);
+      if (!media) {
+        if (jobs_[index].outputPath.isEmpty() || !QFileInfo::exists(jobs_[index].outputPath)) {
+          const QString resolved = resolveCompletedFilePath(jobs_[index]);
+          if (!resolved.isEmpty()) {
+            jobs_[index].outputPath = resolved;
+          }
         }
-        jobs_[index].mimeType = mime.name().toLower();
+        const QFileInfo output(jobs_[index].outputPath);
+        if (output.isFile()) {
+          QMimeDatabase database;
+          QMimeType mime = database.mimeTypeForFile(output, QMimeDatabase::MatchContent);
+          if (!mime.isValid() || mime.name() == QLatin1String("application/octet-stream")) {
+            mime = database.mimeTypeForFile(output, QMimeDatabase::MatchExtension);
+          }
+          jobs_[index].mimeType = mime.name().toLower();
+        }
       }
     }
   }
@@ -1074,34 +1150,42 @@ QString MediaDownloadService::resolveCompletedFilePath(const MediaDownloadJob &j
   if (!dir.exists()) return {};
 
   const QString mediaId = extractMediaId(job.url);
-  if (!mediaId.isEmpty() && mediaId.size() >= 4) {
-    const QString pattern = QStringLiteral("*[%1].*").arg(mediaId);
-    const QFileInfoList matches = dir.entryInfoList({pattern}, QDir::Files, QDir::Time);
-    for (const QFileInfo &info : matches) {
-      const QString name = info.fileName();
-      if (!name.endsWith(QLatin1String(".part"), Qt::CaseInsensitive)
-          && !name.endsWith(QLatin1String(".ytdl"), Qt::CaseInsensitive)
-          && !name.endsWith(QLatin1String(".temp"), Qt::CaseInsensitive)) {
-        return info.absoluteFilePath();
-      }
-    }
-  }
-
+  const auto request = requests_.value(job.id);
+  QString extension;
+  if(job.kind==MediaDownloadKind::Video)
+    extension=request.formatExtension.toLower()==QLatin1String("webm")?QStringLiteral("webm"):QStringLiteral("mp4");
+  else if(job.kind==MediaDownloadKind::AudioConvert) {
+    extension=request.audioFormat.toLower();
+    if(!QStringList{"mp3","m4a","opus","wav","flac","alac"}.contains(extension))extension=QStringLiteral("mp3");
+    if(extension==QLatin1String("alac"))extension=QStringLiteral("m4a");
+  } else if(job.kind==MediaDownloadKind::AudioOriginal)extension=request.formatExtension.toLower();
   const QString safeTitle = BrowserSecurity::sanitizeDownloadFileName(job.title);
-  if (!safeTitle.isEmpty() && safeTitle != QLatin1String("download")) {
-    const QString pattern = QStringLiteral("%1*").arg(safeTitle.left(25));
-    const QFileInfoList matches = dir.entryInfoList({pattern}, QDir::Files, QDir::Time);
-    for (const QFileInfo &info : matches) {
-      const QString name = info.fileName();
-      if (!name.endsWith(QLatin1String(".part"), Qt::CaseInsensitive)
-          && !name.endsWith(QLatin1String(".ytdl"), Qt::CaseInsensitive)
-          && !name.endsWith(QLatin1String(".temp"), Qt::CaseInsensitive)) {
-        return info.absoluteFilePath();
-      }
-    }
+  QStringList candidates;
+  for(const QFileInfo &info:dir.entryInfoList(QDir::Files,QDir::Name)) {
+    // Brackets are literal yt-dlp output-template delimiters, not a QDir
+    // wildcard character class. Never guess a newest loosely matching file.
+    const bool named=!mediaId.isEmpty()
+        ? info.completeBaseName().endsWith(QStringLiteral("[%1]").arg(mediaId))
+        : (!safeTitle.isEmpty() && safeTitle!=QLatin1String("download") && info.completeBaseName()==safeTitle);
+    if(!named || (!extension.isEmpty() && info.suffix().compare(extension,Qt::CaseInsensitive)!=0) ||
+       !LocalMediaRouting::isSafeDownloadedFile(info.absoluteFilePath(),job.targetDirectory))continue;
+    const QString mime=LocalMediaRouting::detectedMimeType(info.absoluteFilePath(),{});
+    if(!mime.startsWith(QLatin1String("audio/")) && !mime.startsWith(QLatin1String("video/")) && mime!=QLatin1String("application/ogg"))continue;
+    candidates.append(info.canonicalFilePath());
   }
+  return candidates.size()==1?candidates.first():QString{};
+}
 
-  return {};
+bool MediaDownloadService::recoverCompletedMediaOutput(MediaDownloadJob &job) const {
+  const auto usable=[&](const QString &path) {
+    if(!LocalMediaRouting::isSafeDownloadedFile(path,job.targetDirectory))return false;
+    const QString mime=LocalMediaRouting::detectedMimeType(path,{});
+    if(!mime.startsWith(QLatin1String("audio/")) && !mime.startsWith(QLatin1String("video/")) && mime!=QLatin1String("application/ogg"))return false;
+    job.outputPath=QFileInfo(path).canonicalFilePath();job.mimeType=mime;return true;
+  };
+  if(usable(job.outputPath))return true;
+  const QString recovered=resolveCompletedFilePath(job);
+  return !recovered.isEmpty() && usable(recovered);
 }
 
 void MediaDownloadService::persistHistory() const {
@@ -1219,5 +1303,13 @@ void MediaDownloadService::loadHistory() {
     request.playlistStart = std::max(1, object.value(QStringLiteral("playlistStart")).toInt(1));
     request.playlistEnd = object.value(QStringLiteral("playlistEnd")).toInt();
     requests_.insert(job.id, request);
+    if(job.state==MediaDownloadState::Completed &&
+        (job.kind==MediaDownloadKind::Video || job.kind==MediaDownloadKind::AudioOriginal || job.kind==MediaDownloadKind::AudioConvert)) {
+      auto &loaded=jobs_.last();
+      if(!recoverCompletedMediaOutput(loaded)) {
+        loaded.state=MediaDownloadState::Failed;loaded.statusText=stateText(loaded.state);
+        loaded.errorText=I18n::text(QStringLiteral("media.output_not_identified"));
+      }
+    }
   }
 }

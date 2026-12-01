@@ -49,6 +49,7 @@ class SearchPrivacyStep final : public OnboardingStep {
 
   void onStepEntering() override;
   void onStepLeaving() override;
+  void retranslateUi();
 
   QString selectedSearchEngine() const { return selectedSearchEngine_; }
   bool blockerEnabled() const { return blockerEnabled_; }
@@ -64,6 +65,16 @@ class SearchPrivacyStep final : public OnboardingStep {
   ISearchPrivacyPreferences *preferences_ = nullptr;
   QString selectedSearchEngine_{QStringLiteral("DuckDuckGo")};
   bool blockerEnabled_ = true;
+  QLabel *titleLabel_ = nullptr;
+  QLabel *subtitleLabel_ = nullptr;
+  QLabel *searchHeadingLabel_ = nullptr;
+  QLabel *blockerHeadingLabel_ = nullptr;
+  QHash<QString, QLabel *> searchDescLabels_;
+  QLabel *blockerOnTitle_ = nullptr;
+  QLabel *blockerOnBadge_ = nullptr;
+  QLabel *blockerOnDesc_ = nullptr;
+  QLabel *blockerOffTitle_ = nullptr;
+  QLabel *blockerOffDesc_ = nullptr;
   QHash<QString, SearchPrivacyCard *> searchCards_;
   QHash<QString, QRadioButton *> searchRadios_;
   SearchPrivacyCard *blockerOnCard_ = nullptr;

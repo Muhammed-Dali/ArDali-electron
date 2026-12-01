@@ -1,4 +1,5 @@
 #include "yt_dlp_update_manager.h"
+#include "core/proxy_policy.h"
 #include "i18n/i18n.h"
 
 #include "security_utils.h"
@@ -105,6 +106,7 @@ YtDlpUpdateManager::YtDlpUpdateManager(const QString &managedDirectory, QObject 
       network_(network) {
   if (!network_) {
     network_ = new QNetworkAccessManager(this);
+    dalinira::network::applyProxyPolicy(network_);
   }
   versionTimeout_ = new QTimer(this);
   versionTimeout_->setSingleShot(true);

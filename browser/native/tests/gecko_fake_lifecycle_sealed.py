@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Engine-free lifecycle tests: fake host only, private files/PID/network, offscreen Qt."""
+import os
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from developer_picker_gui_supervisor import socket_directories
+
+
+def main():
+    repo = Path(__file__).resolve().parents[3]
+    binary, mode, evidence = Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]).resolve()
+    # These modes select makeFakeRuntime, never developmentPaths/real Gecko.
+    allowed = {
+        "dalinira-browser-gecko-window-test": {"--focus-handoff", "--startup-cancellation"},
+        # The adapter's default suite always starts makeFakeRuntime; this
+        # single extra argument selects none of its special helper branches.
+        "dalinira-browser-gecko-adapter-test": {"--fake-host-suite"},
+    }
+    if not binary.is_relative_to(repo) or mode not in allowed.get(binary.name, set()):
+        raise SystemExit("REFUSED: only reviewed engine-free fake-host test modes are allowed")
+    if not shutil.which("bwrap"):
+        print("SKIP: bubblewrap is required for fake-host test isolation")
+        return 77
+    evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--tmpfs", "/"]
+    for name in sorted(os.listdir("/")):
+        if os.path.islink("/" + name):
+            args += ["--symlink", os.readlink("/" + name), "/" + name]
+    readonly = ["/usr", "/etc", "/sys", str(repo)]
+    for path in readonly:
+        args += ["--ro-bind", path, path]
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
+             "--tmpfs", "/var", "--dir", "/var/tmp", "--symlink", "../run", "/var/run",
+             "--bind", str(evidence), "/evidence"]
+    for directory in socket_directories([p for p in readonly if p != "/sys"], [str(evidence)]):
+        args += ["--tmpfs", directory]
+    args += ["--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+             "--setenv", "HOME", "/tmp/home", "--setenv", "XDG_RUNTIME_DIR", "/tmp/runtime",
+             "--setenv", "QT_QPA_PLATFORM", "offscreen", "--setenv", "NO_AT_BRIDGE", "1",
+             "--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:", "--chdir", "/evidence", "--",
+             "/bin/sh", "-ec", 'test ! -e /dev/dri; mkdir -m 700 /tmp/home /tmp/runtime; exec "$1" "$2"',
+             "sh", str(binary), mode]
+    print("SEALED: fake host only; offscreen Qt; private PID/network/mount; no display/GPU/real-Gecko opt-in", flush=True)
+    try:
+        result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or b""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        (evidence / "run.log").write_text(output + "\nFAIL: fake lifecycle test timed out\n")
+        print("FAIL: fake lifecycle test timed out")
+        return 1
+    (evidence / "run.log").write_text(result.stdout)
+    print(result.stdout, end="")
+    return result.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

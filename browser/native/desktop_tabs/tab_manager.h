@@ -6,12 +6,10 @@
 #include <QPointer>
 #include <QUrl>
 #include <QUuid>
-#include <QWebEngineView>
 #include <memory>
 
 #include "desktop_tabs/tab_resource_model.h"
 
-class QWebEnginePage;
 class QWidget;
 
 namespace dalinira {
@@ -38,8 +36,6 @@ class TabManager final : public QObject {
     TabId id;
     TabKind kind = TabKind::Web;
     QPointer<QWidget> content;
-    QPointer<QWebEngineView> view;
-    QPointer<QWebEnginePage> page;
     // The page's lifecycle, independent of its engine (memory saver / sleeping).
     QPointer<dalinira::TabLifecycleAdapter> lifecycle;
     QPointer<QObject> ownerWindow;
@@ -61,7 +57,6 @@ class TabManager final : public QObject {
   explicit TabManager(QObject *parent = nullptr);
   ~TabManager() override;
 
-  TabId registerTab(QWebEngineView *view, QObject *ownerWindow, bool detached, const QString &title);
   TabId registerEngineTab(QWidget *content, QObject *ownerWindow, bool detached, const QString &title, const QUrl &url = {});
   TabId registerInternalTab(QWidget *content, QObject *ownerWindow, const QString &title,
                             const QString &internalId, TabCapabilities capabilities);
@@ -75,8 +70,6 @@ class TabManager final : public QObject {
   bool markRendererCrashed(TabId id, int terminationStatus, int exitCode);
   bool reorder(QObject *ownerWindow, const QVector<TabId> &orderedIds);
 
-  TabId idFor(const QWebEngineView *view) const;
-  TabId idForPage(const QWebEnginePage *page) const;
   TabId idForContent(const QWidget *content) const;
   TabId findInternal(QObject *ownerWindow, const QString &internalId) const;
   TabId activeFor(QObject *ownerWindow) const;
@@ -88,8 +81,8 @@ class TabManager final : public QObject {
   bool validate(QString *reason = nullptr) const;
 
   dalinira::TabPerformanceManager *performanceManager() const;
-  // The shared resource model (lifecycle, memory, CPU) of one tab, for either
-  // engine; see desktop_tabs/tab_resource_model.h.
+  // The shared resource model (lifecycle, memory, CPU) of one tab; see
+  // desktop_tabs/tab_resource_model.h.
   dalinira::TabResourceSnapshot resourceSnapshot(TabId id);
 
  signals:
@@ -102,7 +95,6 @@ class TabManager final : public QObject {
 
  private:
   QHash<TabId, TabRecord> records_;
-  QHash<const QWebEngineView *, TabId> viewIndex_;
   QHash<const QWidget *, TabId> contentIndex_;
   quint64 activationSerial_ = 0;
   std::unique_ptr<dalinira::TabPerformanceManager> performanceManager_;

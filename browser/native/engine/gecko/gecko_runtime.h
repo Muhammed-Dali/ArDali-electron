@@ -45,9 +45,15 @@ class GeckoRuntime {
   static GeckoValidatedRuntime validate(const GeckoRuntimePaths &paths, QStringList *problems);
 
   // Development configuration: DALINIRA_GECKO_RUNTIME and
-  // DALINIRA_GECKO_HOST_APP from the environment, else the build's
-  // DALINIRA_GECKO_DEVELOPMENT_RUNTIME and the source tree's host application.
+  // DALINIRA_GECKO_HOST_APP from the environment, then executable-relative
+  // gecko/gecko-host directories, then the build's development fallbacks.
+  // All selected paths still require validate() before a host can launch.
   static GeckoRuntimePaths developmentPaths();
+  // The bundled standard font set beside the DaliNira executable
+  // (build/fonts-standard, or <prefix>/lib/dalinira-browser/fonts-standard),
+  // found through /proc/self/exe so a /usr/bin symlink does not matter.
+  // Empty when there is no such directory.
+  static QString standardFontsRoot();
 };
 
 }  // namespace dalinira::engine

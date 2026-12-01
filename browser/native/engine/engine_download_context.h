@@ -10,7 +10,7 @@
 namespace dalinira::engine {
 
 struct EngineDownloadContext {
-  EngineType sourceEngine = EngineType::Chromium;
+  EngineType sourceEngine = EngineType::Gecko;
   uint64_t sourceTabId = 0;
   QUrl url;
   QUrl pageUrl;
@@ -24,8 +24,6 @@ struct EngineDownloadContext {
   bool isPrivate = false;
   quint64 navigationGeneration = 0;
 };
-
-using WebKitDownloadContext = EngineDownloadContext;
 
 }  // namespace dalinira::engine
 

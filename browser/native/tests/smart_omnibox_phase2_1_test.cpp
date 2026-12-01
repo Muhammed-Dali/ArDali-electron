@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -7,15 +8,13 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QUrlQuery>
-#include <QWebEnginePage>
-#include <QWebEngineProfile>
-#include <QWebEngineSettings>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QEventLoop>
 #include <QTimer>
 #include <QImage>
 #include <QIcon>
+#include <QPixmap>
 #include <QBuffer>
 
 #include <cassert>
@@ -37,20 +36,8 @@
 #include "newtab/new_tab_html.h"
 #include "newtab/new_tab_background_store.h"
 #include "newtab/new_tab_scheme.h"
-#include "blocker/dalinira_blocker_service.h"
-#include "blocker/dalinira_blocker_settings.h"
-#include "blocker/dalinira_blocker_types.h"
 
 namespace {
-
-class EvidencePage : public QWebEnginePage {
- public:
-  using QWebEnginePage::QWebEnginePage;
- protected:
-  void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString &message, int, const QString &) override {
-    std::cerr << "JS: " << message.toStdString() << std::endl;
-  }
-};
 
 class MockProfileDataProvider final : public dalinira::core::IBrowserProfileDataProvider {
  public:
@@ -76,8 +63,7 @@ QJsonObject storedHistoryEntry(const QString &directory) {
 
 void testSuggestionRemoval() {
   using namespace dalinira::engine;
-  // Exercise storage without launching Chromium. Shared service = both engines.
-  EngineBackend::setSelectedEngineType(EngineType::WebKit);
+  EngineBackend::setSelectedEngineType(EngineType::Gecko);
   QTemporaryDir directory;
   const QUrl url(QStringLiteral("https://history.example/item"));
   const QUrl other(QStringLiteral("https://history.example/other"));
@@ -271,7 +257,7 @@ void testSuggestionRemoval() {
   QApplication::sendEvent(popup->viewport(), &press);
   QApplication::sendEvent(popup->viewport(), &release);
   assert(completed == 1 && popupRemovals == 2);
-  EngineBackend::setSelectedEngineType(EngineType::Chromium);
+  EngineBackend::setSelectedEngineType(EngineType::Gecko);
 }
 
 void testHistoryTitleAndTypedEvidence() {
@@ -334,7 +320,7 @@ void testBackwardCompatibleTypedCount() {
   }
 
   BrowserProfileService service(directory.path(), nullptr);
-  const auto sites = service.frequentSites();
+  const auto sites = service.frequentSites(6, QStringLiteral("chromium"));
   assert(sites.size() == 1);
   assert(sites.first().typedCount == 0);
 }
@@ -430,7 +416,7 @@ void testNewTabDataAndScriptSafety() {
   const QJsonArray malicious{QJsonObject{{QStringLiteral("url"), QStringLiteral("https://safe.example/")},
                                          {QStringLiteral("name"), maliciousTitle},
                                          {QStringLiteral("title"), maliciousTitle}}};
-  const QString html = newTabHtml(QStringLiteral("Google"), malicious, bookmarks, 37, 4);
+  const QString html = newTabHtml(QStringLiteral("Google"), malicious, bookmarks, 4);
   assert(html.contains(QStringLiteral("search-history")));
   assert(html.contains(QStringLiteral("suggestionCommand('activate'")));
   assert(html.contains(QStringLiteral("suggestion-remove")));
@@ -438,8 +424,6 @@ void testNewTabDataAndScriptSafety() {
   assert(html.contains(QStringLiteral("attack<\\/script><script>alert(1)<\\/script>")));
   assert(!html.contains(maliciousTitle));
   assert(html.contains(QStringLiteral("window.daliniraTopSiteSources")));
-  assert(html.contains(QStringLiteral("id=\"protection-card-value\">37")));
-  assert(html.contains(QStringLiteral("Engellenen öğeler")));
   assert(html.contains(QStringLiteral("id=\"downloads-card-value\">4")));
   assert(html.contains(QStringLiteral("İstatistik kartlarını göster")));
   assert(html.contains(QStringLiteral("const button=document.createElement('a')")));
@@ -457,15 +441,13 @@ void testNewTabDataAndScriptSafety() {
   const QString updateScript = newTabTopSitesUpdateScript(frequent, bookmarks);
   assert(updateScript.contains(QStringLiteral("window.renderFrequentSites")));
   assert(updateScript.contains(QStringLiteral("https://example.com/")));
-  assert(newTabProtectionStatsUpdateScript(91, 6).contains(QStringLiteral("daliniraSetProtectionStats(91,6)")));
 }
 
 }  // namespace
 
 static void testPlaceholdersAndCachedFavicon() {
   const QString generatedNewTab = newTabHtml(
-      QStringLiteral("DuckDuckGo"), {}, {}, 0, 0, 0, true, true,
-      QStringLiteral("all_time"), QStringLiteral("asset-capability"));
+      QStringLiteral("DuckDuckGo"), {}, {}, 0, true, QStringLiteral("asset-capability"));
   assert(generatedNewTab.contains(QStringLiteral("dalinira://newtab-background?op=")));
   assert(generatedNewTab.contains(QStringLiteral("const managedBackgroundCapability=\"asset-capability\"")));
   assert(generatedNewTab.contains(QStringLiteral("managed-background-thumbnail'+managedQuery")));
@@ -504,197 +486,54 @@ static void testPlaceholdersAndCachedFavicon() {
   const QString managedBackgroundFixture = dir.path() + QStringLiteral("/managed-background.png");
   assert(image.save(managedBackgroundFixture, "PNG"));
   assert(service.newTabBackgroundStore()->importImage(managedBackgroundFixture).ok());
-  QByteArray png;
-  QBuffer buffer(&png);
-  buffer.open(QIODevice::WriteOnly);
-  assert(image.save(&buffer, "PNG"));
-  QTcpServer server;
-  assert(server.listen(QHostAddress::LocalHost));
-  int requests = 0;
-  QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
-    while (auto *socket = server.nextPendingConnection()) {
-      QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
-        const QByteArray request = socket->readAll();
-        if (request.isEmpty()) return;
-        ++requests;
-        const bool icon = request.startsWith("GET /favicon.png ");
-        const QByteArray body = icon ? png : QByteArray("<html><head><link rel='icon' href='/favicon.png'></head><body>Local fixture</body></html>");
-        socket->write("HTTP/1.1 200 OK\r\nContent-Type: " + QByteArray(icon ? "image/png" : "text/html")
-            + "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
-        socket->disconnectFromHost();
-      });
-      QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-    }
-  });
-  EvidencePage page(service.profile());
-  const QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort()));
-  QEventLoop iconLoop;
-  QObject::connect(&page, &QWebEnginePage::iconChanged, &iconLoop, &QEventLoop::quit);
-  QTimer::singleShot(10000, &iconLoop, &QEventLoop::quit);
-  page.load(url);
-  iconLoop.exec();
-  assert(!page.icon().isNull());
-  QEventLoop cacheLoop;
-  bool cacheHit = false;
-  service.profile()->requestIconForPageURL(url, 64, [&](const QIcon &cached, const QUrl &, const QUrl &cachedPage) {
-    cacheHit = !cached.isNull() && cachedPage == url;
-    cacheLoop.quit();
-  });
-  QTimer::singleShot(5000, &cacheLoop, &QEventLoop::quit);
-  cacheLoop.exec();
-  assert(cacheHit);
+
+  const QUrl url(QStringLiteral("http://127.0.0.1:45678/"));
+  retainNewTabFaviconProfile(&service);
+  cacheNewTabFavicon(&service, url, QIcon(QPixmap::fromImage(image)));
+  assert(!cachedNewTabFavicon(&service, url).isNull());
+
   service.recordHistory(url, QStringLiteral("Fixture"));
   service.recordHistory(url, QStringLiteral("Fixture"));
   service.recordHistory(QUrl(QStringLiteral("https://uncached.invalid/")), QStringLiteral("Uncached"));
   service.recordHistory(QUrl(QStringLiteral("https://uncached.invalid/")), QStringLiteral("Uncached"));
-  const int before = requests;
-  QEventLoop loadLoop;
-  QObject::connect(&page, &QWebEnginePage::loadFinished, &loadLoop, &QEventLoop::quit);
-  QTimer::singleShot(10000, &loadLoop, &QEventLoop::quit);
-  // A stale URL parameter must not override the profile's authoritative engine.
-  page.load(QUrl(QStringLiteral("dalinira://newtab/?engine=Google")));
-  loadLoop.exec();
-  QEventLoop evalLoop;
-  bool passed = false;
-  page.runJavaScript(QStringLiteral("JSON.stringify({placeholder:document.querySelector('#query')?.placeholder,fallback:Array.from(document.querySelectorAll('.shortcut-icon')).some(x=>x.textContent==='U'&&!x.querySelector('img')),width:document.querySelector('.shortcut-icon img')?.naturalWidth,strip:document.querySelector('#shortcuts')?.classList.contains('top-sites-strip'),siteCards:document.querySelectorAll('#shortcut-list .shortcut').length,oldPanel:!!document.querySelector('#top-sites-title, #frequent-settings, .module'),gear:document.querySelector('#customize img')?.getAttribute('src'),backgroundHidden:document.body.classList.contains('background-hidden'),backgroundToggle:document.querySelector('#background-toggle')?.checked,colorBackgrounds:document.querySelectorAll('.color-background-card').length,uploadIcon:!!document.querySelector('#background-upload .upload-icon path'),clockToggle:document.querySelector('#clock-toggle')?.checked,clockCentered:document.querySelector('#clock-widget')?.classList.contains('position-center'),clockStyles:document.querySelectorAll('[data-clock-style]').length,clockPositions:document.querySelectorAll('[data-clock-position]').length})"),
-      [&](const QVariant &value) {
-        std::cerr << "New Tab evidence: " << value.toString().toStdString() << std::endl;
-        const auto result = QJsonDocument::fromJson(value.toString().toUtf8()).object();
-        passed = result.value(QStringLiteral("placeholder")).toString() == searchEnginePlaceholder(QStringLiteral("DuckDuckGo"))
-            && result.value(QStringLiteral("fallback")).toBool()
-            && result.value(QStringLiteral("width")).toInt() > 0
-            && result.value(QStringLiteral("strip")).toBool()
-            && result.value(QStringLiteral("siteCards")).toInt() > 0
-            && !result.value(QStringLiteral("oldPanel")).toBool()
-            && result.value(QStringLiteral("gear")).toString() == QStringLiteral("icons/settings.svg")
-            && result.value(QStringLiteral("backgroundHidden")).toBool()
-            && !result.value(QStringLiteral("backgroundToggle")).toBool()
-            && result.value(QStringLiteral("colorBackgrounds")).toInt() == 8
-            && result.value(QStringLiteral("uploadIcon")).toBool()
-            && result.value(QStringLiteral("clockToggle")).toBool()
-            && result.value(QStringLiteral("clockCentered")).toBool()
-            && result.value(QStringLiteral("clockStyles")).toInt() == 7  // classic, digital, minimal, flip, wall, modern-analog, neon
-            && result.value(QStringLiteral("clockPositions")).toInt() == 6;
-        evalLoop.quit();
-      });
-  QTimer::singleShot(5000, &evalLoop, &QEventLoop::quit);
-  evalLoop.exec();
-  assert(passed);
-  assert(requests == before); // New Tab reads only the existing favicon database.
 
-  QEventLoop runtimeLoop;
-  bool runtimePassed = false;
-  page.runJavaScript(QStringLiteral(R"JS((()=>{try{
-    const input=document.querySelector('#query');
-    const clockWidget=document.querySelector('#clock-widget');
-    const colorfulBackground=document.querySelector('[data-background="gradient-violet"]');
-    colorfulBackground.click();
-    if(!clockWidget.classList.contains('position-top-left'))return 'fail@1 '+clockWidget.className;
-    document.querySelector('[data-clock-style="digital"]').click();
-    document.querySelector('[data-clock-position="bottom-right"]').click();
-    document.querySelector('#clock-toggle').click();
-    if(!clockWidget.hidden)return 'fail@2';
-    document.querySelector('#clock-toggle').click();
-    // The user-facing card switches (the combined #cards-toggle is hidden).
-    for(const id of ['#downloads-card-toggle','#blocked-card-toggle']){const t=document.querySelector(id);if(t.checked)t.click();}
-    const saved=JSON.parse(localStorage.getItem('dalinira.newtab')||'{}');
-    if(!saved.backgroundVisible||!saved.backgroundPreferenceSet||saved.backgroundSource!=='gradient-violet'||document.body.classList.contains('background-hidden')||saved.clockStyle!=='digital'||saved.clockPosition!=='bottom-right'||!saved.clock||saved.cards!==false||!document.querySelector('#cards').hidden||!clockWidget.classList.contains('style-digital')||!clockWidget.classList.contains('position-bottom-right'))return 'fail@3 '+JSON.stringify(saved);
-    window.daliniraBackgroundResult(true,'',true,123,true);
-    if(JSON.parse(localStorage.getItem('dalinira.newtab')).backgroundSource!=='custom'||!document.documentElement.style.getPropertyValue('--new-tab-background').includes('managed-background?v=123')||document.querySelector('#custom-background-card').hidden||document.querySelector('#background-remove').hidden)return 'fail@4';
-    document.querySelector('#background-toggle').click();
-    if(JSON.parse(localStorage.getItem('dalinira.newtab')).backgroundSource!=='custom'||!document.body.classList.contains('background-hidden'))return 'fail@5';
-    // Away from the custom image (8.0 has no separate built-in card) and back.
-    document.querySelector('[data-background="solid-teal"]').click();
-    document.querySelector('[data-background="custom"]').click();
-    if(JSON.parse(localStorage.getItem('dalinira.newtab')).backgroundSource!=='custom'||document.body.classList.contains('background-hidden'))return 'fail@6';
-    window.daliniraSetSearchEngine('Google');
-    if(input.placeholder!=="Google'da arayın veya URL'yi yazın" || !input.matches(':placeholder-shown'))return 'fail@7';
-    input.value='keep this text';
-    window.daliniraSetSearchEngine('DuckDuckGo');
-    if(input.value!=='keep this text' || input.matches(':placeholder-shown'))return 'fail@8';
-    input.value='';
-    return input.matches(':placeholder-shown') && input.placeholder==="DuckDuckGo'da arayın veya URL'yi yazın";
-  }catch(error){return 'exception: '+error}})())JS"), [&](const QVariant &value) {
-    // true, or the label of the first failed step
-    std::cerr << "New Tab runtime: " << value.toString().toStdString() << std::endl;
-    runtimePassed = value.typeId() == QMetaType::Bool && value.toBool();
-    runtimeLoop.quit();
-  });
-  QTimer::singleShot(5000, &runtimeLoop, &QEventLoop::quit);
-  runtimeLoop.exec();
-  assert(runtimePassed);
+  const QJsonArray frequentSites = collectNewTabFrequentSites(&service);
+  assert(!frequentSites.isEmpty());
+  const QString duckHtml = newTabHtml(
+      service.searchEngine(),
+      frequentSites,
+      collectNewTabBookmarks(&service),
+      0,
+      true,
+      QStringLiteral("cap-bg"),
+      NewTabTransport::GeckoDocument);
+  assert(duckHtml.contains(searchEnginePlaceholder(QStringLiteral("DuckDuckGo"))));
+  assert(duckHtml.contains(QStringLiteral("top-sites-strip")));
+  assert(duckHtml.contains(QStringLiteral("icons/settings.svg")));
+  assert(duckHtml.contains(QStringLiteral("color-background-card")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"classic\"")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"digital\"")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"minimal\"")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"flip\"")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"wall\"")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"modern-analog\"")));
+  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"neon\"")));
+  assert(duckHtml.contains(QStringLiteral("data-engine=\"Startpage\"")));
+  assert(duckHtml.contains(QStringLiteral("data-engine=\"Mojeek\"")));
+  assert(!duckHtml.contains(QStringLiteral("data-engine=\"Bing\"")));
+  assert(!duckHtml.contains(QStringLiteral("data-engine=\"Brave Search\"")));
 
-  QEventLoop backgroundImageLoop;
-  QTimer backgroundPoll;
-  backgroundPoll.setInterval(50);
-  bool backgroundImageLoaded = false;
-  QObject::connect(&backgroundPoll, &QTimer::timeout, &page, [&] {
-    page.runJavaScript(QStringLiteral("document.querySelector('#custom-background-thumbnail')?.naturalWidth>0"),
-        [&](const QVariant &value) {
-          if (!value.toBool()) return;
-          backgroundImageLoaded = true;
-          backgroundImageLoop.quit();
-        });
-  });
-  QTimer::singleShot(5000, &backgroundImageLoop, &QEventLoop::quit);
-  backgroundPoll.start();
-  backgroundImageLoop.exec();
-  backgroundPoll.stop();
-  assert(backgroundImageLoaded);
+  // The cached site's tile (the two sites tie on visits and visit second, so
+  // their order is not part of this check).
+  QUrl iconUrl;
+  for (const QJsonValue &site : frequentSites)
+    if (QUrl(site.toObject().value(QStringLiteral("url")).toString()) == url)
+      iconUrl = QUrl(site.toObject().value(QStringLiteral("icon")).toString());
+  assert(iconUrl.isValid());
+  QUrl resolvedPage;
+  assert(authorizeNewTabFaviconUrl(&service, iconUrl, &resolvedPage));
+  assert(resolvedPage == url);
 
-  QEventLoop focusLoop;
-  bool focusPassed = false;
-  page.runJavaScript(QStringLiteral(R"JS((()=>{
-    const fail=step=>{console.log('focus-mode-failure:'+step);return false};
-    const pageRoot=document.querySelector('#page');
-    const input=document.querySelector('#query');
-    const strip=document.querySelector('#shortcuts');
-    const current=document.querySelector('#engine-current');
-    const search=document.querySelector('#search');
-    const brand=document.querySelector('.brand');
-    pageRoot.style.width='760px'; // Standalone QWebEnginePage has no view width.
-    search.style.transition=brand.style.transition='none';
-    if(search.offsetWidth!==420||brand.offsetWidth!==36)return fail('compact-size:'+search.offsetWidth+','+brand.offsetWidth);
-    if(search.getBoundingClientRect().top-pageRoot.getBoundingClientRect().top>60)return fail('compact-position');
-    const gear=document.querySelector('#customize');
-    gear.click();
-    if(document.querySelector('#customization-overlay').hidden)return fail('gear-open');
-    document.querySelector('#customization-close').click();
-    if(!document.querySelector('#customization-overlay').hidden)return fail('gear-close');
-    input.value='';
-    input.focus();
-    input.dispatchEvent(new FocusEvent('focus'));
-    if(!pageRoot.classList.contains('search-focused'))return fail('focus-state');
-    if(search.offsetWidth!==620||brand.offsetWidth!==112)return fail('expanded-size');
-    if(!strip.matches('.top-sites-strip'))return fail('strip-class');
-    input.blur();
-    updateSearchMode();
-    if(pageRoot.classList.contains('search-focused'))return fail('blur-exit');
-    if(search.offsetWidth!==420||brand.offsetWidth!==36)return fail('compact-restore');
-    input.dispatchEvent(new FocusEvent('focus'));
-    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-    if(pageRoot.classList.contains('search-focused'))return fail('escape-exit');
-    input.dispatchEvent(new FocusEvent('focus'));
-    const searchWidth=document.querySelector('#search').getBoundingClientRect().width;
-    current.click();
-    if(document.querySelector('#engine-menu').hidden||!pageRoot.classList.contains('search-focused'))return fail('picker-state');
-    if(document.querySelector('#search').getBoundingClientRect().width!==searchWidth)return fail('picker-layout');
-    if(document.querySelector('.engine-option[data-engine="Bing"]')||document.querySelector('.engine-option[data-engine="Brave Search"]'))return fail('removed-engines-present');
-    if(!document.querySelector('.engine-option[data-engine="Startpage"]')||!document.querySelector('.engine-option[data-engine="Mojeek"]'))return fail('new-engines-missing');
-    document.querySelector('.engine-option[data-engine="Startpage"]').click();
-    if(document.querySelector('#engine-current-icon').getAttribute('src')!=='startpage.ico'||input.placeholder!=="Startpage'de arayın veya URL'yi yazın")return fail('startpage-select');
-    document.querySelector('.engine-option[data-engine="Mojeek"]').click();
-    if(document.querySelector('#engine-current-icon').getAttribute('src')!=='mojeek.ico'||input.placeholder!=="Mojeek'te arayın veya URL'yi yazın")return fail('mojeek-select');
-    document.querySelector('.engine-option[data-engine="Google"]').click();
-    return (pageRoot.classList.contains('search-focused')
-      && document.querySelector('#engine-current-icon').getAttribute('src')==='google.ico'
-      && input.placeholder==="Google'da arayın veya URL'yi yazın")||fail('picker-update');
-  })())JS"), [&](const QVariant &value) { focusPassed = value.toBool(); focusLoop.quit(); });
-  QTimer::singleShot(5000, &focusLoop, &QEventLoop::quit);
-  focusLoop.exec();
-  assert(focusPassed);
-
-  const QUrl iconUrl(collectNewTabFrequentSites(&service).first().toObject().value(QStringLiteral("icon")).toString());
   for (bool unsafePage : {false, true}) {
     QUrl deniedUrl(iconUrl);
     QUrlQuery query(deniedUrl);
@@ -705,18 +544,10 @@ static void testPlaceholdersAndCachedFavicon() {
       query.removeAllQueryItems(QStringLiteral("cap"));
     }
     deniedUrl.setQuery(query);
-    EvidencePage denied(service.profile());
-    QEventLoop deniedLoop;
-    bool rejected = false;
-    QObject::connect(&denied, &QWebEnginePage::loadFinished, &deniedLoop, [&](bool ok) {
-      rejected = !ok;
-      deniedLoop.quit();
-    });
-    QTimer::singleShot(5000, &deniedLoop, &QEventLoop::quit);
-    denied.load(deniedUrl);
-    deniedLoop.exec();
-    assert(rejected);
+    QUrl deniedPage;
+    assert(!authorizeNewTabFaviconUrl(&service, deniedUrl, &deniedPage));
   }
+  releaseNewTabFaviconProfile(&service);
 }
 
 void testPrivacyAndContentSettingsPolicies() {
@@ -751,31 +582,23 @@ void testPrivacyAndContentSettingsPolicies() {
   assert(service.cookiePolicy() == QStringLiteral("third_party"));
   service.setCookiePolicy(QStringLiteral("block_all"));
   assert(service.cookiePolicy() == QStringLiteral("block_all"));
-  assert(service.profile()->persistentCookiesPolicy() == QWebEngineProfile::NoPersistentCookies);
   service.setCookiePolicy(QStringLiteral("allow_all"));
   assert(service.cookiePolicy() == QStringLiteral("allow_all"));
-  assert(service.profile()->persistentCookiesPolicy() == QWebEngineProfile::ForcePersistentCookies);
 
   // 4. Content Settings: JavaScript
   assert(service.isJavascriptEnabled() == true);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::JavascriptEnabled) == true);
   service.setJavascriptEnabled(false);
   assert(service.isJavascriptEnabled() == false);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::JavascriptEnabled) == false);
 
   // 5. Content Settings: Images
   assert(service.isAutoLoadImagesEnabled() == true);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::AutoLoadImages) == true);
   service.setAutoLoadImagesEnabled(false);
   assert(service.isAutoLoadImagesEnabled() == false);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::AutoLoadImages) == false);
 
   // 6. Content Settings: Pop-ups
   assert(service.arePopupsAllowed() == false);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::JavascriptCanOpenWindows) == false);
   service.setPopupsAllowed(true);
   assert(service.arePopupsAllowed() == true);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::JavascriptCanOpenWindows) == true);
 
   // 7. Content Settings: Sound & PDF
   assert(service.isSoundAllowed() == true);
@@ -783,10 +606,8 @@ void testPrivacyAndContentSettingsPolicies() {
   assert(service.isSoundAllowed() == false);
 
   assert(service.openPdfInBrowser() == true);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::PdfViewerEnabled) == true);
   service.setOpenPdfInBrowser(false);
   assert(service.openPdfInBrowser() == false);
-  assert(service.profile()->settings()->testAttribute(QWebEngineSettings::PdfViewerEnabled) == false);
 
   // 8. Persistence across profile reload
   {
@@ -827,123 +648,11 @@ static void testPhase2_2C_NewTabCardHidingOnSearchFocus() {
   assert(html.contains(QStringLiteral("transition:opacity .18s ease,transform .2s ease,visibility 0s linear .2s")));
   assert(html.contains(QStringLiteral("id=\"cards\"")));
   assert(html.contains(QStringLiteral("id=\"downloads-card-value\"")));
-  assert(html.contains(QStringLiteral("id=\"protection-card-value\"")));
   assert(html.contains(QStringLiteral("İndirmeler")));
-  assert(html.contains(QStringLiteral("Engellenen öğeler")));
   assert(!html.contains(QStringLiteral("İzleme parametresi koruması")));
   assert(html.contains(QStringLiteral("query.addEventListener('focus'")));
   assert(html.contains(QStringLiteral("classList.add('search-focused')")));
   assert(html.contains(QStringLiteral("query.addEventListener('blur'")));
-}
-
-static void testPhase2_2C_SitePolicyPersistenceAndExtendedFields() {
-  QTemporaryDir dir;
-  const QString iniPath = dir.path() + QStringLiteral("/test-adblock.ini");
-  {
-    DaliNiraBlockerSettings settings(iniPath);
-    SitePolicy p;
-    p.adBlocking = true;
-    p.trackerProtection = false;
-    p.whitelisted = false;
-    p.perSiteMode = 2; // Aggressive
-    p.blockScripts = true;
-    p.blockFingerprinting = true;
-    p.upgradeHttps = true;
-    p.forgetOnClose = true;
-    p.cookiePolicy = QStringLiteral("block_all");
-    settings.setSitePolicy(QStringLiteral("youtube.com"), p);
-  }
-  {
-    DaliNiraBlockerSettings reloaded(iniPath);
-    const auto loaded = reloaded.sitePolicy(QStringLiteral("youtube.com"));
-    assert(loaded.adBlocking == true);
-    assert(loaded.trackerProtection == false);
-    assert(loaded.whitelisted == false);
-    assert(loaded.perSiteMode == 2);
-    assert(loaded.blockScripts == true);
-    assert(loaded.blockFingerprinting == true);
-    assert(loaded.upgradeHttps == true);
-    assert(loaded.forgetOnClose == true);
-    assert(loaded.cookiePolicy == QStringLiteral("block_all"));
-  }
-}
-
-static void testPhase2_2D_YouTubeCentralCosmeticLifecycle() {
-  QTemporaryDir dir;
-  DaliNiraBlockerService service(dir.path());
-  
-  const QString css = service.cosmeticCssForHost(QStringLiteral("www.youtube.com"));
-  assert(!css.isEmpty());
-  assert(css.contains(QStringLiteral("#masthead-ad")));
-  assert(css.contains(QStringLiteral("ytd-in-feed-ad-layout-renderer")));
-  assert(css.contains(QStringLiteral("ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer)")));
-  assert(css.contains(QStringLiteral("ytd-rich-item-renderer:has(ytd-ad-slot-renderer)")));
-  assert(!css.contains(QStringLiteral("{\"")));
-  assert(!css.contains(QStringLiteral("ytd-rich-item-renderer { display: none")));
-
-  const auto ytScripts = service.createScriptingScriptsForHost(QStringLiteral("www.youtube.com"));
-  bool hasRuntime = false;
-  for (const auto &s : ytScripts) {
-    if (s.name() == QStringLiteral("dalinira-adblock-cosmetic")) {
-      hasRuntime = true;
-      assert(s.worldId() == QWebEngineScript::ApplicationWorld);
-      assert(s.injectionPoint() == QWebEngineScript::DocumentCreation);
-      const QString code = s.sourceCode();
-      assert(code.contains(QStringLiteral("__daliniraCosmeticRuntime")));
-      assert(code.contains(QStringLiteral("yt-navigate-finish")));
-      assert(code.contains(QStringLiteral("yt-page-data-updated")));
-      assert(code.contains(QStringLiteral("MutationObserver")));
-      assert(code.contains(QStringLiteral("180")));
-    }
-  }
-  assert(hasRuntime);
-
-  const auto exampleScripts = service.createScriptingScriptsForHost(QStringLiteral("example.com"));
-  for (const auto &s : exampleScripts) {
-    assert(s.name() != QStringLiteral("dalinira-adblock-youtube-guardian"));
-  }
-}
-
-static void testPhase2_2C_EvaluateRequestPolicyEnforcement() {
-  QTemporaryDir dir;
-  DaliNiraBlockerService service(dir.path());
-
-  {
-    SitePolicy p;
-    p.blockScripts = true;
-    p.whitelisted = false;
-    service.settings()->setSitePolicy(QStringLiteral("script-test.com"), p);
-    
-    auto dec = service.evaluateRequest(QUrl(QStringLiteral("https://script-test.com/app.js")),
-                                       static_cast<int>(DaliNiraBlockerResourceType::Script),
-                                       QUrl(QStringLiteral("https://script-test.com/")), 10);
-    assert(dec.action == DaliNiraBlockerAction::Block);
-
-    p.whitelisted = true;
-    service.settings()->setSitePolicy(QStringLiteral("script-test.com"), p);
-    auto decAllowed = service.evaluateRequest(QUrl(QStringLiteral("https://script-test.com/app.js")),
-                                             static_cast<int>(DaliNiraBlockerResourceType::Script),
-                                             QUrl(QStringLiteral("https://script-test.com/")), 10);
-    assert(decAllowed.action == DaliNiraBlockerAction::Allow);
-  }
-
-  {
-    SitePolicy up;
-    up.upgradeHttps = true;
-    up.whitelisted = false;
-    service.settings()->setSitePolicy(QStringLiteral("upgrade-test.com"), up);
-
-    auto decUp = service.evaluateRequest(QUrl(QStringLiteral("http://upgrade-test.com/page.html")),
-                                         static_cast<int>(DaliNiraBlockerResourceType::MainFrame),
-                                         QUrl(QStringLiteral("http://upgrade-test.com/")), 20);
-    assert(decUp.action == DaliNiraBlockerAction::Redirect);
-    assert(decUp.redirectUrl == QStringLiteral("https://upgrade-test.com/page.html"));
-
-    auto decLocal = service.evaluateRequest(QUrl(QStringLiteral("http://127.0.0.1:8080/test")),
-                                           static_cast<int>(DaliNiraBlockerResourceType::MainFrame),
-                                           QUrl(QStringLiteral("http://127.0.0.1:8080/")), 30);
-    assert(decLocal.action != DaliNiraBlockerAction::Redirect);
-  }
 }
 
 void testFrequentSitesAlgorithmAndEligibility() {
@@ -1024,13 +733,12 @@ void testFrequentSitesAlgorithmAndEligibility() {
     assert(!cardUrl.contains(QStringLiteral("callback")));
   }
 
-  // 8. Manual Quick Access (bookmarks) appears immediately without threshold
-  service.addBookmark(QUrl(QStringLiteral("https://instant-quick-access.org/")),
-                      QStringLiteral("Instant Quick Access"));
-  QJsonArray bookmarks = collectNewTabBookmarks(&service);
-  assert(containsHost(bookmarks, QStringLiteral("instant-quick-access.org"))
+  // 8. Manual Quick Access appears immediately without a visit threshold.
+  const QUrl quickAccessUrl(QStringLiteral("https://instant-quick-access.org/"));
+  assert(service.addQuickAccess(quickAccessUrl, QStringLiteral("Instant Quick Access")));
+  assert(containsHost(collectNewTabQuickAccess(&service), quickAccessUrl.host())
          && "Manually added Quick Access cards appear immediately without visit threshold");
-  assert(!containsHost(collectNewTabFrequentSites(&service), QStringLiteral("instant-quick-access.org"))
+  assert(!containsHost(collectNewTabFrequentSites(&service), quickAccessUrl.host())
          && "Automatic Frequent Sites still enforce the eligibility threshold");
 
   // 9. Persistence across reload
@@ -1138,15 +846,15 @@ void testFrequentSitesPersistentSuppression() {
            && "Shared profile provides suppression list to both engines");
   }
 
-  // 10. Manual Quick Access (bookmark) removal does NOT create frequent site suppression
+  // 10. Removing a Quick Access card leaves frequent site suppression alone.
   const QUrl manualUrl(QStringLiteral("https://manual-pin.org/"));
-  service.addBookmark(manualUrl, QStringLiteral("Manual Pin"));
-  assert(containsHost(collectNewTabBookmarks(&service), QStringLiteral("manual-pin.org")));
-  assert(service.removeBookmark(manualUrl) && "removeBookmark succeeds");
-  assert(!containsHost(collectNewTabBookmarks(&service), QStringLiteral("manual-pin.org"))
-         && "Bookmark is removed");
+  assert(service.addQuickAccess(manualUrl, QStringLiteral("Manual Pin")));
+  assert(containsHost(collectNewTabQuickAccess(&service), manualUrl.host()));
+  assert(service.removeQuickAccess(manualUrl));
+  assert(!containsHost(collectNewTabQuickAccess(&service), manualUrl.host())
+         && "Quick Access card is removed");
   assert(!service.isFrequentSiteHidden(manualUrl)
-         && "Removing manual bookmark must NOT add to hiddenFrequentSites");
+         && "Removing a Quick Access card must NOT add to hiddenFrequentSites");
 
   // 11. Private/incognito profile cannot corrupt normal preferences
   {
@@ -1166,6 +874,12 @@ void testFrequentSitesPersistentSuppression() {
 }
 
 void testFrequentSitesEngineIsolationAndQuickAccess() {
+  // Gecko is the only engine: the per-engine workspaces of the retired
+  // Chromium and WebKit engines no longer exist. Their keys (and an empty
+  // key) are the Gecko scope, so nothing recorded under an old engine name can
+  // form a hidden second workspace; Gecko's own frequent sites, suppression,
+  // Quick Access, persistence and the legacy unscoped data keep their
+  // guarantees.
   QTemporaryDir directory;
   assert(directory.isValid());
 
@@ -1183,110 +897,68 @@ void testFrequentSitesEngineIsolationAndQuickAccess() {
     }
     return false;
   };
+  const QString gecko = QStringLiteral("gecko");
+  const QStringList retired{QStringLiteral("chromium"), QStringLiteral("webkit"), QString()};
 
-  // 1. Isolation: visits in Chromium do not affect WebKit and vice versa
+  // 1. One scope: visits recorded under any key are Gecko's, and every key reads them
   {
     BrowserProfileService service(directory.path(), nullptr, nullptr, false, nullptr);
     const QUrl amazonUrl(QStringLiteral("https://www.amazon.com/"));
     const QUrl instagramUrl(QStringLiteral("https://www.instagram.com/"));
-
-    // Visit Amazon 3 times in Chromium
-    for (int i = 0; i < 3; ++i) {
-      service.recordHistory(amazonUrl, QStringLiteral("Amazon"), true, QStringLiteral("chromium"));
+    for (int i = 0; i < 3; ++i) service.recordHistory(amazonUrl, QStringLiteral("Amazon"), true, gecko);
+    for (int i = 0; i < 3; ++i) service.recordHistory(instagramUrl, QStringLiteral("Instagram"), true, QStringLiteral("webkit"));
+    for (const QString &key : retired + QStringList{gecko}) {
+      assert(containsFrequentHost(service.frequentSites(10, key), QStringLiteral("amazon.com")));
+      assert(containsFrequentHost(service.frequentSites(10, key), QStringLiteral("instagram.com")));
+      assert(containsCardHost(collectNewTabFrequentSites(&service, 6, key), QStringLiteral("amazon.com")));
     }
 
-    // Chromium has Amazon as a frequent site and card
-    assert(containsFrequentHost(service.frequentSites(10, QStringLiteral("chromium")), QStringLiteral("amazon.com")));
-    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("chromium")), QStringLiteral("amazon.com")));
-
-    // WebKit must NOT have Amazon
-    assert(!containsFrequentHost(service.frequentSites(10, QStringLiteral("webkit")), QStringLiteral("amazon.com")));
-    assert(!containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("webkit")), QStringLiteral("amazon.com")));
-
-    // Visit Instagram 3 times in WebKit
-    for (int i = 0; i < 3; ++i) {
-      service.recordHistory(instagramUrl, QStringLiteral("Instagram"), true, QStringLiteral("webkit"));
-    }
-
-    // WebKit has Instagram, Chromium does NOT
-    assert(containsFrequentHost(service.frequentSites(10, QStringLiteral("webkit")), QStringLiteral("instagram.com")));
-    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("webkit")), QStringLiteral("instagram.com")));
-    assert(!containsFrequentHost(service.frequentSites(10, QStringLiteral("chromium")), QStringLiteral("instagram.com")));
-    assert(!containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("chromium")), QStringLiteral("instagram.com")));
-
-    // 2. Same site can independently become frequent in both engines
+    // 2. Suppression: hiding and restoring act on Gecko's one list
     const QUrl githubUrl(QStringLiteral("https://github.com/"));
-    for (int i = 0; i < 3; ++i) {
-      service.recordHistory(githubUrl, QStringLiteral("GitHub"), true, QStringLiteral("chromium"));
-      service.recordHistory(githubUrl, QStringLiteral("GitHub"), true, QStringLiteral("webkit"));
-    }
-    assert(containsFrequentHost(service.frequentSites(10, QStringLiteral("chromium")), QStringLiteral("github.com")));
-    assert(containsFrequentHost(service.frequentSites(10, QStringLiteral("webkit")), QStringLiteral("github.com")));
-    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("chromium")), QStringLiteral("github.com")));
-    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("webkit")), QStringLiteral("github.com")));
-
-    // 3. Suppression isolation: hiding in Chromium does not hide in WebKit
+    for (int i = 0; i < 3; ++i) service.recordHistory(githubUrl, QStringLiteral("GitHub"), true, gecko);
+    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, gecko), QStringLiteral("github.com")));
     assert(service.hideFrequentSite(githubUrl, QStringLiteral("chromium")));
-    assert(service.isFrequentSiteHidden(githubUrl, QStringLiteral("chromium")));
-    assert(!service.isFrequentSiteHidden(githubUrl, QStringLiteral("webkit")));
-    assert(!containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("chromium")), QStringLiteral("github.com")));
-    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("webkit")), QStringLiteral("github.com")));
-
-    // Restore Chromium suppression
-    assert(service.restoreHiddenFrequentSites(QStringLiteral("chromium")));
+    assert(service.isFrequentSiteHidden(githubUrl, gecko));
+    assert(!containsCardHost(collectNewTabFrequentSites(&service, 6, gecko), QStringLiteral("github.com")));
+    assert(service.restoreHiddenFrequentSites(gecko));
     assert(!service.isFrequentSiteHidden(githubUrl, QStringLiteral("chromium")));
-    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, QStringLiteral("chromium")), QStringLiteral("github.com")));
+    assert(containsCardHost(collectNewTabFrequentSites(&service, 6, gecko), QStringLiteral("github.com")));
 
-    // 4. Manual Quick Access vs Shared Bookmarks
+    // 3. Current profiles store new bookmarks and Quick Access pins separately.
     const QUrl bookmarkUrl(QStringLiteral("https://shared-bookmark.org/"));
-    service.addBookmark(bookmarkUrl, QStringLiteral("Shared Bookmark"));
+    assert(service.addBookmark(bookmarkUrl, QStringLiteral("Shared Bookmark")));
     assert(service.isBookmarked(bookmarkUrl));
-
-    // Chromium fallback to bookmarks when no specialized quickAccess is set
-    assert(service.quickAccess(QStringLiteral("chromium")).contains(bookmarkUrl));
-
-    // Add engine-specific quick access shortcut
-    const QUrl chromQuick(QStringLiteral("https://chromium-only.org/"));
-    assert(service.addQuickAccess(chromQuick, QStringLiteral("Chromium Quick"), QStringLiteral("chromium")));
-    assert(service.quickAccess(QStringLiteral("chromium")).contains(chromQuick));
-    assert(!service.quickAccess(QStringLiteral("webkit")).contains(chromQuick));
-    // Bookmarks should NOT be polluted
-    assert(!service.isBookmarked(chromQuick));
-
-    const QUrl webkitQuick(QStringLiteral("https://webkit-only.org/"));
-    assert(service.addQuickAccess(webkitQuick, QStringLiteral("WebKit Quick"), QStringLiteral("webkit")));
-    assert(service.quickAccess(QStringLiteral("webkit")).contains(webkitQuick));
-    assert(!service.quickAccess(QStringLiteral("chromium")).contains(webkitQuick));
-    assert(!service.isBookmarked(webkitQuick));
-
-    // Remove Quick Access from Chromium
-    assert(service.removeQuickAccess(chromQuick, QStringLiteral("chromium")));
-    assert(!service.quickAccess(QStringLiteral("chromium")).contains(chromQuick));
-    // WebKit remains intact
-    assert(service.quickAccess(QStringLiteral("webkit")).contains(webkitQuick));
-    // Real bookmark remains intact
+    assert(!service.quickAccess(gecko).contains(bookmarkUrl));
+    const QUrl quick(QStringLiteral("https://gecko-quick.org/"));
+    assert(service.addQuickAccess(quick, QStringLiteral("Gecko Quick"), gecko));
+    assert(service.quickAccess(gecko).contains(quick));
+    assert(service.quickAccess(QStringLiteral("webkit")).contains(quick));
+    assert(!service.isBookmarked(quick));  // bookmarks are not polluted
+    assert(service.removeQuickAccess(quick, QStringLiteral("chromium")));
+    assert(!service.quickAccess(gecko).contains(quick));
     assert(service.isBookmarked(bookmarkUrl));
+    const QUrl kept(QStringLiteral("https://kept-quick.org/"));
+    assert(service.addQuickAccess(kept, QStringLiteral("Kept"), gecko));
   }
 
-  // 5. Persistence across restart
+  // 4. Persistence across restart
   {
     BrowserProfileService reloaded(directory.path(), nullptr, nullptr, false, nullptr);
-    assert(containsFrequentHost(reloaded.frequentSites(10, QStringLiteral("chromium")), QStringLiteral("amazon.com")));
-    assert(!containsFrequentHost(reloaded.frequentSites(10, QStringLiteral("webkit")), QStringLiteral("amazon.com")));
-    assert(containsFrequentHost(reloaded.frequentSites(10, QStringLiteral("webkit")), QStringLiteral("instagram.com")));
-    assert(!containsFrequentHost(reloaded.frequentSites(10, QStringLiteral("chromium")), QStringLiteral("instagram.com")));
-
-    assert(reloaded.quickAccess(QStringLiteral("webkit")).contains(QUrl(QStringLiteral("https://webkit-only.org/"))));
-    assert(!reloaded.quickAccess(QStringLiteral("chromium")).contains(QUrl(QStringLiteral("https://webkit-only.org/"))));
+    assert(containsFrequentHost(reloaded.frequentSites(10, gecko), QStringLiteral("amazon.com")));
+    assert(containsFrequentHost(reloaded.frequentSites(10, gecko), QStringLiteral("instagram.com")));
+    assert(reloaded.quickAccess(gecko).contains(QUrl(QStringLiteral("https://kept-quick.org/"))));
   }
 
-  // 6. Safe legacy migration: legacy shared data moves into chromium scope without corrupting webkit
+  // 5. Legacy unscoped data (builds before per-engine scopes) becomes Gecko's;
+  //    clearing history also removes it, so it cannot come back.
   {
     QTemporaryDir legacyDir;
     assert(legacyDir.isValid());
     const QString iniPath = QDir(legacyDir.path()).filePath(QStringLiteral("browser-preferences.ini"));
+    const QUrl legacyBookmark(QStringLiteral("https://legacy-bookmark.org/"));
     {
       QSettings legacySettings(iniPath, QSettings::IniFormat);
+      legacySettings.setValue(QStringLiteral("bookmarks/urls"), QStringList{legacyBookmark.toString()});
       QJsonArray legacySites{
         QJsonObject{
           {QStringLiteral("url"), QStringLiteral("https://legacy-site.com/")},
@@ -1304,19 +976,19 @@ void testFrequentSitesEngineIsolationAndQuickAccess() {
     }
 
     BrowserProfileService migratedService(legacyDir.path(), nullptr, nullptr, false, nullptr);
-    // Chromium gets migrated data
-    assert(containsFrequentHost(migratedService.frequentSites(10, QStringLiteral("chromium")), QStringLiteral("legacy-site.com")));
-    assert(migratedService.hiddenFrequentSites(QStringLiteral("chromium")).contains(QStringLiteral("hidden-legacy.com")));
-
-    // WebKit starts clean and is NOT corrupted by legacy data
-    assert(!containsFrequentHost(migratedService.frequentSites(10, QStringLiteral("webkit")), QStringLiteral("legacy-site.com")));
-    assert(!migratedService.hiddenFrequentSites(QStringLiteral("webkit")).contains(QStringLiteral("hidden-legacy.com")));
+    assert(migratedService.isBookmarked(legacyBookmark));
+    assert(migratedService.quickAccess(gecko).contains(legacyBookmark));
+    assert(containsFrequentHost(migratedService.frequentSites(10, gecko), QStringLiteral("legacy-site.com")));
+    assert(migratedService.hiddenFrequentSites(gecko).contains(QStringLiteral("hidden-legacy.com")));
+    migratedService.clearHistory();
+    assert(!containsFrequentHost(migratedService.frequentSites(10, gecko), QStringLiteral("legacy-site.com")));
   }
 
-  // 7. Visual UI parity validation
+  // 6. Shortcut geometry and rendering hooks.
   {
     const QString html = newTabHtml(QStringLiteral("Google"));
-    assert(html.contains(QStringLiteral(".shortcut-wrap{position:relative;width:112px;min-width:112px;flex:0 0 112px}")));
+    assert(html.contains(QStringLiteral(".shortcut-wrap{position:relative;width:112px;min-width:112px;flex:0 0 112px;"
+                                       "transition:transform 210ms cubic-bezier(.2,.9,.3,1)}")));
     assert(html.contains(QStringLiteral(".shortcut{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;box-sizing:border-box;text-decoration:none;font:inherit;width:112px;height:112px;border:0;border-radius:4px")));
     assert(html.contains(QStringLiteral(".shortcut-icon{display:flex;align-items:center;justify-content:center;width:48px;height:48px;min-width:48px;min-height:48px;margin:0 auto 16px;border-radius:50%")));
     assert(html.contains(QStringLiteral("window.renderFrequentSites=renderFrequentSites;")));
@@ -1334,7 +1006,7 @@ void testCustomShortcuts(bool runtime) {
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
   QCoreApplication::setOrganizationName(QStringLiteral("DaliNiraShortcutTest"));
   QCoreApplication::setApplicationName(QStringLiteral("Shortcuts"));
-  for (const auto engine : {EngineType::Chromium, EngineType::WebKit}) {
+  for (const auto engine : {EngineType::Gecko}) {
     EngineBackend::setSelectedEngineType(engine);
     assert(shortcuts::load().isEmpty());
     assert(!shortcuts::add({}, QStringLiteral("https://example.com")));
@@ -1364,13 +1036,6 @@ void testCustomShortcuts(bool runtime) {
     dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/customShortcuts"));
     dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/topSitesSource"));
   }
-  EngineBackend::setSelectedEngineType(EngineType::Chromium);
-  assert(shortcuts::add(QStringLiteral("Chromium only"), QStringLiteral("https://chromium.example")));
-  EngineBackend::setSelectedEngineType(EngineType::WebKit);
-  assert(shortcuts::load().isEmpty());
-  EngineBackend::setSelectedEngineType(EngineType::Chromium);
-  dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/customShortcuts"));
-  dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/topSitesSource"));
   if (!runtime) return;
   QImage fixtureImage(32, 32, QImage::Format_ARGB32);fixtureImage.fill(Qt::green);
   QByteArray fixturePng;QBuffer fixtureBuffer(&fixturePng);fixtureBuffer.open(QIODevice::WriteOnly);assert(fixtureImage.save(&fixtureBuffer, "PNG"));
@@ -1387,126 +1052,30 @@ void testCustomShortcuts(bool runtime) {
     }
   });
   const QString fixtureUrl = QStringLiteral("http://127.0.0.1:%1/").arg(iconServer.serverPort());
-
-  class ShortcutPage : public EvidencePage {
-   public:
-    using EvidencePage::EvidencePage;
-    QList<QUrl> commands;
-   protected:
-    bool acceptNavigationRequest(const QUrl &url, NavigationType, bool) override {
-      if (url.host() == QLatin1String("frequent-sites")) {
-        commands.append(url);
-        return false;
-      }
-      return true;
-    }
-  };
   BrowserProfileService iconProfile(directory.path()+QStringLiteral("/icons"), nullptr);
-  ShortcutPage page(iconProfile.profile());
-  QEventLoop loadLoop;
-  bool loaded = false;
-  QObject::connect(&page, &QWebEnginePage::loadFinished, &loadLoop, [&](bool ok) { loaded = ok; loadLoop.quit(); });
-  QTimer::singleShot(10000, &loadLoop, &QEventLoop::quit);
-  page.setHtml(newTabHtml(QStringLiteral("Google")), QUrl(QStringLiteral("dalinira://newtab/")));
-  loadLoop.exec();
-  assert(loaded);
-  const auto evaluate = [&](const QString &script) {
-    QEventLoop loop;
-    bool result = false;
-    page.runJavaScript(script, [&](const QVariant &value) { result = value.toBool(); loop.quit(); });
-    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
-    loop.exec();
-    QApplication::processEvents();
-    if (!result) std::cerr << "Failed shortcut script: " << script.toStdString() << std::endl;
-    assert(result);
-  };
-  evaluate(QStringLiteral(R"JS((()=>{
-    window.daliniraSuggestionBridge('shortcut-test-cap');
-    const add=document.querySelector('#add-shortcut');
-    if(!add||document.querySelector('#shortcuts').hidden||window.shortcutInjected)return false;
-    add.click();
-    if(document.querySelector('#shortcut-overlay').hidden||document.activeElement.id!=='shortcut-name')return false;
-    document.querySelector('#shortcut-name').value='My example';
-    document.querySelector('#shortcut-url').value='javascript:alert(1)';validateShortcut();
-    if(!document.querySelector('#shortcut-save').disabled)return false;
-    document.querySelector('#shortcut-url').value='%1';validateShortcut();
-    if(document.querySelector('#shortcut-save').disabled)return false;
-    document.querySelector('#shortcut-form').requestSubmit();
-    return document.querySelector('#shortcut-overlay').hidden&&p.topSitesSource==='custom'&&p.customShortcuts.length===1&&document.querySelector('#shortcut-list a').textContent.includes('My example')&&document.querySelector('#shortcut-list a').href==='%1';
-  })())JS").arg(fixtureUrl));
-  assert(shortcuts::add(QStringLiteral("My example"),fixtureUrl));
-  QEventLoop fetchLoop;bool fetched=false;
-  requestNewTabShortcutFavicon(&iconProfile,QUrl(fixtureUrl),&page,[&]{fetched=true;fetchLoop.quit();});
-  QTimer::singleShot(6000,&fetchLoop,&QEventLoop::quit);fetchLoop.exec();assert(fetched);
-  const QString iconJson=QString::fromUtf8(QJsonDocument(QJsonArray{newTabFaviconUrl(&iconProfile,QUrl(fixtureUrl))}).toJson(QJsonDocument::Compact));
-  evaluate(QStringLiteral("p.customShortcuts[0].icon=%1[0];renderFrequentSites();true").arg(iconJson));
-  QEventLoop iconWait;QTimer::singleShot(300, &iconWait, &QEventLoop::quit);iconWait.exec();
-  evaluate(QStringLiteral("document.querySelector('#shortcut-list .shortcut-icon img')?.naturalWidth>0"));
+  retainNewTabFaviconProfile(&iconProfile);
+  assert(shortcuts::add(QStringLiteral("My example"), fixtureUrl));
+  QEventLoop fetchLoop;
+  bool fetched = false;
+  requestNewTabShortcutFavicon(&iconProfile, QUrl(fixtureUrl), &iconServer, [&] {
+    fetched = true;
+    fetchLoop.quit();
+  });
+  QTimer::singleShot(6000, &fetchLoop, &QEventLoop::quit);
+  fetchLoop.exec();
+  assert(fetched);
   assert(faviconRequests > 0);
-  evaluate(QStringLiteral(R"JS((()=>{
-    const tile=document.querySelector('#shortcut-list a'),badge=tile.querySelector('.shortcut-icon');
-    if(getComputedStyle(badge).borderRadius!=='50%'||getComputedStyle(tile).backgroundColor!=='rgba(0, 0, 0, 0)')return false;
-    document.querySelector('#shortcut-list .shortcut-more').click();
-    if(document.querySelector('#shortcut-menu').hidden)return false;
-    document.querySelector('#shortcut-menu-edit').click();
-    if(document.querySelector('#shortcut-overlay').hidden||document.querySelector('#shortcut-name').value!=='My example')return false;
-    document.querySelector('#shortcut-name').value='Edited example';validateShortcut();
-    document.querySelector('#shortcut-form').requestSubmit();
-    return p.customShortcuts.length===1&&document.querySelector('#shortcut-list a').textContent.includes('Edited example');
-  })())JS"));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("op")) == QLatin1String("edit-shortcut"));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("original"), QUrl::FullyDecoded) == fixtureUrl);
-  assert(!page.commands.isEmpty());
-  auto command = QUrlQuery(page.commands.first());
-  assert(command.queryItemValue(QStringLiteral("op")) == QLatin1String("add-shortcut"));
-  assert(command.queryItemValue(QStringLiteral("name"), QUrl::FullyDecoded) == QLatin1String("My example"));
-  assert(command.queryItemValue(QStringLiteral("cap")) == QLatin1String("shortcut-test-cap"));
-  evaluate(QStringLiteral(R"JS((()=>{
-    document.querySelector('#add-shortcut').click();
-    document.querySelector('#shortcut-name').value='Duplicate';
-    document.querySelector('#shortcut-url').value='%1';validateShortcut();
-    if(!document.querySelector('#shortcut-save').disabled)return false;
-    document.querySelector('#shortcut-cancel').click();
-    if(p.customShortcuts.length!==1)return false;
-    document.querySelector('#add-shortcut').click();
-    document.querySelector('#shortcut-name').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-    if(!document.querySelector('#shortcut-overlay').hidden)return false;
-    window.daliniraCustomization.open('topsites');
-    if(!document.querySelector('input[name="top-sites-source"][value="custom"]').checked)return false;
-    document.querySelector('#customization-add-shortcut').click();
-    if(!document.querySelector('#customization-overlay').hidden||document.querySelector('#shortcut-overlay').hidden)return false;
-    closeShortcutDialog();
-    document.querySelector('#shortcut-list .shortcut-more').click();document.querySelector('#shortcut-menu-remove').click();
-    return p.customShortcuts.length===0&&!document.querySelector('#shortcut-list a')&&!!document.querySelector('#add-shortcut');
-  })())JS").arg(fixtureUrl));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("op")) == QLatin1String("remove-shortcut"));
-  evaluate(QStringLiteral(R"JS((()=>{
-    window.daliniraFrequentSiteConfig={visible:false,topSitesSource:'custom',customShortcuts:[{name:'Restored',url:'https://restored.example/'}]};
-    applyFrequentConfig();
-    if(!document.querySelector('#shortcuts').hidden)return false;
-    window.daliniraFrequentSiteConfig.visible=true;applyFrequentConfig();
-    return !document.querySelector('#shortcuts').hidden&&document.querySelector('#shortcut-list a').textContent.includes('Restored');
-  })())JS").arg(fixtureUrl));
-  evaluate(QStringLiteral(R"JS((()=>{
-    const source=document.querySelector('input[name="top-sites-source"][value="frequent"]');
-    source.checked=true;source.dispatchEvent(new Event('change'));
-    return p.topSitesSource==='frequent';
-  })())JS").arg(fixtureUrl));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("op")) == QLatin1String("set-source"));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("name")) == QLatin1String("frequent"));
-  evaluate(QStringLiteral(R"JS((()=>{
-    const visible=document.querySelector('#shortcuts-toggle');visible.checked=false;visible.dispatchEvent(new Event('change'));
-    return document.querySelector('#shortcuts').hidden;
-  })())JS").arg(fixtureUrl));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("op")) == QLatin1String("set-visible"));
-  assert(QUrlQuery(page.commands.last()).queryItemValue(QStringLiteral("name")) == QLatin1String("0"));
+  assert(!cachedNewTabFavicon(&iconProfile, QUrl(fixtureUrl)).isNull());
+  const QString iconUrlString = newTabFaviconUrl(&iconProfile, QUrl(fixtureUrl));
+  QUrl resolvedShortcutPage;
+  assert(authorizeNewTabFaviconUrl(&iconProfile, QUrl(iconUrlString), &resolvedShortcutPage));
+  assert(resolvedShortcutPage == QUrl(fixtureUrl));
+  releaseNewTabFaviconProfile(&iconProfile);
   std::cout << "Custom shortcut storage and UI tests passed" << std::endl;
 }
 
 int main(int argc, char *argv[]) {
   qputenv("QT_QPA_PLATFORM", "offscreen");
-  qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu");
-  registerDaliNiraUrlSchemes();
   QApplication app(argc, argv);
 
   if (app.arguments().contains(QStringLiteral("--newtab-shortcuts")) || app.arguments().contains(QStringLiteral("--newtab-shortcuts-storage"))) {
@@ -1532,12 +1101,6 @@ int main(int argc, char *argv[]) {
   std::cerr << "Running testPhase2_2C_NewTabCardHidingOnSearchFocus" << std::endl;
   testNewTabTemplateKeepsScriptPlaceholders();
   testPhase2_2C_NewTabCardHidingOnSearchFocus();
-  std::cerr << "Running testPhase2_2C_SitePolicyPersistenceAndExtendedFields" << std::endl;
-  testPhase2_2C_SitePolicyPersistenceAndExtendedFields();
-  std::cerr << "Running testPhase2_2D_YouTubeCentralCosmeticLifecycle" << std::endl;
-  testPhase2_2D_YouTubeCentralCosmeticLifecycle();
-  std::cerr << "Running testPhase2_2C_EvaluateRequestPolicyEnforcement" << std::endl;
-  testPhase2_2C_EvaluateRequestPolicyEnforcement();
   std::cerr << "Running testFrequentSitesAlgorithmAndEligibility" << std::endl;
   testFrequentSitesAlgorithmAndEligibility();
   std::cerr << "Running testFrequentSitesPersistentSuppression" << std::endl;

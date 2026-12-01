@@ -107,22 +107,18 @@ QString detectFromSample(const QString &sample) {
       QStringLiteral("van"), QStringLiteral("in"), QStringLiteral("op"), QStringLiteral("te"),
       QStringLiteral("is"), QStringLiteral("met"), QStringLiteral("voor"), QStringLiteral("zijn")};
 
-  // Turkish specific characters test
-  static const QRegularExpression trSpecial(QStringLiteral("[çğıöşüÇĞİÖŞÜ]"));
-  if (trSpecial.match(clean).hasMatch()) {
-    const QString lower = clean.toLower();
-    const QStringList tokens = lower.split(QRegularExpression(QStringLiteral("[\\s\\p{P}\\d]+")), Qt::SkipEmptyParts);
-    // ç/ö/ü also occur in French/German. Only the genuinely distinctive
-    // Turkish letters are decisive; otherwise require multiple stopwords.
-    static const QRegularExpression trDistinctive(QStringLiteral("[ğışĞİŞ]"));
-    if (trDistinctive.match(clean).hasMatch() || countMatches(tokens, trWords) >= 2) {
-      return QStringLiteral("tr");
-    }
-  }
-
   const QString lower = clean.toLower();
   const QStringList tokens = lower.split(QRegularExpression(QStringLiteral("[\\s\\p{P}\\d]+")), Qt::SkipEmptyParts);
   if (tokens.isEmpty()) return {};
+
+  // Count tokens with genuinely distinctive Turkish letters (ğ, ı, ş, Ğ, İ, Ş).
+  // Weight them into the Turkish score rather than short-circuiting on a single
+  // character so an English page mentioning "Türkiye" or "İstanbul" still detects "en".
+  static const QRegularExpression trDistinctive(QStringLiteral("[ğışĞİŞ]"));
+  int trDistinctiveTokens = 0;
+  for (const QString &tok : tokens) {
+    if (trDistinctive.match(tok).hasMatch()) ++trDistinctiveTokens;
+  }
 
   struct Score {
     QString lang;
@@ -131,7 +127,7 @@ QString detectFromSample(const QString &sample) {
 
   QList<Score> scores = {
       {QStringLiteral("en"), countMatches(tokens, enWords)},
-      {QStringLiteral("tr"), countMatches(tokens, trWords)},
+      {QStringLiteral("tr"), countMatches(tokens, trWords) + trDistinctiveTokens},
       {QStringLiteral("de"), countMatches(tokens, deWords)},
       {QStringLiteral("fr"), countMatches(tokens, frWords)},
       {QStringLiteral("es"), countMatches(tokens, esWords)},

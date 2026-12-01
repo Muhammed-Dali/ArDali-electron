@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -433,9 +434,25 @@ int main(int argc, char *argv[]) {
   QTemporaryDir settingsDirectory;
   if (!settingsDirectory.isValid()) return 1;
   QSettings::setDefaultFormat(QSettings::IniFormat);
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
+  // Both formats: the recognition history is a native-format QSettings
+  // ("DaliNira", "SongFinderHistory"), which the IniFormat path alone left on
+  // the user's real ~/.config/DaliNira/SongFinderHistory.conf.
+  for (const auto format : {QSettings::NativeFormat, QSettings::IniFormat}) {
+    QSettings::setPath(format, QSettings::UserScope, settingsDirectory.path());
+    QSettings::setPath(format, QSettings::SystemScope, settingsDirectory.path() + QStringLiteral("/system"));
+  }
   app.setOrganizationName(QStringLiteral("DaliNira"));
   app.setApplicationName(QStringLiteral("DaliNiraBrowser-Test"));
+  // Never touch the user's data: every settings file this test can open must
+  // be inside its temporary directory.
+  for (const QString &file : {QSettings().fileName(),
+                              QSettings(QStringLiteral("DaliNira"), QStringLiteral("SongFinderHistory")).fileName(),
+                              QSettings(QStringLiteral("DaliNira"), QStringLiteral("DaliNiraBrowser")).fileName()}) {
+    if (!QFileInfo(file).absoluteFilePath().startsWith(settingsDirectory.path() + QLatin1Char('/'))) {
+      qCritical() << "settings outside the test's temporary directory:" << file;
+      return 1;
+    }
+  }
 
   qInfo() << "Running Song Finder unit tests...";
 

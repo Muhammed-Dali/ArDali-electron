@@ -77,6 +77,18 @@ class CredentialVault final : public QObject {
   bool save(const CredentialSecret &secret, bool *updated = nullptr);
   bool update(const QString &id, const CredentialSecret &secret);
   bool changeMasterPassword(const QString &currentPassword, const QString &nextPassword);
+  // Recovery key ("forgot master password"). The data key is wrapped a second
+  // time with a random 160-bit recovery key (shown to the user once, as
+  // XXXX-XXXX-... base32) bound to the same device secret as the master
+  // password. Creating one needs an unlocked vault and replaces the old one;
+  // resetting the master password with it keeps every record and unlocks.
+  static QString normalizedRecoveryKey(const QString &input);
+  // Keyring item label ("DaliNira – Kişisel vault") and owning profile tag
+  // for device secrets stored from now on (CredentialVaultManager sets them).
+  void setKeyringContext(const QString &label, const QString &profileTag);
+  bool hasRecoveryKey() const;
+  bool createRecoveryKey(QString *recoveryKey);
+  bool resetMasterPasswordWithRecoveryKey(const QString &recoveryKey, const QString &nextPassword);
   bool remove(const QString &id);
   bool reset();
   QVector<CredentialMetadata> list() const;
@@ -130,6 +142,9 @@ class CredentialVault final : public QObject {
   QString vaultKeyringId() const;
   QString legacyNosaltKeyringId() const;
   bool obtainDeviceSecret(QByteArray *outSecret) const;
+  bool storeDeviceSecret(const QString &vaultKeyId, const QByteArray &secret) const;
+  QString keyringLabel_;
+  QString keyringProfile_;
   bool recoverLegacyDeviceSecret(const QString &masterPassword, QByteArray *outSecret);
 
   QString directory_;
@@ -146,6 +161,10 @@ class CredentialVault final : public QObject {
   QByteArray wrappedNonce_;
   QByteArray wrappedTag_;
   QByteArray collectionTag_;
+  QByteArray recoverySalt_;
+  QByteArray recoveryWrappedKey_;
+  QByteArray recoveryNonce_;
+  QByteArray recoveryTag_;
   mutable QByteArray dataKey_;
   QVector<Record> records_;
   mutable QSet<QString> storedOriginHashes_;

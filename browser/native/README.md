@@ -23,8 +23,9 @@ This directory contains the native C++/Qt components powering DaliNira Browser.
 - `pulse/`
   DaliNira Pulse music recognition subsystem, audio fingerprinting, and search UI.
 
-- `blocker/`
-  DaliNira Blocker network request filtering, cosmetic CSS injection, ruleset manager, and shield button.
+- `core/site_protection_service.*` and `passwords/lang_password_page.*`
+  Lang Password combines the credential vault with browser security and privacy controls.
+  The Gecko host runs the bundled Mozilla-signed uBlock Origin for ad filtering.
 
 - `passwords/`
   Password Manager, encrypted Credential Vault, and auto-fill integration.

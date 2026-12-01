@@ -28,21 +28,26 @@ bool isRuntimeFixtureUrl(const QUrl &url) {
 SessionStore::SessionStore(QString path, QString defaultEngine)
     : path_(std::move(path)), defaultEngine_(normalizeEngine(defaultEngine)) {}
 
-QString SessionStore::normalizeEngine(const QString &engine) {
-  return dalinira::engine::engineKey(dalinira::engine::engineTypeFromKey(engine));
+QString SessionStore::normalizeEngine(const QString &) {
+  return dalinira::engine::engineKey(dalinira::engine::EngineType::Gecko);
 }
 
-bool SessionStore::migrateLegacySessionIfNeeded(const QString &baseDir) {
+bool SessionStore::seedGeckoWorkspaceIfNeeded(const QString &baseDir, const QString &lastEngine) {
   if (baseDir.isEmpty()) return false;
-  const QString legacyPath = baseDir + QStringLiteral("/tabs.session.json");
-  const QString chromiumDir = baseDir + QStringLiteral("/session/chromium");
-  const QString chromiumPath = chromiumDir + QStringLiteral("/tabs.session.json");
-  if (!QFile::exists(legacyPath) || QFile::exists(chromiumPath)) return false;
-  if (!QDir().mkpath(chromiumDir) || !QFile::copy(legacyPath, chromiumPath)) return false;
-  QFile::setPermissions(chromiumPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-  // Keep the original for a downgrade, under a name no workspace reads.
-  QFile::remove(legacyPath + QStringLiteral(".migrated"));
-  QFile::rename(legacyPath, legacyPath + QStringLiteral(".migrated"));
+  const QString geckoDir = baseDir + QStringLiteral("/session/gecko");
+  const QString geckoPath = geckoDir + QStringLiteral("/tabs.session.json");
+  if (QFile::exists(geckoPath)) return false;
+  QString source;
+  if (dalinira::engine::isRetiredEngineKey(lastEngine)) {
+    const QString retired = baseDir + QStringLiteral("/session/") + lastEngine.trimmed().toLower() +
+                            QStringLiteral("/tabs.session.json");
+    if (QFileInfo(retired).isFile()) source = retired;
+  }
+  if (source.isEmpty() && QFileInfo(baseDir + QStringLiteral("/tabs.session.json")).isFile())
+    source = baseDir + QStringLiteral("/tabs.session.json");
+  if (source.isEmpty()) return false;
+  if (!QDir().mkpath(geckoDir) || !QFile::copy(source, geckoPath)) return false;
+  QFile::setPermissions(geckoPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
   return true;
 }
 
@@ -85,9 +90,11 @@ QVector<SavedTab> SessionStore::load(const QString &engine) const {
     const QColor gcolor = entry.contains("groupColor") ? QColor(entry.value("groupColor").toString()) : QColor();
     const bool gcol = entry.value("groupCollapsed").toBool();
 
+    QUrl quickAccess = BrowserSecurity::sanitizeUrlForPersistence(QUrl(entry.value("quickAccessUrl").toString()));
+    if (quickAccess.scheme() != QLatin1String("http") && quickAccess.scheme() != QLatin1String("https")) quickAccess = QUrl{};
     result.push_back({url, entry.value("title").toString(), entry.value("active").toBool(),
                       entry.value("pinned").toBool(), gid, gname, gcolor, gcol,
-                      entry.value("sleeping").toBool()});
+                      entry.value("sleeping").toBool(), quickAccess});
   }
   if (storageChanged) writeTabs(targetPath, sanitizedTabs, nullptr);
   return result;
@@ -109,7 +116,9 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
   TabManager::TabId mostRecentPersistent;
   quint64 newestActivation = 0;
   for (const TabManager::TabRecord &record : records) {
-    if (!record.capabilities.persistentInSession || record.detached || isRuntimeFixtureUrl(record.url)) continue;
+    if (!record.capabilities.persistentInSession || record.detached || isRuntimeFixtureUrl(record.url) ||
+        (record.content && record.content->property("dalinira-trusted-local-media").toBool()) ||
+        (record.content && record.content->property("dalinira-tor-tab").toBool())) continue;
     if (record.active) activePersistent = record.id;
     if (record.activationSerial >= newestActivation) {
       newestActivation = record.activationSerial;
@@ -118,7 +127,9 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
   }
   if (activePersistent.isNull()) activePersistent = mostRecentPersistent;
   for (const TabManager::TabRecord &record : records) {
-    if (!record.capabilities.persistentInSession || record.detached || isRuntimeFixtureUrl(record.url)) continue;
+    if (!record.capabilities.persistentInSession || record.detached || isRuntimeFixtureUrl(record.url) ||
+        (record.content && record.content->property("dalinira-trusted-local-media").toBool()) ||
+        (record.content && record.content->property("dalinira-tor-tab").toBool())) continue;
     QUrl targetUrl = record.url;
     if (targetUrl.isEmpty()) {
       targetUrl = QUrl(QStringLiteral("dalinira://newtab/"));
@@ -140,6 +151,8 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
         for (const auto &info : bw->allTabs()) {
           if (info.uuid != record.id) continue;
           tabObj.insert(QStringLiteral("pinned"), info.isPinned);
+          if (!info.quickAccessUrl.isEmpty()) tabObj.insert(QStringLiteral("quickAccessUrl"),
+              BrowserSecurity::sanitizeUrlForPersistence(info.quickAccessUrl).toString(QUrl::FullyEncoded));
           if (info.groupId.has_value() && !info.groupId->isNull()) {
             tabObj.insert(QStringLiteral("groupId"), info.groupId->toString());
             const auto optGroup = bw->groupForTab(info.id);
@@ -171,6 +184,8 @@ bool SessionStore::saveSavedTabs(const QVector<SavedTab> &tabs, const QString &e
         {QStringLiteral("pinned"), t.pinned}
     };
     if (t.sleeping && !t.active) tabObj.insert(QStringLiteral("sleeping"), true);
+    if (!t.quickAccessUrl.isEmpty()) tabObj.insert(QStringLiteral("quickAccessUrl"),
+        BrowserSecurity::sanitizeUrlForPersistence(t.quickAccessUrl).toString(QUrl::FullyEncoded));
     if (t.groupId.has_value() && !t.groupId->isNull()) {
       tabObj.insert(QStringLiteral("groupId"), t.groupId->toString());
       tabObj.insert(QStringLiteral("groupName"), t.groupName);

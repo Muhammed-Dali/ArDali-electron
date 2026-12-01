@@ -1,19 +1,22 @@
 #include <QApplication>
 #include <QIcon>
 #include <QPalette>
-#include <QWebEngineView>
+#include <QWidget>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <iostream>
 
 #include "tab_throbber.h"
 
 void testStartAndFinishLoading() {
-  QWebEngineView view;
+  QWidget view;  // any tab page object
   QObject owner;
   TabThrobber &throbber = TabThrobber::instance();
 
   assert(!throbber.isLoading(&view));
-  throbber.startLoading(&view, &owner, 1000);
+  throbber.startLoading(&view, &owner);
 
   assert(throbber.isLoading(&view));
   assert(throbber.isTimerActive());
@@ -24,28 +27,27 @@ void testStartAndFinishLoading() {
   std::cout << "[PASS] testStartAndFinishLoading" << std::endl;
 }
 
-void testActivationDelay() {
-  QWebEngineView view;
+void testImmediateActivation() {
+  QWidget view;  // any tab page object
   QObject owner;
   TabThrobber &throbber = TabThrobber::instance();
 
-  const qint64 startTime = 10000;
-  throbber.startLoading(&view, &owner, startTime);
+  throbber.startLoading(&view, &owner);
 
   assert(throbber.isLoading(&view));
-  assert(!throbber.isThrobberVisible(&view)); // Not visible yet due to <100ms activation delay
+  assert(throbber.isThrobberVisible(&view)); // Even fast reloads animate immediately
 
   throbber.finishLoading(&view, true);
   assert(!throbber.isThrobberVisible(&view));
-  std::cout << "[PASS] testActivationDelay" << std::endl;
+  std::cout << "[PASS] testImmediateActivation" << std::endl;
 }
 
 void testCacheFaviconDuringLoad() {
-  QWebEngineView view;
+  QWidget view;  // any tab page object
   QObject owner;
   TabThrobber &throbber = TabThrobber::instance();
 
-  throbber.startLoading(&view, &owner, 1000);
+  throbber.startLoading(&view, &owner);
 
   QPixmap px(16, 16);
   px.fill(Qt::red);
@@ -61,12 +63,12 @@ void testCacheFaviconDuringLoad() {
 }
 
 void testOwnerUpdate() {
-  QWebEngineView view;
+  QWidget view;  // any tab page object
   QObject owner1;
   QObject owner2;
   TabThrobber &throbber = TabThrobber::instance();
 
-  throbber.startLoading(&view, &owner1, 1000);
+  throbber.startLoading(&view, &owner1);
   throbber.updateOwner(&view, &owner2);
 
   assert(throbber.isLoading(&view));
@@ -91,9 +93,33 @@ int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
 
   testStartAndFinishLoading();
-  testActivationDelay();
+  testImmediateActivation();
   testCacheFaviconDuringLoad();
   testOwnerUpdate();
+  {
+    QObject view, other, owner;
+    auto &throbber = TabThrobber::instance();
+    throbber.startLoading(&view, &owner);
+    QPixmap px(16, 16); px.fill(Qt::yellow);
+    throbber.cacheFavicon(&view, QIcon(px));
+    throbber.startLoading(&view, &owner); // redirect/replacement without an idle gap
+    assert(throbber.isThrobberVisible(&view));
+    assert(throbber.cachedFavicon(&view).isNull());
+    throbber.cacheFavicon(&view, QIcon(px));
+    throbber.cacheFavicon(&view, QIcon()); // next document reports no icon
+    assert(throbber.cachedFavicon(&view).isNull());
+    throbber.startLoading(&other, &owner);
+    throbber.finishLoading(&view, false);
+    assert(!throbber.isThrobberVisible(&view));
+    assert(throbber.isThrobberVisible(&other) && throbber.isTimerActive());
+    throbber.removeView(&other);
+    assert(!throbber.isTimerActive());
+    auto *destroyed = new QObject;
+    throbber.startLoading(destroyed, &owner);
+    delete destroyed;
+    assert(!throbber.isTimerActive());
+    std::cout << "[PASS] replacement, no-icon, failure, multiple tabs and destruction" << std::endl;
+  }
   testRenderThrobberIcon();
 
   std::cout << "All TabThrobber tests passed!" << std::endl;

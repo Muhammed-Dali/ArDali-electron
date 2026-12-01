@@ -47,23 +47,19 @@ int main(int argc, char *argv[]) {
          == BrowserPermissionPolicy::Decision::Deny);
   assert(BrowserPermissionPolicy::decisionForExplicitUserChoice(true)
          == BrowserPermissionPolicy::Decision::Grant);
-  QT_WARNING_PUSH
-  QT_WARNING_DISABLE_DEPRECATED
-  const QWebEnginePage::Feature sensitiveFeatures[]{
-      QWebEnginePage::Geolocation,
-      QWebEnginePage::MediaAudioCapture,
-      QWebEnginePage::MediaVideoCapture,
-      QWebEnginePage::MediaAudioVideoCapture,
-      QWebEnginePage::DesktopVideoCapture,
-      QWebEnginePage::DesktopAudioVideoCapture,
-      QWebEnginePage::Notifications,
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-      QWebEnginePage::ClipboardReadWrite,
-#endif
+  using Type = SitePermission::PermissionType;
+  const Type sensitiveFeatures[]{
+      Type::Geolocation,
+      Type::MediaAudioCapture,
+      Type::MediaVideoCapture,
+      Type::MediaAudioVideoCapture,
+      Type::DesktopVideoCapture,
+      Type::DesktopAudioVideoCapture,
+      Type::Notifications,
+      Type::ClipboardReadWrite,
   };
   for (const auto feature : sensitiveFeatures)
     assert(!BrowserPermissionPolicy::featureName(feature).isEmpty());
-  QT_WARNING_POP
 
   AudioDeviceManager devices;
   assert(!devices.isMonitoring());

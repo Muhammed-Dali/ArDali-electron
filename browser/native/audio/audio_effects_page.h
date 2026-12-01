@@ -5,6 +5,10 @@
 #include <QTimer>
 #include <QVector>
 
+#include <functional>
+
+namespace dalinira::engine { class EngineView; }
+
 class QCheckBox;
 class QComboBox;
 class QDial;
@@ -21,7 +25,8 @@ class AudioEffectsPage final : public QWidget {
   Q_OBJECT
 
  public:
- explicit AudioEffectsPage(WebAudioEffectsController *controller, QWidget *parent = nullptr);
+  explicit AudioEffectsPage(WebAudioEffectsController *controller, QWidget *parent = nullptr);
+  void setPlatformMeterSource(std::function<dalinira::engine::EngineView *()> source);
 
  signals:
   void eqPresetBrowserRequested();
@@ -38,15 +43,20 @@ class AudioEffectsPage final : public QWidget {
   void createLimiterPage();
   void createBassEnhancerPage();
   void createAutoGainPage();
-  void createPlaceholderPages();
   void updateFromController();
   void scheduleControllerSync();
   void updateCompressorMeterPolling();
   void updateLimiterMeterPolling();
   void updateAutoGainStatusPolling();
+  void requestReductionMeter(bool limiter);
+  void displayReductionMeter(bool limiter, double reductionDb, bool available);
+  void invalidatePlatformMeter();
   QString currentSubpanelId() const;
 
   WebAudioEffectsController *controller_ = nullptr;
+  std::function<dalinira::engine::EngineView *()> platformMeterSource_;
+  QTimer platformMeterTimeout_;
+  quint64 platformMeterGeneration_ = 0;
   QCheckBox *globalToggle_ = nullptr;
   QCheckBox *reverbToggle_ = nullptr;
   QCheckBox *compressorToggle_ = nullptr;

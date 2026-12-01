@@ -1,7 +1,8 @@
 'use strict';
 
-const ALLOWED_ENGINES = new Set(['chromium', 'gecko']);
-const ALLOWED_EMBEDDERS = new Set(['cef', 'qt_webengine']);
+const ALLOWED_ENGINES = new Set(['gecko']);
+// Gecko runs in DaliNira's separate Gecko host process (authenticated IPC).
+const ALLOWED_EMBEDDERS = new Set(['gecko_host']);
 const REQUIRED_CAPABILITIES = new Set([
   'window.create',
   'window.reparent_live_page',
@@ -94,7 +95,6 @@ function validateBrowserManifest(manifest) {
   const engineName = manifest.engineName;
   if (!ALLOWED_ENGINES.has(engineName)) throw new Error(`Unsupported engine '${engineName || ''}'`);
   if (!ALLOWED_EMBEDDERS.has(manifest.engine.embedder)) throw new Error(`Unsupported embedder '${manifest.engine.embedder || ''}'`);
-  if (engineName !== 'chromium') throw new Error('Milestone 0 requires a Chromium embedder');
   if (manifest.engine.sandbox !== 'strict' || manifest.engine.process_model !== 'multi_process') throw new Error('Browser engine must use strict multi-process sandboxing');
   if (manifest.tabs.ownership !== 'single_live_page' || manifest.tabs.detach !== 'preserve_context' || manifest.tabs.attach !== 'preserve_context') throw new Error('Tab transfers must preserve one live page context');
   const allowed = new Set(manifest.capabilities.allow);
@@ -109,7 +109,7 @@ function validateBrowserManifest(manifest) {
 // sections. Keep the public parser strict while supporting that concise DALI
 // declaration form.
 function parseDaliNiraBrowserManifest(source) {
-  const normalized = String(source || '').replace(/\bengine\s+(chromium|gecko)\s*\{/g, 'engine { engine_name $1;');
+  const normalized = String(source || '').replace(/\bengine\s+(gecko)\s*\{/g, 'engine { engine_name $1;');
   const manifest = parseBrowserManifest(normalized);
   manifest.engineName = manifest.engine.engine_name;
   delete manifest.engine.engine_name;

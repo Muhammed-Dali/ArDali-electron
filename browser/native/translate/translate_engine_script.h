@@ -5,7 +5,7 @@
 
 inline QString translateEngineScript() {
   // First attempt to load from single-source Qt resource if available
-  QFile resFile(QStringLiteral(":/translate/native/translate/resources/translate_engine.js"));
+  QFile resFile(QStringLiteral(":/translate/translate_engine.js"));
   if (resFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
     return QString::fromUtf8(resFile.readAll());
   }

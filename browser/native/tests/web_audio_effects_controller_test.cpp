@@ -3,6 +3,7 @@
 #include "web_audio_effects_controller.h"
 
 #include <QApplication>
+#include <iostream>
 #include <QCheckBox>
 #include <QDial>
 #include <QElapsedTimer>
@@ -17,8 +18,6 @@
 #include <QStackedWidget>
 #include <QSlider>
 #include <QTemporaryDir>
-#include <QWebEnginePage>
-#include <QWebEngineView>
 
 #include <limits>
 
@@ -87,12 +86,42 @@ int main(int argc, char *argv[]) {
         || controller.autoGainMaxGainDb() != 12.0 || controller.autoGainSpeed() != QStringLiteral("medium")
         || controller.autoGainPreset() != QStringLiteral("balanced")) return 1;
     const QString runtime = controller.injectionScript();
-    if (!runtime.contains(QStringLiteral("options && options.mediaLatencyHint || 'playback'"))
-        || !runtime.contains(QStringLiteral("protocol === 'file:'"))
-        || !runtime.contains(QStringLiteral("!cfg.enabled || !root.isAudibleMedia(element)"))
-        || !runtime.contains(QStringLiteral("root.scheduleIdleCheck"))
-        || !runtime.contains(QStringLiteral("root.audioContext = ctx"))
-        || !runtime.contains(QStringLiteral("document.addEventListener('canplay'"))) return 1;
+    struct RuntimeExpectation { const char *what; bool met; };
+    const RuntimeExpectation runtimeExpectations[] = {
+        {"the media latency hint option", runtime.contains(QStringLiteral("options && options.mediaLatencyHint || 'playback'"))},
+        {"idle checks", runtime.contains(QStringLiteral("root.scheduleIdleCheck"))},
+        {"one shared AudioContext", runtime.contains(QStringLiteral("root.audioContext = ctx"))},
+        {"a rescan on canplay", runtime.contains(QStringLiteral("document.addEventListener('canplay'"))},
+        // Local files: only the exact player URL the browser issued, never
+        // any file: document because of its scheme.
+        {"the local player admitted only by its exact native URL",
+         runtime.contains(QStringLiteral("(nativeLocalPlayer && String(location.href) === nativeLocalPlayer)"))},
+        {"no file: admission by scheme", !runtime.contains(QStringLiteral("protocol === 'file:'"))},
+        {"no local player capability for web pages", runtime.contains(QStringLiteral("const nativeLocalPlayer = null;"))},
+        // Silent preloading: a claimed element is held on a closed gain route;
+        // the DSP chain is attached only once it is audible, and replaces the
+        // closed route.
+        {"preloaded media held on a closed gain route", runtime.contains(QStringLiteral("graph.startupGate = new GainNode(ctx, { gain: 0 });"))},
+        {"the DSP chain attached only to audible media", runtime.contains(QStringLiteral("if (!graph.graph && !root.isAudibleMedia(element)) continue;"))},
+        {"the closed route removed when the DSP chain is built",
+         runtime.contains(QStringLiteral("if (graph.startupGate) { graph.startupGate.disconnect(); graph.startupGate = null; }"))},
+    };
+    for (const RuntimeExpectation &expectation : runtimeExpectations) {
+      if (!expectation.met) {
+        std::cerr << "[FAIL] page runtime: expected " << expectation.what << std::endl;
+        return 1;
+      }
+    }
+    // The native local player: exactly its own URL, still no scheme-wide
+    // file: admission.
+    const QUrl player = QUrl::fromLocalFile(directory.filePath(QStringLiteral("player.html")));
+    const QString localRuntime = controller.injectionScript(player);
+    const QString expectedPlayer = QStringLiteral("const nativeLocalPlayer = \"%1\";").arg(player.toString(QUrl::FullyEncoded));
+    if (!localRuntime.contains(expectedPlayer) || localRuntime.contains(QStringLiteral("const nativeLocalPlayer = null;"))
+        || localRuntime.contains(QStringLiteral("protocol === 'file:'"))) {
+      std::cerr << "[FAIL] page runtime for the local player: expected only " << expectedPlayer.toStdString() << std::endl;
+      return 1;
+    }
     controller.setEnabled(false);
     controller.setPreampDb(7.3);
     controller.setEqualizerBand(0, -12.0);
@@ -491,7 +520,7 @@ int main(int argc, char *argv[]) {
         || controller.reverbRoomSizeMs() != 1900.0 || !controller.compressorEnabled()
         || controller.compressorPreset() != QStringLiteral("punch") || !controller.limiterEnabled()
         || controller.limiterPreset() != QStringLiteral("safe") || !controller.bassEnhancerEnabled()
-        || !controller.bassEnhancerDeep() || !controller.moduleEnabled(QStringLiteral("truepeak"))) return 1;
+        || !controller.bassEnhancerDeep() || controller.moduleEnabled(QStringLiteral("truepeak"))) return 1;
     controller.applyAutoGainPreset(QStringLiteral("speech"));
     controller.setAutoGainTargetDbfs(-13.0);
     controller.setAutoGainMaxGainDb(13.0);
@@ -509,7 +538,7 @@ int main(int argc, char *argv[]) {
         || restored.reverbRoomSizeMs() != 1900.0 || !restored.compressorEnabled()
         || restored.compressorPreset() != QStringLiteral("punch") || !restored.limiterEnabled()
         || restored.limiterPreset() != QStringLiteral("safe") || !restored.bassEnhancerEnabled()
-        || restored.bassEnhancerDeep() || !restored.moduleEnabled(QStringLiteral("truepeak"))) return 1;
+        || restored.bassEnhancerDeep() || restored.moduleEnabled(QStringLiteral("truepeak"))) return 1;
   }
   {
     const QString generatedPath = QCoreApplication::applicationDirPath()
@@ -567,15 +596,13 @@ int main(int argc, char *argv[]) {
         || bassEnhancerToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-bass-enhancer-header")
         || autoGainToggle->text() != QStringLiteral("Etkinleştir")
         || autoGainToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-auto-gain-header")
-        || stack->count() != 22 || navigation->count() != 22) return 1;
+        || stack->count() != 7 || navigation->count() != 7) return 1;
     if (stack->widget(0)->findChild<QCheckBox *>() || stack->widget(1)->findChild<QCheckBox *>()) return 1;
     if (stack->widget(2)->findChild<QCheckBox *>(QStringLiteral("audio-effects-reverb-toggle")) != reverbToggle) return 1;
     if (stack->widget(3)->findChild<QCheckBox *>(QStringLiteral("audio-effects-compressor-toggle")) != compressorToggle) return 1;
     if (stack->widget(4)->findChild<QCheckBox *>(QStringLiteral("audio-effects-limiter-toggle")) != limiterToggle) return 1;
     if (stack->widget(5)->findChild<QCheckBox *>(QStringLiteral("audio-effects-bass-enhancer-toggle")) != bassEnhancerToggle) return 1;
     if (stack->widget(6)->findChild<QCheckBox *>(QStringLiteral("audio-effects-auto-gain-toggle")) != autoGainToggle) return 1;
-    if (!stack->widget(7)->findChild<QCheckBox *>(QStringLiteral("audio-effects-module-toggle"))
-        || stack->widget(7)->findChild<QDial *>(QStringLiteral("audio-effects-auto-gain-dial"))) return 1;
     const QList<QCheckBox *> moduleToggles = page.findChildren<QCheckBox *>(QStringLiteral("audio-effects-module-toggle"));
     const QList<QDial *> compressorDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-compressor-dial"));
     const QList<QPushButton *> compressorPresets = page.findChildren<QPushButton *>(QStringLiteral("audio-effects-compressor-preset"));
@@ -584,7 +611,7 @@ int main(int argc, char *argv[]) {
     const QList<QDial *> bassEnhancerDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-bass-enhancer-dial"));
     const QList<QDial *> autoGainDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-auto-gain-dial"));
     const QList<QPushButton *> autoGainPresets = page.findChildren<QPushButton *>(QStringLiteral("audio-effects-auto-gain-preset"));
-    if (moduleToggles.size() != 15 || compressorDials.size() != 6 || compressorPresets.size() != 5
+    if (!moduleToggles.isEmpty() || compressorDials.size() != 6 || compressorPresets.size() != 5
         || limiterDials.size() != 4 || limiterPresets.size() != 5
         || bassEnhancerDials.size() != 5 || autoGainDials.size() != 2 || autoGainPresets.size() != 4
         || compressorMeter->minimum() != 0 || compressorMeter->maximum() != 240) return 1;
@@ -851,40 +878,6 @@ int main(int argc, char *argv[]) {
     WebAudioEffectsController restored;
     EqPresetRepository repository;
     if (!repository.load() || restored.equalizerBands() != repository.presets().at(2).bands) return 1;
-  }
-  {
-    // Closing a tab whose effect script is still pending (always the case for
-    // a discarded page) must not crash: QtWebEngine answers the script with
-    // an invalid result from inside the view's destructor, as BrowserWindow's
-    // pages are children of their view.
-    WebAudioEffectsController controller;
-    controller.setEnabled(true);
-    QTemporaryDir site;
-    QFile page(site.filePath(QStringLiteral("media.html")));
-    if (!page.open(QIODevice::WriteOnly)) return 1;
-    page.write("<html><body><audio></audio></body></html>");
-    page.close();
-    for (int round = 0; round < 3; ++round) {
-      auto *view = new QWebEngineView;
-      view->setPage(new QWebEnginePage(view));
-      view->setProperty("dalinira-trusted-local-media", true);
-      bool loaded = false;
-      QObject::connect(view, &QWebEngineView::loadFinished, [&loaded](bool) { loaded = true; });
-      view->load(QUrl::fromLocalFile(page.fileName()));
-      controller.registerWebView(view, QUrl::fromLocalFile(page.fileName()));
-      QElapsedTimer wait;
-      wait.start();
-      while (!loaded && wait.elapsed() < 15000) QApplication::processEvents(QEventLoop::AllEvents, 20);
-      if (!loaded) return 1;
-      // A hidden, discarded page (what the memory saver produces) never runs
-      // scripts; their callbacks stay pending until the page is destroyed.
-      view->page()->setLifecycleState(QWebEnginePage::LifecycleState::Discarded);
-      QApplication::processEvents();
-      controller.applyToView(view);
-      delete view;
-      QApplication::processEvents();
-    }
-    if (controller.audioEnabledWebViewCount() != 0) return 1;
   }
   return 0;
 }

@@ -4,10 +4,9 @@
 #include <QUrl>
 #include <QUrlQuery>
 
-// A dalinira://suggest command sent by the New Tab search field. Each engine
-// validates the page capability in its own transport (Chromium
-// acceptNavigationRequest, WebKit decide-policy); both then share this parser
-// so the two engines accept exactly the same commands.
+// A dalinira://suggest command sent by the New Tab search field. The engine
+// validates the page capability in its own transport (the Gecko New Tab
+// actor), then this parser decides exactly which commands are accepted.
 struct NewTabSuggestCommand {
   enum class Op { Invalid, Consent, Query, Activate, DeleteHistory, DeleteSuggestion };
 

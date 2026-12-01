@@ -1,9 +1,9 @@
 # Build directories
 build/
 build-dalinira/
-build-webkit-runtime/
 build-release-*/
 build-gecko*/
+build-clean/
 release-root-*/
 dist/
 browser/build/
@@ -66,8 +66,70 @@ Testing/
 /build-step2-*.log
 
 # Runtime artifacts created in the source tree during browser execution
-# (Chromium/Qt WebEngine may write temporary/info files relative to CWD)
+# (a stray /info: file written relative to the working directory)
 /info:
 
 # Internal development notes — never publish to repository
 DALINIRA-DEVELOPMENT-PLAN.md
+
+# Python bytecode from running the test supervisor and packaging tools
+__pycache__/
+*.pyc
+
+# AI agent and editor configuration, skills, prompts and session notes
+# (any directory level). Local only, never published.
+.abacusai/
+.agents/
+.aider*
+.cache/
+.codex/
+.continue/
+.cursor/
+.gemini/
+.vscode/
+**/CLAUDE.md
+**/AGENTS.md
+**/GEMINI.md
+**/CODEX.md
+*.prompt.md
+
+# Local archives, backups and health-guard evidence (STOP history, journal
+# reviews, operator approvals, recovery state). The guard and recovery tool
+# sources in scripts/ are published; their records are not.
+archive/
+health-recovery-evidence/
+scripts/health_recovery_tools/
+scripts/test_health_recovery_tools.py
+scripts/test_c6_x11_plan.py
+docs/C6_WAYLAND_DEVELOPMENT_STATUS.md
+
+# Local research records and agent hand-over notes (the published research
+# documents are already tracked).
+docs/research/BOOKMARKS-ICON-VERIFICATION.md
+docs/research/BOOKMARKS-REBUILD-REPORT.md
+docs/research/LAYOUT-BOOKMARK-DEFAULTS-REPORT.md
+docs/research/gecko/CLAUDE-HANDOFF-*.md
+docs/research/gecko/CONTINUATION-*.md
+docs/research/gecko/GECKO-ONLY-MIGRATION-STATUS.md
+docs/research/gecko/GECKO-PARITY-CHECKPOINT.md
+docs/research/gecko/GECKO-RUNTIME-RELEASE-PLAN.md
+docs/research/gecko/GECKO-TEST-CONTAINMENT.md
+docs/research/gecko/MODERN-WEBSITE-COMPATIBILITY-20261113.md
+docs/research/gecko/NATIVE-WAYLAND-PHASE2B-20261115.md
+docs/research/gecko/NATIVE-WAYLAND-RESIZE-20261115.md
+docs/research/gecko/NATIVE-WAYLAND-SECURITY-20261116.md
+docs/research/gecko/NATIVE-WAYLAND-TRUSTED-FRAME-20261116.md
+docs/research/gecko/STABLE-STARTUP-WAYLAND-AUDIT-20261113.md
+docs/research/gecko/STARTUP-WINDOW-FLASH-20261113.md
+docs/research/gecko/THREE-ENGINE-DELIVERY-CHECKPOINT.md
+docs/research/gecko/WEBEXTENSIONS-UBO-FEASIBILITY.md
+docs/research/tor/
+
+# Pre-9.0.0 README screenshots (kept locally; the website has its own copies)
+docs/images/audio-effects.png
+docs/images/dalinira-blocker.png
+docs/images/dalinira-browser.png
+docs/images/dalinira-pulse.png
+docs/images/downloads.png
+docs/images/password-manager.png
+docs/images/settings.png

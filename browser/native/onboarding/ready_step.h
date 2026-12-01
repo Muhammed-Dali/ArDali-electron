@@ -39,8 +39,12 @@ class ReadyStep final : public OnboardingStep {
  signals:
   void defaultBrowserFinished(dalinira::core::DefaultBrowserResult result);
 
+ protected:
+  void resizeEvent(QResizeEvent *event) override;
+
  private:
   void refreshSummary();
+  void fitSummaryCards();
   void finishWithResult(dalinira::core::DefaultBrowserResult result);
 
   ISearchPrivacyPreferences *searchPrivacyPreferences_ = nullptr;

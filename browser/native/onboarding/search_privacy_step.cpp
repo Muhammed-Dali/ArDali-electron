@@ -2,6 +2,7 @@
 
 #include "core/search_engine_definition.h"
 #include "i18n/i18n.h"
+#include "i18n/language_manager.h"
 #include "onboarding_manager.h"
 
 #include <QButtonGroup>
@@ -38,19 +39,43 @@ void SearchPrivacyCard::mousePressEvent(QMouseEvent *event) {
 SearchPrivacyStep::SearchPrivacyStep(ISearchPrivacyPreferences *preferences,
                                      QWidget *parent)
     : OnboardingStep(parent), preferences_(preferences) {
-  auto *root = new QVBoxLayout(this);
-  root->setContentsMargins(48, 24, 48, 24);
-  root->setSpacing(18);
+  auto *outer = new QVBoxLayout(this);
+  outer->setContentsMargins(24, 8, 24, 4);
+  outer->setAlignment(Qt::AlignCenter);
 
-  auto *searchHeading = new QLabel(I18n::text(QStringLiteral("onboarding.search_privacy.search_heading")), this);
-  searchHeading->setObjectName(QStringLiteral("searchPrivacyHeading"));
-  root->addWidget(searchHeading);
+  auto *panel = new QFrame(this);
+  panel->setObjectName(QStringLiteral("search-privacy-container"));
+  panel->setMaximumWidth(860);
+  panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
 
-  auto *searchGridWidget = new QWidget(this);
+  auto *root = new QVBoxLayout(panel);
+  root->setContentsMargins(32, 24, 32, 24);
+  root->setSpacing(14);
+
+  titleLabel_ = new QLabel(stepTitle(), panel);
+  titleLabel_->setObjectName(QStringLiteral("searchPrivacyStepTitle"));
+  titleLabel_->setAlignment(Qt::AlignCenter);
+  root->addWidget(titleLabel_);
+
+  subtitleLabel_ = new QLabel(stepSubtitle(), panel);
+  subtitleLabel_->setObjectName(QStringLiteral("searchPrivacyStepSubtitle"));
+  subtitleLabel_->setAlignment(Qt::AlignCenter);
+  subtitleLabel_->setWordWrap(true);
+  root->addWidget(subtitleLabel_);
+
+  root->addSpacing(4);
+
+  searchHeadingLabel_ = new QLabel(I18n::text(QStringLiteral("onboarding.search_privacy.search_heading")), panel);
+  searchHeadingLabel_->setObjectName(QStringLiteral("searchPrivacyHeading"));
+  root->addWidget(searchHeadingLabel_);
+
+  auto *searchGridWidget = new QWidget(panel);
   auto *searchGrid = new QGridLayout(searchGridWidget);
   searchGrid->setContentsMargins(0, 0, 0, 0);
   searchGrid->setHorizontalSpacing(14);
   searchGrid->setVerticalSpacing(12);
+  searchGrid->setColumnStretch(0, 1);
+  searchGrid->setColumnStretch(1, 1);
   int index = 0;
   for (const auto &definition : dalinira::core::searchEngineDefinitions()) {
     const QString engine = QString::fromLatin1(definition.id);
@@ -59,29 +84,38 @@ SearchPrivacyStep::SearchPrivacyStep(ISearchPrivacyPreferences *preferences,
   }
   root->addWidget(searchGridWidget);
 
-  auto *blockerHeading = new QLabel(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_heading")), this);
-  blockerHeading->setObjectName(QStringLiteral("searchPrivacyHeading"));
-  root->addWidget(blockerHeading);
+  root->addSpacing(4);
 
-  auto *blockerRow = new QWidget(this);
+  blockerHeadingLabel_ = new QLabel(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_heading")), panel);
+  blockerHeadingLabel_->setObjectName(QStringLiteral("searchPrivacyHeading"));
+  root->addWidget(blockerHeadingLabel_);
+
+  auto *blockerRow = new QWidget(panel);
   auto *blockerLayout = new QHBoxLayout(blockerRow);
   blockerLayout->setContentsMargins(0, 0, 0, 0);
   blockerLayout->setSpacing(14);
   blockerOnCard_ = createBlockerCard(true, blockerRow);
   blockerOffCard_ = createBlockerCard(false, blockerRow);
-  blockerLayout->addWidget(blockerOnCard_);
-  blockerLayout->addWidget(blockerOffCard_);
+  blockerLayout->addWidget(blockerOnCard_, 1);
+  blockerLayout->addWidget(blockerOffCard_, 1);
   root->addWidget(blockerRow);
-  root->addStretch(1);
+
+  outer->addWidget(panel, 0, Qt::AlignCenter);
+
+  connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged,
+          this, &SearchPrivacyStep::retranslateUi);
 
   setStyleSheet(QStringLiteral(
-      "#searchPrivacyHeading { color:#ffffff; font-size:16px; font-weight:700; }"
-      "#searchPrivacyCard { background:rgba(255, 255, 255, 0.05); border:1px solid rgba(255, 255, 255, 0.14); border-radius:12px; }"
+      "#search-privacy-container { background:rgba(15, 23, 42, 0.86); border:1px solid rgba(255, 255, 255, 0.18); border-radius:22px; }"
+      "#searchPrivacyStepTitle { color:#ffffff; font-size:24px; font-weight:800; background:transparent; border:none; }"
+      "#searchPrivacyStepSubtitle { color:#e2e8f0; font-size:13.5px; font-weight:500; background:transparent; border:none; }"
+      "#searchPrivacyHeading { color:#ffffff; font-size:15px; font-weight:700; background:transparent; border:none; }"
+      "#searchPrivacyCard { background:rgba(255, 255, 255, 0.05); border:1px solid rgba(255, 255, 255, 0.14); border-radius:13px; }"
       "#searchPrivacyCard:hover { background:rgba(255, 255, 255, 0.09); border-color:rgba(147, 197, 253, 0.4); }"
-      "#searchPrivacyCard[selected=\"true\"] { background:rgba(59, 130, 246, 0.16); border:2px solid #60a5fa; }"
-      "#searchPrivacyTitle { color:#ffffff; font-size:14px; font-weight:700; }"
-      "#searchPrivacyDescription { color:#e2e8f0; font-size:12.5px; }"
-      "#searchPrivacyBadge { background:rgba(59, 130, 246, 0.2); color:#93c5fd; border-radius:8px; padding:2px 7px; font-size:10px; font-weight:650; border:1px solid rgba(147, 197, 253, 0.3); }"));
+      "#searchPrivacyCard[selected=\"true\"] { background:rgba(59, 130, 246, 0.18); border:2px solid #60a5fa; }"
+      "#searchPrivacyTitle { color:#ffffff; font-size:14px; font-weight:700; background:transparent; border:none; }"
+      "#searchPrivacyDescription { color:#cbd5e1; font-size:12px; background:transparent; border:none; }"
+      "#searchPrivacyBadge { background:rgba(59, 130, 246, 0.22); color:#93c5fd; border-radius:8px; padding:2px 7px; font-size:10px; font-weight:650; border:1px solid rgba(147, 197, 253, 0.35); }"));
   onStepEntering();
 }
 
@@ -95,6 +129,27 @@ QString SearchPrivacyStep::stepSubtitle() const {
 
 QString SearchPrivacyStep::nextButtonText() const {
   return I18n::text(QStringLiteral("onboarding.next"));
+}
+
+void SearchPrivacyStep::retranslateUi() {
+  if (titleLabel_) titleLabel_->setText(stepTitle());
+  if (subtitleLabel_) subtitleLabel_->setText(stepSubtitle());
+  if (searchHeadingLabel_) {
+    searchHeadingLabel_->setText(I18n::text(QStringLiteral("onboarding.search_privacy.search_heading")));
+  }
+  if (blockerHeadingLabel_) {
+    blockerHeadingLabel_->setText(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_heading")));
+  }
+  for (auto it = searchDescLabels_.begin(); it != searchDescLabels_.end(); ++it) {
+    if (it.value()) {
+      it.value()->setText(I18n::text(QStringLiteral("onboarding.search_privacy.provider_") + it.key().toLower()));
+    }
+  }
+  if (blockerOnTitle_) blockerOnTitle_->setText(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_on")));
+  if (blockerOnBadge_) blockerOnBadge_->setText(I18n::text(QStringLiteral("common.recommended")));
+  if (blockerOnDesc_) blockerOnDesc_->setText(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_on_desc")));
+  if (blockerOffTitle_) blockerOffTitle_->setText(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_off")));
+  if (blockerOffDesc_) blockerOffDesc_->setText(I18n::text(QStringLiteral("onboarding.search_privacy.blocker_off_desc")));
 }
 
 SearchPrivacyCard *SearchPrivacyStep::createSearchCard(const QString &engine, QWidget *parent) {
@@ -111,6 +166,7 @@ SearchPrivacyCard *SearchPrivacyStep::createSearchCard(const QString &engine, QW
   icon->setPixmap(QIcon(dalinira::core::searchEngineResourcePath(engine)).pixmap(28, 28));
   layout->addWidget(icon);
   auto *text = new QWidget(card);
+  text->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
   auto *textLayout = new QVBoxLayout(text);
   textLayout->setContentsMargins(0, 0, 0, 0);
   textLayout->setSpacing(3);
@@ -124,13 +180,12 @@ SearchPrivacyCard *SearchPrivacyStep::createSearchCard(const QString &engine, QW
   textLayout->addWidget(description);
   layout->addWidget(text, 1);
   card->clicked = [this, engine] { selectSearchEngine(engine); };
-  // toggled, not clicked: keyboard and assistive technologies check a radio
-  // without a click.
   connect(radio, &QRadioButton::toggled, this, [this, engine](bool checked) {
     if (checked && selectedSearchEngine_ != engine) selectSearchEngine(engine);
   });
   searchCards_.insert(engine, card);
   searchRadios_.insert(engine, radio);
+  searchDescLabels_.insert(engine, description);
   return card;
 }
 
@@ -143,21 +198,24 @@ SearchPrivacyCard *SearchPrivacyStep::createBlockerCard(bool enabled, QWidget *p
   radio->setFocusPolicy(Qt::NoFocus);
   layout->addWidget(radio);
   auto *text = new QWidget(card);
+  text->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
   auto *textLayout = new QVBoxLayout(text);
   textLayout->setContentsMargins(0, 0, 0, 0);
   textLayout->setSpacing(3);
   auto *titleRow = new QWidget(text);
+  titleRow->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
   auto *titleLayout = new QHBoxLayout(titleRow);
   titleLayout->setContentsMargins(0, 0, 0, 0);
+  titleLayout->setSpacing(8);
   auto *title = new QLabel(I18n::text(enabled
       ? QStringLiteral("onboarding.search_privacy.blocker_on")
       : QStringLiteral("onboarding.search_privacy.blocker_off")), titleRow);
   title->setObjectName(QStringLiteral("searchPrivacyTitle"));
   titleLayout->addWidget(title);
   if (enabled) {
-    auto *badge = new QLabel(I18n::text(QStringLiteral("common.recommended")), titleRow);
-    badge->setObjectName(QStringLiteral("searchPrivacyBadge"));
-    titleLayout->addWidget(badge);
+    blockerOnBadge_ = new QLabel(I18n::text(QStringLiteral("common.recommended")), titleRow);
+    blockerOnBadge_->setObjectName(QStringLiteral("searchPrivacyBadge"));
+    titleLayout->addWidget(blockerOnBadge_);
   }
   titleLayout->addStretch(1);
   auto *description = new QLabel(I18n::text(enabled
@@ -172,8 +230,15 @@ SearchPrivacyCard *SearchPrivacyStep::createBlockerCard(bool enabled, QWidget *p
   connect(radio, &QRadioButton::toggled, this, [this, enabled](bool checked) {
     if (checked && blockerEnabled_ != enabled) setBlockerEnabled(enabled);
   });
-  if (enabled) blockerOnRadio_ = radio;
-  else blockerOffRadio_ = radio;
+  if (enabled) {
+    blockerOnRadio_ = radio;
+    blockerOnTitle_ = title;
+    blockerOnDesc_ = description;
+  } else {
+    blockerOffRadio_ = radio;
+    blockerOffTitle_ = title;
+    blockerOffDesc_ = description;
+  }
   return card;
 }
 

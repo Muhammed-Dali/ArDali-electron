@@ -2,8 +2,8 @@
 // forthcoming DALI browser compiler; it is not accepted by the current audio
 // DSL parser yet.
 browser "DaliNiraBrowser" {
-  engine chromium {
-    embedder qt_webengine;
+  engine gecko {
+    embedder gecko_host;
     sandbox strict;
     process_model multi_process;
   }

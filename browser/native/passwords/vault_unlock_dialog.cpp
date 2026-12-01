@@ -450,7 +450,7 @@ void VaultUnlockDialog::attemptUnlock() {
     return;
   }
 
-  const QString masterPassword = passwordInput_->text();
+  QString masterPassword = passwordInput_->text();
   if (masterPassword.isEmpty()) {
     setError(I18n::text(QStringLiteral("passwords.enter_master_please")));
     passwordInput_->setFocus();
@@ -498,9 +498,17 @@ void VaultUnlockDialog::attemptUnlock() {
                  : I18n::text(QStringLiteral("passwords.master_wrong")));
   });
 
-  watcher->setFuture(QtConcurrent::run([vaultManager = vaultManager_, masterPassword, vaultId = vaultId_] {
-    return vaultId.isEmpty() ? vaultManager->unlock(masterPassword)
-                             : vaultManager->unlockVault(vaultId, masterPassword);
+  const Purpose purpose = purpose_;
+  const QString targetVaultId = vaultId_.isEmpty() ? vaultManager_->activeVaultId() : vaultId_;
+  watcher->setFuture(QtConcurrent::run([vaultManager = vaultManager_, masterPassword = std::move(masterPassword),
+                                        targetVaultId, purpose]() mutable {
+    const bool ok = purpose == Purpose::ReauthenticateForAutofill && !targetVaultId.isEmpty()
+                        ? vaultManager->authorizeSensitiveAction(targetVaultId, masterPassword)
+                        : (targetVaultId.isEmpty() ? vaultManager->unlock(masterPassword)
+                                                   : vaultManager->unlockVault(targetVaultId, masterPassword));
+    masterPassword.fill(QChar());
+    masterPassword.clear();
+    return ok;
   }));
 }
 

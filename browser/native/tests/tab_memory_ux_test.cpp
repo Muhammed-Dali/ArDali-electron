@@ -44,9 +44,7 @@
 #include "desktop_tabs/tab_strip_widget.h"
 #include "engine/engine_backend.h"
 #include "engine/engine_storage_manager.h"
-#if defined(DALINIRA_BUILD_WEBKIT)
-#include "engine/webkit/webkit_backend.h"
-#endif
+#include "engine/gecko/gecko_backend.h"
 
 #define CHECK(condition)                                                             \
   do {                                                                               \
@@ -429,7 +427,6 @@ QVariant tabJs(BrowserWindow &window, int index, const QString &script) {
   const auto done = [state](const QVariant &value) { state->second = value; state->first = true; };
   const BrowserTabInfo &tab = window.tabInfo(index);
   if (tab.engineView) tab.engineView->runJavaScript(script, done);
-  else if (tab.view && tab.view->page()) tab.view->page()->runJavaScript(script, done);
   CHECK(waitUntil([&] { return state->first; }, 5000) && "script in the tab did not answer");
   return state->second;
 }
@@ -615,42 +612,22 @@ int main(int argc, char *argv[]) {
   const PageSpec second = live() ? PageSpec{QUrl(QStringLiteral("https://www.youtube.com/")), QStringLiteral("YouTube")}
                                  : PageSpec{site.url(QStringLiteral("/light")), QStringLiteral("Light page")};
 
-  EngineResult chromium;
-  StageReport chromiumStages;
+  EngineResult geckoResult;
+  StageReport geckoStages;
   const LocalSiteUrls urls{site.url(QStringLiteral("/form")), site.url(QStringLiteral("/light"))};
   {
-    dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::Chromium);
-    BrowserProfileService profile(root.path() + QStringLiteral("/chromium"), nullptr, nullptr, false, nullptr);
-    BrowserServices services;
-    services.profile = profile.profile();
-    services.profileService = &profile;
-    const bool shared = QString::fromLocal8Bit(qgetenv("QTWEBENGINE_CHROMIUM_FLAGS")).contains(QLatin1String("--renderer-process-limit=1"));
-    chromium = runScenario("Chromium", services, first, second, shared);
-    chromiumStages = runSleepStagesScenario("Chromium", services, urls);
-  }
-#if defined(DALINIRA_BUILD_WEBKIT)
-  {
-    dalinira::engine::EngineStorageManager storage(root.path() + QStringLiteral("/engines"));
-    auto webkit = std::make_unique<dalinira::engine::WebKitBackend>();
-    CHECK(webkit->initialize(storage));
-    CHECK(webkit->enableNetworkFiltering());  // as main.cpp does: the extension reports page processes
-    dalinira::engine::EngineBackend::registerBackend(dalinira::engine::EngineType::WebKit, std::move(webkit));
-    dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::WebKit);
-    BrowserProfileService profile(root.path() + QStringLiteral("/webkit"), nullptr, nullptr, false, nullptr);
+    dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::Gecko);
+    const QString geckoData = root.path() + QStringLiteral("/gecko");
+    BrowserProfileService profile(geckoData, nullptr, nullptr, false, nullptr);
+    dalinira::engine::EngineStorageManager storage(geckoData);
+    auto backend = std::make_unique<dalinira::engine::GeckoBackend>(dalinira::engine::GeckoBackend::Config{}, &app);
+    CHECK(backend->initialize(storage));
+    dalinira::engine::EngineBackend::registerBackend(dalinira::engine::EngineType::Gecko, std::move(backend));
     BrowserServices services;
     services.profileService = &profile;
-    const EngineResult webkitResult = runScenario("WebKit", services, first, second, false);
-    const StageReport webkitStages = runSleepStagesScenario("WebKit", services, urls);
-    std::cout << "[REPORT] full sleep keeps — Chromium: " << chromiumStages.survivesFullSleep.join(',').toStdString()
-              << " | WebKit: " << webkitStages.survivesFullSleep.join(',').toStdString() << std::endl;
-    // The same menu, wording and state on both engines.
-    CHECK(webkitResult.awakeMenu == chromium.awakeMenu);
-    CHECK(webkitResult.sleepingMenu == chromium.sleepingMenu);
-    std::cout << "[PASS] Chromium and WebKit show the same Sleep/Wake menu in both states." << std::endl;
-    dalinira::engine::EngineBackend::setSelectedEngineType(dalinira::engine::EngineType::Chromium);
-    dalinira::engine::EngineBackend::shutdown();
+    geckoResult = runScenario("Gecko", services, first, second, false);
+    geckoStages = runSleepStagesScenario("Gecko", services, urls);
   }
-#endif
   std::cout << "=== ALL TAB SLEEP/WAKE AND MEMORY UX TESTS PASSED ===" << std::endl;
   return 0;
 }

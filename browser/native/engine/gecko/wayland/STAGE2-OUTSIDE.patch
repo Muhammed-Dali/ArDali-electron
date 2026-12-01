@@ -1,0 +1,100 @@
+STAGE2-OUTSIDE.patch -- NOT APPLIED. Changes outside browser/native/engine/gecko/wayland/
+that the native-Wayland prototype needs; written against the files as of
+2026-11-15 22:05 (gecko_host_process.cpp sha256 ec62616c..., gecko_presentation_backend.h
+sha256 397dfe4a...). Those files are being edited by other agents; re-base before applying.
+Check: git apply --check -p1 browser/native/engine/gecko/wayland/STAGE2-OUTSIDE.patch
+
+1. gecko_host_process.cpp (SoftwareWaylandPrototype environment):
+   - XDG_RUNTIME_DIR = <run>/runtime (private 0700, created in start()): neither the
+     session's runtime dir nor the endpoint dir. Still NOT containment (README "Containment").
+   - remove GTK_CSD=0 and MOZ_GTK_TITLEBAR_DECORATION=none (ineffective on Wayland; proven).
+   - Still inherited, by decision of the operator (not changed here): DBUS_SESSION_BUS_ADDRESS
+     (portals, notifications; AT-SPI finds its bus through it: org.a11y.Bus), GTK_IM_MODULE /
+     XMODIFIERS, PULSE_SERVER. A containment-first mode would set
+     DBUS_SESSION_BUS_ADDRESS=disabled: and NO_AT_BRIDGE=1 (as the sealed probe does).
+2. gecko_presentation_backend.h (seam):
+   - virtual setKeyFilter(KeyFilter): the browser's shortcut decision point for transports
+     that deliver keys themselves. GeckoWaylandPresentationAdapter::setKeyFilter already exists;
+     add `void setKeyFilter(KeyFilter f) override { ... }` there once the seam has it.
+   - signal embeddedPresentationFailed(why): recoverable "cannot be shown" (lost configure ack).
+     Until it exists the adapter emits embeddedGeometryRefused (same recoverable path in
+     GeckoPresentationSurface: container hidden, status, retry on the next presentation).
+3. gecko_presentation_surface.cpp + gecko_shortcut_router.h (prose, files in flux):
+   GeckoShortcutRouter today publishes host shortcuts (hostShortcut(QKeySequence),
+   hostShortcuts()) for the host-side DngKeys route, which also works under native Wayland
+   (keys reach Gecko, the host reports shortcuts over IPC). The compositor-side filter is the
+   additional, earlier decision point: give the router a public
+   `bool consumesForChrome(const QKeyEvent &)` (true for a sequence in sequences_ that the
+   chrome owns) and, after creating the backend, call
+   embedder_->setKeyFilter([router](const QKeyEvent &e) { return router->consumesForChrome(e); }).
+   Connect embeddedPresentationFailed like embeddedGeometryRefused (lines ~109-119 today).
+--- a/browser/native/engine/gecko/gecko_host_process.cpp	2026-11-15 22:05:12.106789973 +0300
++++ b/browser/native/engine/gecko/gecko_host_process.cpp	2026-11-15 22:05:12.143466801 +0300
+@@ -232,12 +232,22 @@
+     env.remove(QStringLiteral("DISPLAY"));
+     env.remove(QStringLiteral("XAUTHORITY"));
+     for (const QString &name : env.keys()) if (gpuSelectionAllowed(name, env.value(name))) env.remove(name);
++    // Not the session's runtime directory (its compositor socket wayland-0,
++    // D-Bus, audio) and not the endpoint's directory (libraries create files
++    // and sockets in XDG_RUNTIME_DIR): the run directory's own private
++    // "runtime" (created 0700 in start()). This is NOT containment: the
++    // host can still open /run/user/<uid>/wayland-0 by absolute path (see
++    // wayland/README.md "Containment"). Audio: a session PULSE_SERVER is
++    // inherited; without one PipeWire/PulseAudio is not found.
++    env.insert(QStringLiteral("XDG_RUNTIME_DIR"), config.runDirectory + QStringLiteral("/runtime"));
+     env.insert(QStringLiteral("WAYLAND_DISPLAY"), path);
+     env.insert(QStringLiteral("GDK_BACKEND"), QStringLiteral("wayland"));
+     env.insert(QStringLiteral("MOZ_ENABLE_WAYLAND"), QStringLiteral("1"));
+     env.insert(QStringLiteral("MOZ_AVOID_OPENGL_ALTOGETHER"), QStringLiteral("1"));
+-    env.insert(QStringLiteral("MOZ_GTK_TITLEBAR_DECORATION"), QStringLiteral("none"));
+-    env.insert(QStringLiteral("GTK_CSD"), QStringLiteral("0"));
++    // No GTK_CSD / MOZ_GTK_TITLEBAR_DECORATION: on Wayland GTK3 and Gecko
++    // decide decorations from gdk_wayland_display_prefers_ssd() only (the
++    // compositor's org_kde_kwin_server_decoration_manager); GTK_CSD=0 was
++    // shown ineffective (test gtkNoDecorationPresented).
+   } else {
+     if (env.value(QStringLiteral("DISPLAY")).isEmpty()) {
+       if (error) *error = QStringLiteral("the Gecko host needs an X11 display (XWayland on Wayland sessions)");
+@@ -284,6 +294,7 @@
+   QStringList directories{home, home + QStringLiteral("/.config"), home + QStringLiteral("/.cache"),
+                           home + QStringLiteral("/.local"), home + QStringLiteral("/.local/share"),
+                           home + QStringLiteral("/.local/state"), run + QStringLiteral("/tmp"), run + QStringLiteral("/exports")};
++  if (config.display == Display::SoftwareWaylandPrototype) directories.append(run + QStringLiteral("/runtime"));
+   if (!persistent) directories.prepend(profileDirectory_);
+   for (const QString &dir : std::as_const(directories)) {
+     if (!makePrivateDirectory(dir)) {
+--- a/browser/native/engine/gecko/gecko_presentation_backend.h	2026-11-15 22:03:38.851155951 +0300
++++ b/browser/native/engine/gecko/gecko_presentation_backend.h	2026-11-15 22:03:38.876464693 +0300
+@@ -1,6 +1,8 @@
+ #pragma once
+ #include <QObject>
+ #include <QJsonObject>
++#include <functional>
++class QKeyEvent;
+ #include <QWidget>
+ namespace dalinira::engine {
+ // Platform-neutral boundary. No foreign handles, X IDs or wl_surface pointers
+@@ -34,6 +36,12 @@
+   // GTK3 Wayland buffers use the output's integer scale, even when Qt's
+   // parent compositor presents at a fractional scale.
+   virtual qreal hostDevicePixelRatio(qreal presentationRatio) const { return presentationRatio; }
++  // The browser's shortcut decision point for transports that deliver keys
++  // to the page themselves (native Wayland): asked for every key press
++  // before it is forwarded; true = consumed by the chrome. X11 delivers keys
++  // to the host directly (no-op default).
++  using KeyFilter = std::function<bool(const QKeyEvent &)>;
++  virtual void setKeyFilter(KeyFilter filter) { Q_UNUSED(filter); }
+   // The page area's size in host native pixels (present_window's size and
+   // the size the embedded window is kept at): one rounding for both.
+   // Qt's own logical-to-native rounding (qRound per dimension).
+@@ -57,5 +65,10 @@
+   // area's size (corrections are bounded): the page cannot be shown right.
+   void embeddedGeometryRefused(const QString &why);
+   void embeddedGone(const QString &why);
++  // The page cannot be shown (native Wayland: the host window never acked
++  // the page configure). Recoverable: the surface keeps the container, shows
++  // the error status and retries on the next presentation attempt (the
++  // displayShowFailed_ path of GeckoPresentationSurface).
++  void embeddedPresentationFailed(const QString &why);
+ };
+ } // namespace dalinira::engine

@@ -1,13 +1,17 @@
 // Unit tests of the shared Web Audio effects engine (WebAudioEffectsController)
 // without pages or engine processes: DALI module validation and load-once
 // cache, the cached page runtime, engine-neutral pages (a fake EngineView, as
-// WebKit tabs register), effects-off and runtime enable, coalescing of
+// Gecko tabs register), effects-off and runtime enable, coalescing of
 // parameter bursts, and bounded per-page work whatever the tab count.
 
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <iostream>
@@ -25,19 +29,30 @@
 
 namespace {
 
-// A tab page of a non-Chromium engine: records the scripts it receives and
+// A tab page of an engine: records the scripts it receives and
 // answers like a page whose DALI graph is live.
 class FakeEngineView final : public dalinira::engine::EngineView {
  public:
   explicit FakeEngineView(const QUrl &url) : url_(url) {}
   QUrl url() const override { return url_; }
   dalinira::engine::EngineType engineType() const override { return type; }
-  dalinira::engine::EngineType type = dalinira::engine::EngineType::Chromium;
+  dalinira::engine::EngineType type = dalinira::engine::EngineType::Gecko;
   void runJavaScript(const QString &script, std::function<void(const QVariant &)> callback) override {
     scripts.append(script);
     if (callback) callback(QVariantMap{{QStringLiteral("ok"), true}, {QStringLiteral("moduleLoaded"), true},
                                        {QStringLiteral("enabled"), true}, {QStringLiteral("mediaCount"), 1}});
   }
+  void requestAudioOperation(dalinira::engine::AudioOperation operation, const QJsonObject &arguments,
+                             const QString &referenceScript, std::function<void(const QVariant &)> callback) override {
+    operations.append({operation, arguments});
+    EngineView::requestAudioOperation(operation, arguments, referenceScript, std::move(callback));
+  }
+  void configureAudioBootstrap(const QJsonObject &config, const QUrl &localPlayer) override {
+    Q_UNUSED(config);
+    bootstrapLocalPlayer = localPlayer;
+  }
+  QList<QPair<dalinira::engine::AudioOperation, QJsonObject>> operations;
+  QUrl bootstrapLocalPlayer;
   void refreshDocumentScripts() override { ++refreshes; }
   int runtimeDeliveries() const {
     int count = 0;
@@ -108,9 +123,39 @@ int main(int argc, char *argv[]) {
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
   QCoreApplication::setOrganizationName(QStringLiteral("DaliNiraTest"));
   QCoreApplication::setApplicationName(QStringLiteral("WebAudioEngineUnit"));
+  if (app.arguments().contains(QStringLiteral("--runtime-contract"))) {
+    WebAudioEffectsController controller(nullptr, false);
+    const auto hash = [](const QString &script) { return QString::fromLatin1(QCryptographicHash::hash(script.toUtf8(), QCryptographicHash::Sha256).toHex()); };
+    QJsonArray contract;
+    const auto record = [&] {
+      const auto script = controller.injectionScript();
+      CHECK(script.size() > 40000);
+      contract.append(QJsonObject{{"runtime", hash(script)}, {"parameters", hash(controller.parameterUpdateScript())},
+        {"band", hash(controller.equalizerBandUpdateScript(3))}, {"length", script.size()}});
+    };
+    record();
+    controller.setEnabled(true); controller.setPreampDb(9.25); controller.setEqualizerBand(3, -7.5);
+    controller.setBassDb(4.5); controller.setMidDb(-2.0); controller.setTrebleDb(3.0);
+    controller.setStereoExpanderPercent(140); controller.setBalance(-25);
+    record();
+    controller.setReverbEnabled(true); controller.setCompressorEnabled(true); controller.setLimiterEnabled(true);
+    controller.setBassEnhancerEnabled(true); controller.setAutoGainEnabled(true);
+    controller.setLimiterGainDb(5); controller.setAutoGainTargetDbfs(-18);
+    record();
+    std::cout << QJsonDocument(contract).toJson(QJsonDocument::Compact).constData() << std::endl;
+    return 0;
+  }
   std::cout << "=== WEB AUDIO EFFECTS ENGINE (UNIT) ===" << std::endl;
 
   checkModuleValidation();
+
+  {
+    WebAudioEffectsController controller(nullptr, false);
+    controller.setLimiterGainDb(7);
+    CHECK(controller.audioConfiguration().value("limiter").toObject().value("gainDb").toDouble() == 7);
+    CHECK(controller.audioConfiguration(true).value("limiter") == controller.audioConfiguration().value("limiter"));
+    std::cout << "[PASS] limiter gain included in every live update as well as bootstrap" << std::endl;
+  }
 
   {
     // Effects off (the default): pages receive nothing at all.
@@ -120,7 +165,6 @@ int main(int argc, char *argv[]) {
     controller.registerEngineView(&page, kMediaPage);
     controller.applyToEngineView(&page);
     emit page.loadFinished(true);
-    CHECK(controller.documentScriptsFor(&page, kMediaPage).isEmpty());
     CHECK(page.scripts.isEmpty() && controller.diagnostics().scriptsSent == 0);
 
     // Enabled at runtime: the open page gets the runtime once, immediately.
@@ -131,27 +175,13 @@ int main(int argc, char *argv[]) {
     CHECK(page.runtimeDeliveries() == 1);
     CHECK(controller.activeGraphViewCount() == 1);
 
-    // The same runtime for every engine: WebKit's document script is exactly
-    // what Chromium installs (QWebEngineScript) and bootstraps.
-    const QList<dalinira::engine::DocumentScript> scripts = controller.documentScriptsFor(&page, kMediaPage);
-    CHECK(scripts.size() == 1 && scripts.front().mainWorld && !scripts.front().allFrames);
-    CHECK(scripts.front().source == controller.injectionScript());
-    page.type = dalinira::engine::EngineType::WebKit;
-    const auto webkitScripts = controller.documentScriptsFor(&page, kMediaPage);
-    CHECK(webkitScripts.size() == 1);
-    CHECK(webkitScripts.front().source.contains(QStringLiteral("mediaLatencyHint: 'interactive'")));
-    CHECK(webkitScripts.front().source.endsWith(controller.injectionScript()));
-    page.type = dalinira::engine::EngineType::Chromium;
-    CHECK(controller.documentScriptsFor(&page, kOtherPage).isEmpty());  // pages without platform media
-
-    // A loaded document (WebKit loadFinished) gets the same parameter update
-    // Chromium's pages get.
+    // A loaded document gets the parameter update.
     page.scripts.clear();
     emit page.loadFinished(true);
     CHECK(page.scripts.size() == 1 && page.scripts.front() == controller.parameterUpdateScript());
 
     // A page that starts playing sound gets its parameters from the browser
-    // again (that script may start the page's AudioContext on WebKit).
+    // again (that may start the page's AudioContext).
     page.scripts.clear();
     emit page.audibleChanged(true);
     CHECK(page.scripts.size() == 1 && page.scripts.front() == controller.parameterUpdateScript());
@@ -162,9 +192,7 @@ int main(int argc, char *argv[]) {
     page.scripts.clear();
     controller.setEnabled(false);
     CHECK(page.scripts.size() == 1 && page.scripts.front().contains(QStringLiteral("const enabled = false")));
-    CHECK(controller.documentScriptsFor(&page, kMediaPage).isEmpty());
-    std::cout << "[PASS] effects off sends nothing; runtime enable/disable applies immediately; "
-                 "WebKit pages get the same runtime and updates as Chromium" << std::endl;
+    std::cout << "[PASS] effects off sends nothing; runtime enable/disable applies immediately" << std::endl;
   }
 
   {
@@ -191,6 +219,26 @@ int main(int argc, char *argv[]) {
     pump(400);
     CHECK(page.scripts.size() == 1);
     std::cout << "[PASS] modules read once, runtime built once per configuration, parameter bursts coalesced" << std::endl;
+
+    // A band change in the same apply window as another setting (preamp)
+    // must not take the one-band path and drop that setting.
+    page.operations.clear();
+    controller.setPreampDb(6.0);
+    controller.setEqualizerBand(5, 3.0);
+    pump(400);
+    bool fullUpdate = false;
+    for (const auto &operation : std::as_const(page.operations)) {
+      if (operation.first != dalinira::engine::AudioOperation::Parameters) continue;
+      fullUpdate = operation.second.value(QStringLiteral("outputPreampDb")).toDouble() == 6.0 &&
+                   operation.second.value(QStringLiteral("bands")).toArray().at(5).toDouble() == 3.0;
+    }
+    CHECK(fullUpdate);
+    // A band alone still takes the one-band path.
+    page.operations.clear();
+    controller.setEqualizerBand(6, 2.0);
+    pump(400);
+    CHECK(page.operations.size() == 1 && page.operations.first().first == dalinira::engine::AudioOperation::EqualizerBand);
+    std::cout << "[PASS] a band change never drops another setting changed in the same window" << std::endl;
   }
 
   {
@@ -232,10 +280,10 @@ int main(int argc, char *argv[]) {
     // an unavailable core module disables delivery without crashing.
     WebAudioEffectsController controller(nullptr, false);
     controller.modules_[WebAudioEffectsController::CompressorModule].relativePath = "dali/missing-compressor.js";
-    controller.setEnabled(true);
     FakeEngineView page(kMediaPage);
     controller.registerEngineView(&page, kMediaPage);
-    CHECK(controller.documentScriptsFor(&page, kMediaPage).size() == 1);
+    controller.setEnabled(true);
+    CHECK(page.runtimeDeliveries() == 1);
     CHECK(controller.diagnostics().moduleRejects == 1);
 
     WebAudioEffectsController broken(nullptr, false);
@@ -243,11 +291,46 @@ int main(int argc, char *argv[]) {
     FakeEngineView other(kMediaPage);
     broken.registerEngineView(&other, kMediaPage);
     broken.setEnabled(true);  // bootstrap attempt: refused, not crashed
-    CHECK(broken.documentScriptsFor(&other, kMediaPage).isEmpty());
     CHECK(other.runtimeDeliveries() == 0 && broken.diagnostics().bootstrapsSent == 0);
     CHECK(broken.diagnostics().moduleRejects == 1);
     std::cout << "[PASS] missing optional module: engine still runs; missing core module: no delivery, no crash"
               << std::endl;
+  }
+
+  {
+    // No renderer, AudioContext or playback: check document-scoped delivery.
+    WebAudioEffectsController controller(nullptr, false);
+    const QUrl local(QStringLiteral("http://127.0.0.1:12345/0123456789abcdef0123456789abcdef/player"));
+    FakeEngineView player(local);
+    controller.setEnabled(true);
+    controller.registerEngineView(&player, local);
+    controller.applyToEngineView(&player);
+    CHECK(player.bootstrapLocalPlayer.isEmpty() && player.scripts.isEmpty());
+    controller.unregisterEngineView(&player);
+    player.setProperty("dalinira-trusted-local-media", true);
+    controller.registerEngineView(&player, local);
+    controller.applyToEngineView(&player);
+    CHECK(player.bootstrapLocalPlayer.isEmpty() && player.scripts.isEmpty());
+    controller.unregisterEngineView(&player);
+    player.setProperty("dalinira-local-media-url", local);
+    controller.registerEngineView(&player, local);
+    controller.applyToEngineView(&player);
+    CHECK(player.bootstrapLocalPlayer == local);
+    const QString localScript = controller.injectionScript(player.bootstrapLocalPlayer);
+    CHECK(localScript.contains(local.toString()));
+    CHECK(localScript.contains(QStringLiteral("String(location.href) === nativeLocalPlayer")));
+    CHECK(controller.injectionScript().contains(QStringLiteral("const nativeLocalPlayer = null;")));
+    for (const QString &url : {QStringLiteral("file:///tmp/media-player/evil.html"),
+                              local.toString() + QStringLiteral("?other=1"),
+                              QStringLiteral("http://127.0.0.1:12345/other")}) {
+      FakeEngineView foreign{QUrl(url)};
+      foreign.setProperty("dalinira-trusted-local-media", true);
+      foreign.setProperty("dalinira-local-media-url", QUrl(url));
+      controller.registerEngineView(&foreign, QUrl(url));
+      controller.applyToEngineView(&foreign);
+      CHECK(foreign.bootstrapLocalPlayer.isEmpty() && foreign.scripts.isEmpty());
+    }
+    std::cout << "[PASS] exact native local-player grant; other loopback documents refused (no playback)" << std::endl;
   }
 
   std::cout << "=== ALL WEB AUDIO EFFECTS ENGINE UNIT TESTS PASSED ===" << std::endl;

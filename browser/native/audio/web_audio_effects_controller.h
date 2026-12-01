@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QJsonObject>
 #include <QPointer>
 #include <QSet>
 #include <QString>
@@ -11,21 +12,20 @@
 #include <QVector>
 #include <functional>
 
-class QWebEngineView;
 
 namespace dalinira::engine {
 class EngineView;
 struct DocumentScript;
+enum class AudioOperation;
 }
 
 #include "../desktop_tabs/tab_performance_manager.h"
 
-// DaliNira's one Web Audio effects engine (EQ, tone, reverb, compressor,
-// limiter, bass enhancer, auto gain) for web media, shared by both browser
-// engines. The DSP runs in each page as a Web Audio graph built from the DALI
-// modules compiled from browser/dali/*.dl. Engines only differ in how a script
-// reaches the page: Chromium tabs register their QWebEngineView, other engines
-// (WebKit) their EngineView; everything else is common.
+// DaliNira's Web Audio effects engine (EQ, tone, reverb, compressor,
+// limiter, bass enhancer, auto gain) for web media. The DSP runs in each page
+// as a Web Audio graph built from the DALI modules compiled from
+// browser/dali/*.dl; tab pages register their EngineView, and the Gecko host's
+// fixed audio actor runs the operations.
 class WebAudioEffectsController final : public QObject {
   Q_OBJECT
 
@@ -123,17 +123,13 @@ class WebAudioEffectsController final : public QObject {
   Diagnostics diagnostics() const { return diagnostics_; }
   void resetDiagnostics() { diagnostics_ = {}; }
 
-  // Chromium tabs.
-  void registerWebView(QWebEngineView *view, const QUrl &initialUrl = QUrl());
-  void unregisterWebView(QWebEngineView *view);
-  void applyToView(QWebEngineView *view);
-  // Tabs of other engines (WebKit), through the engine-neutral EngineView.
+  // Tab pages, through the engine-neutral EngineView (the Gecko host's fixed
+  // audio actor runs the operations).
   void registerEngineView(dalinira::engine::EngineView *view, const QUrl &initialUrl = QUrl());
   void unregisterEngineView(dalinira::engine::EngineView *view);
   void applyToEngineView(dalinira::engine::EngineView *view);
-  // The runtime for engines that install document scripts at each navigation
-  // (WebKit): nothing while effects are off or for a page they never touch.
-  QList<dalinira::engine::DocumentScript> documentScriptsFor(const QObject *view, const QUrl &url) const;
+  void requestPlatformReduction(dalinira::engine::EngineView *view, bool limiter,
+                                std::function<void(double, bool)> done);
   int registeredPageCount() const;
   int audioEnabledWebViewCount() const;
   int activeGraphViewCount() const;
@@ -199,7 +195,8 @@ class WebAudioEffectsController final : public QObject {
   void setPerformancePolicyMode(dalinira::PerformancePolicyMode mode);
   void setPanelVisible(bool visible, const QString &activeSubpanelId = QString());
   void applyToAllWebViews();
-  QString injectionScript() const;
+  QString injectionScript(const QUrl &localPlayer = {}) const;
+  QJsonObject audioConfiguration(bool bootstrap = false) const;
   QString parameterUpdateScript() const;
   QString equalizerBandUpdateScript(int index) const;
 
@@ -213,8 +210,7 @@ class WebAudioEffectsController final : public QObject {
   // A registered tab page, whichever engine renders it.
   struct Page {
     QPointer<QObject> object;
-    QPointer<QWebEngineView> web;                   // Chromium
-    QPointer<dalinira::engine::EngineView> engine;  // other engines
+    QPointer<dalinira::engine::EngineView> engine;
   };
   struct DaliModule {
     const char *relativePath = nullptr;
@@ -238,11 +234,11 @@ class WebAudioEffectsController final : public QObject {
   void prunePages();
   static QUrl pageUrl(const Page &page);
   static bool pageAlive(const Page &page);
-  void runInPage(const Page &page, const QString &script, std::function<void(const QVariant &)> callback = {});
+  void runInPage(const Page &page, dalinira::engine::AudioOperation operation, const QJsonObject &arguments,
+                 const QString &script, std::function<void(const QVariant &)> callback = {});
   void applyToPage(const Page &page);
   void applyEqualizerBandToPage(const Page &page, int index);
   void bootstrapPage(const Page &page);
-  void installDocumentBootstrap(const Page &page, const QUrl &url);
   void updateAudioPolicyForPage(const Page &page, const QUrl &url);
   void updateStatusFromResult(const QVariant &result);
   void persist();

@@ -1,10 +1,14 @@
+#include <QSignalBlocker>
 #include "site_controls_bubble.h"
 
+#include <QCoreApplication>
 #include <QGraphicsDropShadowEffect>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QStyle>
 #include <QStyleOption>
 #include <QScrollBar>
@@ -107,122 +111,7 @@ void SiteControlsBubble::initializeUi() {
   shadow->setOffset(0, 6);
   shadow->setColor(QColor(0, 0, 0, 160));
   setGraphicsEffect(shadow);
-
-  setStyleSheet(QStringLiteral(
-      "QFrame#site-controls-bubble {"
-      "  background-color: #181f28;"
-      "  border: 1px solid #2e3b49;"
-      "  border-radius: 12px;"
-      "  color: #e4ebf5;"
-      "}"
-      "QLabel {"
-      "  color: #e4ebf5;"
-      "  background: transparent;"
-      "}"
-      "QLabel#site-controls-main-host {"
-      "  font-size: 14px;"
-      "  font-weight: 700;"
-      "  color: #f3f7fc;"
-      "}"
-      "QLabel#site-controls-header-title {"
-      "  font-size: 13px;"
-      "  font-weight: 700;"
-      "  color: #f3f7fc;"
-      "}"
-      "QLabel#site-controls-header-host {"
-      "  font-size: 11px;"
-      "  color: #92a1b3;"
-      "}"
-      "QLabel#site-controls-row-title {"
-      "  font-size: 13px;"
-      "  font-weight: 600;"
-      "  color: #e4ebf5;"
-      "}"
-      "QLabel#site-controls-row-subtitle {"
-      "  font-size: 11px;"
-      "  color: #92a1b3;"
-      "}"
-      "QPushButton#site-controls-nav-row {"
-      "  background-color: transparent;"
-      "  border: 1px solid transparent;"
-      "  border-radius: 8px;"
-      "  text-align: left;"
-      "}"
-      "QPushButton#site-controls-nav-row:hover {"
-      "  background-color: #222d3b;"
-      "  border-color: #2e3b49;"
-      "}"
-      "QPushButton#site-controls-nav-row:focus {"
-      "  border-color: #58a6c7;"
-      "}"
-      "QToolButton#site-controls-close-btn, QToolButton#site-controls-back-btn {"
-      "  background: transparent;"
-      "  border: none;"
-      "  border-radius: 6px;"
-      "  color: #92a1b3;"
-      "  font-size: 16px;"
-      "  font-weight: bold;"
-      "  padding: 2px;"
-      "  min-width: 26px;"
-      "  max-width: 26px;"
-      "  min-height: 26px;"
-      "  max-height: 26px;"
-      "}"
-      "QToolButton#site-controls-close-btn:hover, QToolButton#site-controls-back-btn:hover {"
-      "  background-color: #273444;"
-      "  color: #ffffff;"
-      "}"
-      "QFrame#site-controls-card {"
-      "  background-color: #1c2633;"
-      "  border: 1px solid #2e3b49;"
-      "  border-radius: 8px;"
-      "  padding: 10px;"
-      "}"
-      "QComboBox {"
-      "  background-color: #1e2836;"
-      "  border: 1px solid #3c4f64;"
-      "  border-radius: 6px;"
-      "  color: #e4ebf5;"
-      "  padding: 4px 8px;"
-      "  font-size: 12px;"
-      "  min-width: 82px;"
-      "}"
-      "QComboBox:hover {"
-      "  border-color: #58a6c7;"
-      "}"
-      "QComboBox::drop-down {"
-      "  border: none;"
-      "  width: 18px;"
-      "}"
-      "QComboBox QAbstractItemView {"
-      "  background-color: #181f28;"
-      "  border: 1px solid #2e3b49;"
-      "  selection-background-color: #25384a;"
-      "  selection-color: #edf5fc;"
-      "  color: #e4ebf5;"
-      "}"
-      "QPushButton#site-controls-action-btn {"
-      "  background-color: #25384a;"
-      "  border: 1px solid #486681;"
-      "  border-radius: 7px;"
-      "  color: #edf5fc;"
-      "  font-size: 12px;"
-      "  font-weight: 600;"
-      "  padding: 7px 14px;"
-      "  min-height: 30px;"
-      "}"
-      "QPushButton#site-controls-action-btn:hover {"
-      "  background-color: #2e465d;"
-      "  border-color: #5d81a3;"
-      "}"
-      "QPushButton#site-controls-action-btn:focus {"
-      "  border: 2px solid #58a6c7;"
-      "}"
-      "QScrollArea {"
-      "  background: transparent;"
-      "  border: none;"
-      "}"
-  ));
+  refreshAppearance();
 
   auto *rootLayout = new QVBoxLayout(this);
   rootLayout->setContentsMargins(4, 4, 4, 4);
@@ -263,7 +152,7 @@ QWidget *SiteControlsBubble::createMainPage() {
 
   // Row 1: Connection Security
   mainSecurityRow_ = createNavRowButton(
-      BrowserIcon::Privacy, I18n::text(QStringLiteral("site.connection_secure")),
+      BrowserIcon::Privacy, I18n::text(QStringLiteral("site.protocol_https")),
       I18n::text(QStringLiteral("site.info_secure")), &mainSecuritySubLabel_,
       &mainSecurityIconLabel_, &mainSecurityTitleLabel_);
   connect(mainSecurityRow_, &QPushButton::clicked, this, [this] {
@@ -291,8 +180,8 @@ QWidget *SiteControlsBubble::createMainPage() {
 
   // Separator
   auto *sep = new QFrame(page);
+  sep->setObjectName(QStringLiteral("site-controls-sep"));
   sep->setFrameShape(QFrame::HLine);
-  sep->setStyleSheet(QStringLiteral("background-color: #2e3b49; max-height: 1px; margin: 4px 6px;"));
   layout->addWidget(sep);
 
   // Row 4: About this page
@@ -393,6 +282,7 @@ QWidget *SiteControlsBubble::createCookiesPage() {
 
   cookiesCountLabel_ = new QLabel(card);
   cookiesCountLabel_->setObjectName(QStringLiteral("site-controls-row-title"));
+  cookiesCountLabel_->setWordWrap(true);
   top->addWidget(cookiesCountLabel_, 1);
   cLayout->addLayout(top);
 
@@ -404,8 +294,7 @@ QWidget *SiteControlsBubble::createCookiesPage() {
   layout->addWidget(card);
 
   cookiesStatusLabel_ = new QLabel(page);
-  cookiesStatusLabel_->setObjectName(QStringLiteral("site-controls-row-subtitle"));
-  cookiesStatusLabel_->setStyleSheet(QStringLiteral("color: #58a6c7; font-weight: 500;"));
+  cookiesStatusLabel_->setObjectName(QStringLiteral("site-controls-accent"));
   cookiesStatusLabel_->hide();
   layout->addWidget(cookiesStatusLabel_);
 
@@ -413,6 +302,13 @@ QWidget *SiteControlsBubble::createCookiesPage() {
   cookiesClearBtn_->setObjectName(QStringLiteral("site-controls-action-btn"));
   cookiesClearBtn_->setCursor(Qt::PointingHandCursor);
   connect(cookiesClearBtn_, &QPushButton::clicked, this, [this] {
+    if (siteDataSupport_ == SiteDataSupport::Unavailable) return;
+    if (siteDataSupport_ == SiteDataSupport::ClearOnly) {
+      emit siteDataClearRequested(host_);
+      cookiesStatusLabel_->setText(I18n::text(QStringLiteral("site.data_clear_requested")));
+      cookiesStatusLabel_->show();
+      return;
+    }
     if (profileService_) {
       profileService_->clearCookiesForHost(host_);
     }
@@ -488,7 +384,7 @@ QWidget *SiteControlsBubble::createPermissionsPage() {
     textCol->addWidget(nameLbl);
 
     auto *badgeLbl = new QLabel(I18n::text(QStringLiteral("site.allowed_this_visit")), rowWidget);
-    badgeLbl->setStyleSheet(QStringLiteral("color: #58a6c7; font-size: 10px; font-weight: 600;"));
+    badgeLbl->setObjectName(QStringLiteral("site-controls-temp-badge"));
     badgeLbl->hide();
     textCol->addWidget(badgeLbl);
 
@@ -508,7 +404,7 @@ QWidget *SiteControlsBubble::createPermissionsPage() {
 
     const QString key = def.key;
     connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, key, combo, badgeLbl](int index) {
-      if (!profileService_ || canonicalOrigin_.isEmpty()) return;
+      if (!permissionsSupported_ || !profileService_ || canonicalOrigin_.isEmpty()) return;
       if (index == 1) { // İzin ver (persistent Allow)
         profileService_->addSitePermissionRule(key, canonicalOrigin_, true);
         badgeLbl->hide();
@@ -596,12 +492,310 @@ QWidget *SiteControlsBubble::createAboutPage() {
   return page;
 }
 
+void SiteControlsBubble::refreshAppearance() {
+  const bool light = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+                     QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  if (auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect())) {
+    shadow->setColor(light ? QColor(15, 23, 42, 42) : QColor(0, 0, 0, 160));
+  }
+  QColor accent = qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+                      ? QGuiApplication::palette().color(QPalette::Highlight)
+                      : QColor();
+  if (!accent.isValid()) {
+    accent = light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7"));
+  }
+  const QString accentHex = accent.name(QColor::HexRgb);
+  const QColor accentTextColor = light
+      ? (accent.lightness() > 118 ? accent.darker(135) : accent)
+      : (accent.lightness() < 142 ? accent.lighter(132) : accent);
+  const QString accentTextHex = accentTextColor.name(QColor::HexRgb);
+  const QString accentSoftBg = QStringLiteral("rgba(%1, %2, %3, %4)")
+                                   .arg(accent.red())
+                                   .arg(accent.green())
+                                   .arg(accent.blue())
+                                   .arg(light ? QStringLiteral("0.14") : QStringLiteral("0.24"));
+  const QString accentSoftHover = QStringLiteral("rgba(%1, %2, %3, %4)")
+                                      .arg(accent.red())
+                                      .arg(accent.green())
+                                      .arg(accent.blue())
+                                      .arg(light ? QStringLiteral("0.22") : QStringLiteral("0.34"));
+  const QString accentSoftBorder = QStringLiteral("rgba(%1, %2, %3, %4)")
+                                       .arg(accent.red())
+                                       .arg(accent.green())
+                                       .arg(accent.blue())
+                                       .arg(light ? QStringLiteral("0.38") : QStringLiteral("0.52"));
+  if (light) {
+    setStyleSheet(QStringLiteral(
+        "QFrame#site-controls-bubble {"
+        "  background-color: #ffffff;"
+        "  border: 1px solid #c7d1dc;"
+        "  border-radius: 12px;"
+        "  color: #17212b;"
+        "}"
+        "QLabel {"
+        "  color: #17212b;"
+        "  background: transparent;"
+        "}"
+        "QLabel#site-controls-main-host {"
+        "  font-size: 14px;"
+        "  font-weight: 700;"
+        "  color: #17212b;"
+        "}"
+        "QLabel#site-controls-header-title {"
+        "  font-size: 13px;"
+        "  font-weight: 700;"
+        "  color: #17212b;"
+        "}"
+        "QLabel#site-controls-header-host {"
+        "  font-size: 11px;"
+        "  color: #526274;"
+        "}"
+        "QLabel#site-controls-row-title {"
+        "  font-size: 13px;"
+        "  font-weight: 600;"
+        "  color: #17212b;"
+        "}"
+        "QLabel#site-controls-row-subtitle {"
+        "  font-size: 11px;"
+        "  color: #526274;"
+        "}"
+        "QLabel#site-controls-accent {"
+        "  font-size: 11px;"
+        "  color: %2;"
+        "  font-weight: 500;"
+        "}"
+        "QLabel#site-controls-temp-badge {"
+        "  color: %2;"
+        "  font-size: 10px;"
+        "  font-weight: 600;"
+        "}"
+        "QFrame#site-controls-sep {"
+        "  background-color: #e1e6ec;"
+        "  max-height: 1px;"
+        "  margin: 4px 6px;"
+        "}"
+        "QPushButton#site-controls-nav-row {"
+        "  background-color: transparent;"
+        "  border: 1px solid transparent;"
+        "  border-radius: 8px;"
+        "  text-align: left;"
+        "}"
+        "QPushButton#site-controls-nav-row:hover {"
+        "  background-color: #edf2f7;"
+        "  border-color: #d6dee8;"
+        "}"
+        "QPushButton#site-controls-nav-row:focus {"
+        "  border-color: %1;"
+        "}"
+        "QToolButton#site-controls-close-btn, QToolButton#site-controls-back-btn {"
+        "  background: transparent;"
+        "  border: none;"
+        "  border-radius: 6px;"
+        "  color: #526274;"
+        "  font-size: 16px;"
+        "  font-weight: bold;"
+        "  padding: 2px;"
+        "  min-width: 26px;"
+        "  max-width: 26px;"
+        "  min-height: 26px;"
+        "  max-height: 26px;"
+        "}"
+        "QToolButton#site-controls-close-btn:hover, QToolButton#site-controls-back-btn:hover {"
+        "  background-color: #edf2f7;"
+        "  color: #17212b;"
+        "}"
+        "QFrame#site-controls-card {"
+        "  background-color: #f4f7fa;"
+        "  border: 1px solid #d6dee8;"
+        "  border-radius: 8px;"
+        "  padding: 10px;"
+        "}"
+        "QComboBox {"
+        "  background-color: #f4f7fa;"
+        "  border: 1px solid #c7d1dc;"
+        "  border-radius: 6px;"
+        "  color: #17212b;"
+        "  padding: 4px 8px;"
+        "  font-size: 12px;"
+        "  min-width: 82px;"
+        "}"
+        "QComboBox:hover {"
+        "  border-color: %1;"
+        "}"
+        "QComboBox::drop-down {"
+        "  border: none;"
+        "  width: 18px;"
+        "}"
+        "QComboBox QAbstractItemView {"
+        "  background-color: #ffffff;"
+        "  border: 1px solid #c7d1dc;"
+        "  selection-background-color: %3;"
+        "  selection-color: %2;"
+        "  color: #17212b;"
+        "}"
+        "QPushButton#site-controls-action-btn {"
+        "  background-color: %3;"
+        "  border: 1px solid %5;"
+        "  border-radius: 7px;"
+        "  color: #17212b;"
+        "  font-size: 12px;"
+        "  font-weight: 600;"
+        "  padding: 7px 14px;"
+        "  min-height: 30px;"
+        "}"
+        "QPushButton#site-controls-action-btn:hover {"
+        "  background-color: %4;"
+        "  border-color: %1;"
+        "}"
+        "QPushButton#site-controls-action-btn:focus {"
+        "  border: 2px solid %1;"
+        "}"
+        "QScrollArea {"
+        "  background: transparent;"
+        "  border: none;"
+        "}"
+    ).arg(accentHex, accentTextHex, accentSoftBg, accentSoftHover, accentSoftBorder));
+  } else {
+    setStyleSheet(QStringLiteral(
+        "QFrame#site-controls-bubble {"
+        "  background-color: #181f28;"
+        "  border: 1px solid #2e3b49;"
+        "  border-radius: 12px;"
+        "  color: #e4ebf5;"
+        "}"
+        "QLabel {"
+        "  color: #e4ebf5;"
+        "  background: transparent;"
+        "}"
+        "QLabel#site-controls-main-host {"
+        "  font-size: 14px;"
+        "  font-weight: 700;"
+        "  color: #f3f7fc;"
+        "}"
+        "QLabel#site-controls-header-title {"
+        "  font-size: 13px;"
+        "  font-weight: 700;"
+        "  color: #f3f7fc;"
+        "}"
+        "QLabel#site-controls-header-host {"
+        "  font-size: 11px;"
+        "  color: #92a1b3;"
+        "}"
+        "QLabel#site-controls-row-title {"
+        "  font-size: 13px;"
+        "  font-weight: 600;"
+        "  color: #e4ebf5;"
+        "}"
+        "QLabel#site-controls-row-subtitle {"
+        "  font-size: 11px;"
+        "  color: #92a1b3;"
+        "}"
+        "QLabel#site-controls-accent {"
+        "  font-size: 11px;"
+        "  color: %2;"
+        "  font-weight: 500;"
+        "}"
+        "QLabel#site-controls-temp-badge {"
+        "  color: %2;"
+        "  font-size: 10px;"
+        "  font-weight: 600;"
+        "}"
+        "QFrame#site-controls-sep {"
+        "  background-color: #2e3b49;"
+        "  max-height: 1px;"
+        "  margin: 4px 6px;"
+        "}"
+        "QPushButton#site-controls-nav-row {"
+        "  background-color: transparent;"
+        "  border: 1px solid transparent;"
+        "  border-radius: 8px;"
+        "  text-align: left;"
+        "}"
+        "QPushButton#site-controls-nav-row:hover {"
+        "  background-color: #222d3b;"
+        "  border-color: #2e3b49;"
+        "}"
+        "QPushButton#site-controls-nav-row:focus {"
+        "  border-color: %1;"
+        "}"
+        "QToolButton#site-controls-close-btn, QToolButton#site-controls-back-btn {"
+        "  background: transparent;"
+        "  border: none;"
+        "  border-radius: 6px;"
+        "  color: #92a1b3;"
+        "  font-size: 16px;"
+        "  font-weight: bold;"
+        "  padding: 2px;"
+        "  min-width: 26px;"
+        "  max-width: 26px;"
+        "  min-height: 26px;"
+        "  max-height: 26px;"
+        "}"
+        "QToolButton#site-controls-close-btn:hover, QToolButton#site-controls-back-btn:hover {"
+        "  background-color: #273444;"
+        "  color: #ffffff;"
+        "}"
+        "QFrame#site-controls-card {"
+        "  background-color: #1c2633;"
+        "  border: 1px solid #2e3b49;"
+        "  border-radius: 8px;"
+        "  padding: 10px;"
+        "}"
+        "QComboBox {"
+        "  background-color: #1e2836;"
+        "  border: 1px solid #3c4f64;"
+        "  border-radius: 6px;"
+        "  color: #e4ebf5;"
+        "  padding: 4px 8px;"
+        "  font-size: 12px;"
+        "  min-width: 82px;"
+        "}"
+        "QComboBox:hover {"
+        "  border-color: %1;"
+        "}"
+        "QComboBox::drop-down {"
+        "  border: none;"
+        "  width: 18px;"
+        "}"
+        "QComboBox QAbstractItemView {"
+        "  background-color: #181f28;"
+        "  border: 1px solid #2e3b49;"
+        "  selection-background-color: %3;"
+        "  selection-color: #edf5fc;"
+        "  color: #e4ebf5;"
+        "}"
+        "QPushButton#site-controls-action-btn {"
+        "  background-color: %3;"
+        "  border: 1px solid %5;"
+        "  border-radius: 7px;"
+        "  color: #edf5fc;"
+        "  font-size: 12px;"
+        "  font-weight: 600;"
+        "  padding: 7px 14px;"
+        "  min-height: 30px;"
+        "}"
+        "QPushButton#site-controls-action-btn:hover {"
+        "  background-color: %4;"
+        "  border-color: %1;"
+        "}"
+        "QPushButton#site-controls-action-btn:focus {"
+        "  border: 2px solid %1;"
+        "}"
+        "QScrollArea {"
+        "  background: transparent;"
+        "  border: none;"
+        "}"
+    ).arg(accentHex, accentTextHex, accentSoftBg, accentSoftHover, accentSoftBorder));
+  }
+}
+
 void SiteControlsBubble::updateForTab(uint64_t tabId,
                                       const QUrl &url,
                                       bool isHttps,
                                       bool hasActiveCam,
                                       bool hasActiveMic,
                                       const std::function<bool(const QString &permKey)> &hasTempGrant) {
+  refreshAppearance();
   tabId_ = tabId;
   url_ = url;
   host_ = url.host().toLower();
@@ -628,33 +822,42 @@ void SiteControlsBubble::updateForTab(uint64_t tabId,
 }
 
 void SiteControlsBubble::updateSecurityPageContent() {
+  if (url_.scheme() != QLatin1String("http") && url_.scheme() != QLatin1String("https")) {
+    const QString unavailable = I18n::text(QStringLiteral("site.connection_details_unavailable"));
+    for (auto *label : {mainSecurityTitleLabel_, mainSecuritySubLabel_, secStatusTitleLabel_, secStatusDescLabel_, secCertDescLabel_})
+      if (label) label->setText(unavailable);
+    if (secCertTitleLabel_) secCertTitleLabel_->setText(I18n::text(QStringLiteral("site.certificate_details")));
+    for (auto *label : {mainSecurityIconLabel_, secStatusIconLabel_, secCertIconLabel_})
+      if (label) label->setPixmap(BrowserIcons::icon(BrowserIcon::Info).pixmap(QSize(20, 20)));
+    return;
+  }
   if (isHttps_) {
     if (mainSecurityIconLabel_) {
       mainSecurityIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Privacy).pixmap(QSize(20, 20)));
     }
     if (mainSecurityTitleLabel_) {
-      mainSecurityTitleLabel_->setText(I18n::text(QStringLiteral("site.connection_secure")));
+      mainSecurityTitleLabel_->setText(I18n::text(QStringLiteral("site.protocol_https")));
     }
     if (mainSecuritySubLabel_) {
-      mainSecuritySubLabel_->setText(I18n::text(QStringLiteral("site.info_secure_on_site")));
+      mainSecuritySubLabel_->setText(I18n::text(QStringLiteral("site.connection_details_unavailable")));
     }
     if (secStatusIconLabel_) {
       secStatusIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Privacy).pixmap(QSize(20, 20)));
     }
     if (secStatusTitleLabel_) {
-      secStatusTitleLabel_->setText(I18n::text(QStringLiteral("site.connection_secure")));
+      secStatusTitleLabel_->setText(I18n::text(QStringLiteral("site.protocol_https")));
     }
     if (secStatusDescLabel_) {
-      secStatusDescLabel_->setText(I18n::text(QStringLiteral("site.secure_info_desc")));
+      secStatusDescLabel_->setText(I18n::text(QStringLiteral("site.connection_details_unavailable")));
     }
     if (secCertIconLabel_) {
       secCertIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::ProtectedContent).pixmap(QSize(20, 20)));
     }
     if (secCertTitleLabel_) {
-      secCertTitleLabel_->setText(I18n::text(QStringLiteral("site.certificate_valid")));
+      secCertTitleLabel_->setText(I18n::text(QStringLiteral("site.certificate_details")));
     }
     if (secCertDescLabel_) {
-      secCertDescLabel_->setText(I18n::text(QStringLiteral("site.certificate_valid_desc")));
+      secCertDescLabel_->setText(I18n::text(QStringLiteral("site.connection_details_unavailable")));
     }
   } else {
     if (mainSecurityIconLabel_) {
@@ -687,7 +890,26 @@ void SiteControlsBubble::updateSecurityPageContent() {
   }
 }
 
+void SiteControlsBubble::setSiteDataSupport(SiteDataSupport support) {
+  if (siteDataSupport_ == support) return;
+  siteDataSupport_ = support;
+  updateCookiesPageContent();
+}
+
 void SiteControlsBubble::updateCookiesPageContent() {
+  if (cookiesStatusLabel_) {
+    cookiesStatusLabel_->hide();
+  }
+  if (cookiesClearBtn_) cookiesClearBtn_->setEnabled(siteDataSupport_ != SiteDataSupport::Unavailable);
+  // Show a cookie count only for data in a store DaliNira owns, never for a
+  // page whose engine keeps its data itself.
+  if (siteDataSupport_ != SiteDataSupport::CookieStore) {
+    const QString key = siteDataSupport_ == SiteDataSupport::ClearOnly ? QStringLiteral("site.data_engine_managed")
+                                                                     : QStringLiteral("site.data_unavailable_engine");
+    if (mainCookiesSubLabel_) mainCookiesSubLabel_->setText(I18n::text(key));
+    if (cookiesCountLabel_) cookiesCountLabel_->setText(I18n::text(key));
+    return;
+  }
   const int count = profileService_ ? profileService_->cookiesCountForHost(host_) : 0;
   if (mainCookiesSubLabel_) {
     mainCookiesSubLabel_->setText(I18n::text(QStringLiteral("site.cookies_in_use")).arg(count));
@@ -695,17 +917,28 @@ void SiteControlsBubble::updateCookiesPageContent() {
   if (cookiesCountLabel_) {
     cookiesCountLabel_->setText(I18n::text(QStringLiteral("site.cookies_stored")).arg(count));
   }
-  if (cookiesStatusLabel_) {
-    cookiesStatusLabel_->hide();
-  }
 }
 
 void SiteControlsBubble::updatePermissionsPageContent() {
   refreshPermissions();
 }
 
+void SiteControlsBubble::setPermissionsSupported(bool supported) {
+  permissionsSupported_ = supported;
+  for (const auto &row : permRows_) {
+    row.combo->setEnabled(supported);
+    if (!supported) {
+      const QSignalBlocker blocker(row.combo);
+      row.combo->setCurrentIndex(0);
+      if (row.tempBadgeLabel) row.tempBadgeLabel->hide();
+    }
+    row.combo->setToolTip(supported ? QString{} : I18n::text(QStringLiteral("site.permissions_unavailable")));
+  }
+  if (resetAllPermsBtn_) resetAllPermsBtn_->setEnabled(supported);
+}
+
 void SiteControlsBubble::refreshPermissions() {
-  if (!profileService_ || canonicalOrigin_.isEmpty()) return;
+  if (!permissionsSupported_ || !profileService_ || canonicalOrigin_.isEmpty()) return;
 
   for (const auto &row : permRows_) {
     const QStringList allowed = profileService_->allowedOrigins(row.key);
@@ -733,13 +966,13 @@ void SiteControlsBubble::refreshPermissions() {
 }
 
 void SiteControlsBubble::updateAboutPageContent() {
-  if (aboutUrlLabel_) aboutUrlLabel_->setText(url_.toString());
+  if (aboutUrlLabel_) aboutUrlLabel_->setText(url_.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment).toDisplayString());
   if (aboutProtocolLabel_) {
-    aboutProtocolLabel_->setText(isHttps_ ? I18n::text(QStringLiteral("site.protocol_https")) : I18n::text(QStringLiteral("site.protocol_http")));
+    aboutProtocolLabel_->setText(url_.scheme() != QLatin1String("http") && url_.scheme() != QLatin1String("https") ? url_.scheme().toUpper() : isHttps_ ? I18n::text(QStringLiteral("site.protocol_https")) : I18n::text(QStringLiteral("site.protocol_http")));
   }
   if (aboutSecurityDetailLabel_) {
     aboutSecurityDetailLabel_->setText(
-        isHttps_ ? I18n::text(QStringLiteral("site.protocol_https_desc"))
+        url_.scheme() != QLatin1String("http") ? I18n::text(QStringLiteral("site.connection_details_unavailable"))
                  : I18n::text(QStringLiteral("site.protocol_http_desc")));
   }
 }

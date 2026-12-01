@@ -4,3 +4,10 @@ content dng chrome/content/
 # equivalent from browser/components/l10n-registry.manifest, which is not
 # loaded for this application.
 category l10n-registry 5-dng resource://app/localization/{locale}/ backgroundtask=0
+
+# WebExtensions: DaliNira's application layer (tab/window trackers, tabs and
+# windows APIs) in place of Firefox's browser/components/extensions, which is
+# not loaded for this application. Loaded only while an extension runs.
+category webextension-modules dalinira chrome://dng/content/extensions/ext-dalinira.json
+category webextension-scripts c-dalinira chrome://dng/content/extensions/ext-dalinira.js
+category webextension-scripts-addon dalinira chrome://dng/content/extensions/ext-c-dalinira.js

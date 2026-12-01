@@ -101,7 +101,10 @@ void GeckoShortcutRouter::publish() {
 void GeckoShortcutRouter::dispatch(const QString &tabId, const QString &shortcut, bool repeat) {
   const QKeySequence sequence = sequences_.value(shortcut);
   GeckoEngineView *view = backend_ ? backend_->viewShowing(tabId) : nullptr;
-  if (sequence.isEmpty() || !view || backend_->session()->activeTabId() != tabId || !view->isEngineActive() ||
+  // The selected tab of its window (each window has its own).
+  const GeckoSessionView *hostTab = backend_ ? backend_->session()->view(tabId) : nullptr;
+  if (sequence.isEmpty() || !view || !hostTab || backend_->session()->activeTabId(hostTab->windowId()) != tabId ||
+      !view->isEngineActive() ||
       !view->isVisible() || view->window()->isMinimized()) {
     qCDebug(lcGeckoShortcuts) << "dropped" << shortcut << "of tab" << tabId;
     return;
@@ -114,7 +117,7 @@ void GeckoShortcutRouter::dispatch(const QString &tabId, const QString &shortcut
     if (owner && !owner->isVisible()) continue;
     if (repeat && !candidate->autoRepeat()) return;
     qCDebug(lcGeckoShortcuts) << shortcut << "of tab" << tabId << "runs" << candidate->objectName();
-    // Queued, as for WebKit: the action may close this very view.
+    // Queued: the action may close this very view.
     QMetaObject::invokeMethod(candidate, "activated", Qt::QueuedConnection);
     return;
   }

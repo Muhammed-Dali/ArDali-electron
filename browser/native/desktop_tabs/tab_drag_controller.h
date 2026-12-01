@@ -49,7 +49,7 @@ class TabDragController : public QObject {
   void setDetachedWindowFactory(DetachedTabWindowController::WindowFactory factory);
 
   // Called immediately after the capture shell is created to transfer the
-  // dragged tab's QWebEngineView into the new window. Must be set alongside
+  // dragged tab's page into the new window. Must be set alongside
   // setDetachedWindowFactory. Without it, the detached window will be empty.
   void setDetachTransferDelegate(DetachedTabWindowController::DetachTransferDelegate delegate);
 
@@ -104,8 +104,13 @@ class TabDragController : public QObject {
       const QPoint &globalPos);
   void performRedetach(const QPoint &globalPos);
   void completeDrag(const QPoint &globalPos);
-  void cancelDrag();
+  // Wayland: hands the torn-off window to the compositor (startSystemMove)
+  // once it is exposed, then completes the drag as a detached window.
+  void waylandSystemMoveWhenExposed(QWidget *window, quint64 sessionId, int attempt);
+  void cancelDrag(bool restoreFocus = true);
+  bool finishingDrag_ = false;
   void cleanUpCursorState();
+  bool resolveDraggedTab();
 
   uint64_t initialSessionId_ = 0;
   uint64_t initialTabId_ = 0;

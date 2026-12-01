@@ -70,4 +70,61 @@ inline bool edit(const QString &original, const QString &name, const QString &te
   ui_profile::setVisualValue(QStringLiteral("browser/customShortcuts"), QJsonDocument(entries).toJson(QJsonDocument::Compact));
   return true;
 }
+inline bool reorder(int fromIndex, int toIndex) {
+  QJsonArray entries = load();
+  if (fromIndex < 0 || fromIndex >= entries.size() || toIndex < 0 || toIndex >= entries.size()) return false;
+  if (fromIndex == toIndex) return true;
+  const QJsonValue moved = entries.takeAt(fromIndex);
+  entries.insert(toIndex, moved);
+  ui_profile::setVisualValue(QStringLiteral("browser/customShortcuts"), QJsonDocument(entries).toJson(QJsonDocument::Compact));
+  return true;
+}
+inline QJsonArray loadPinned() {
+  const auto stored = QJsonDocument::fromJson(ui_profile::getVisualValue(QStringLiteral("browser/pinnedShortcuts")).toByteArray()).array();
+  QJsonArray result;
+  for (const auto &value : stored) {
+    const auto entry = value.toObject();
+    const QUrl url = validatedUrl(entry.value(QStringLiteral("url")).toString());
+    const QString name = entry.value(QStringLiteral("name")).toString().trimmed().left(180);
+    if (url.isEmpty() || name.isEmpty()) continue;
+    result.append(QJsonObject{{QStringLiteral("url"), url.toString(QUrl::FullyEncoded)}, {QStringLiteral("name"), name}});
+    if (result.size() == limit) break;
+  }
+  return result;
+}
+inline bool isPinned(const QUrl &url) {
+  const QUrl target = validatedUrl(url.toString());
+  if (target.isEmpty()) return false;
+  for (const auto &entry : loadPinned())
+    if (QUrl(entry.toObject().value(QStringLiteral("url")).toString()) == target) return true;
+  return false;
+}
+inline bool pin(const QString &name, const QUrl &url) {
+  const QUrl target = validatedUrl(url.toString());
+  const QString title = name.trimmed().left(180);
+  if (target.isEmpty() || title.isEmpty()) return false;
+  QJsonArray entries = loadPinned();
+  for (const auto &entry : entries)
+    if (QUrl(entry.toObject().value(QStringLiteral("url")).toString()) == target) return true;
+  if (entries.size() >= limit) return false;
+  entries.append(QJsonObject{{QStringLiteral("name"), title}, {QStringLiteral("url"), target.toString(QUrl::FullyEncoded)}});
+  ui_profile::setVisualValue(QStringLiteral("browser/pinnedShortcuts"), QJsonDocument(entries).toJson(QJsonDocument::Compact));
+  return true;
+}
+inline void unpin(const QUrl &url) {
+  const QUrl target = validatedUrl(url.toString());
+  QJsonArray entries;
+  for (const auto &entry : loadPinned())
+    if (QUrl(entry.toObject().value(QStringLiteral("url")).toString()) != target) entries.append(entry);
+  ui_profile::setVisualValue(QStringLiteral("browser/pinnedShortcuts"), QJsonDocument(entries).toJson(QJsonDocument::Compact));
+}
+inline bool reorderPinned(int fromIndex, int toIndex) {
+  QJsonArray entries = loadPinned();
+  if (fromIndex < 0 || fromIndex >= entries.size() || toIndex < 0 || toIndex >= entries.size()) return false;
+  if (fromIndex == toIndex) return true;
+  const QJsonValue moved = entries.takeAt(fromIndex);
+  entries.insert(toIndex, moved);
+  ui_profile::setVisualValue(QStringLiteral("browser/pinnedShortcuts"), QJsonDocument(entries).toJson(QJsonDocument::Compact));
+  return true;
+}
 } // namespace dalinira::newtab::shortcuts

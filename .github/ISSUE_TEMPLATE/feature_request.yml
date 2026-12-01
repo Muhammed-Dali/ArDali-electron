@@ -52,19 +52,6 @@ body:
     validations:
       required: true
 
-  - type: dropdown
-    id: engine_relevance
-    attributes:
-      label: Engine relevance
-      description: Which browser engine or engines should this feature affect?
-      options:
-        - Both Chromium and WebKitGTK
-        - Chromium only
-        - WebKitGTK only
-        - Engine-independent / not sure
-    validations:
-      required: true
-
   - type: textarea
     id: additional_context
     attributes:

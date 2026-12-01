@@ -4,16 +4,13 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QUrl>
-#include <QWebEnginePage>
-#include <QWebEngineProfile>
-#include <QWebEngineUrlRequestInfo>
 
 #include "core/adult_content_protection.h"
+#include "browser_window.h"
+#include "recording_engine_backend.h"
 #include "core/compact_domain_table.h"
 #include "core/browser_profile_service.h"
-#include "blocker/dalinira_blocker_service.h"
-#include "blocker/dalinira_blocker_settings.h"
-#include "blocker/dalinira_blocker_types.h"
+#include "core/site_protection_service.h"
 #include "newtab/new_tab_html.h"
 #include "newtab/new_tab_scheme.h"
 
@@ -22,43 +19,43 @@ using dalinira::core::CompactDomainTable;
 using dalinira::core::DomainListStats;
 
 
-// Mock / subclass of QWebEnginePage to verify acceptNavigationRequest behavior
-class TestNavigationPage final : public QWebEnginePage {
+// Drive the real native navigation policy with a recording view. The fixture
+// never starts a renderer or network. A synthetic redirect is submitted as a
+// second navigation; actual host redirect/frame enforcement remains covered
+// by the separately guarded Gecko adult-content runtime suite.
+class TestNavigationPage final {
  public:
-  TestNavigationPage(BrowserProfileService *profileService, QObject *parent = nullptr)
-      : QWebEnginePage(profileService ? profileService->profile() : nullptr, parent),
-        profileService_(profileService) {}
-
-  bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override {
-    navigationRequestsChecked++;
-    lastRequestedUrl = url;
-
-    if (isMainFrame && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))) {
-      const bool adultProtection = profileService_ ? profileService_->isAdultContentProtectionEnabled() : true;
-      if (adultProtection && AdultContentProtectionService::instance().isBlocked(url)) {
-        blockedNavigationCount++;
-        setUrl(QUrl(QStringLiteral("dalinira://blocked/adult")));
-        return false;
-      }
-    }
-    allowedNavigationCount++;
-    return QWebEnginePage::acceptNavigationRequest(url, type, isMainFrame);
+  enum NavigationType { NavigationTypeLinkClicked, NavigationTypeOther, NavigationTypeRedirect };
+  explicit TestNavigationPage(BrowserProfileService *profileService) {
+    BrowserServices services;
+    services.profileService = profileService;
+    window_ = std::make_unique<BrowserWindow>(services, true);
   }
-
+  bool acceptNavigationRequest(const QUrl &requested, NavigationType, bool isMainFrame) {
+    assert(isMainFrame && "this fixture exercises native top-level navigation");
+    ++navigationRequestsChecked;
+    lastRequestedUrl = requested;
+    window_->navigateFromUserInput(requested.toString());
+    auto *view = window_->currentEngineView();
+    assert(view);
+    const bool accepted = view->url() == requested;
+    if (accepted) ++allowedNavigationCount;
+    else ++blockedNavigationCount;
+    return accepted;
+  }
+  QUrl url() const { return window_->currentEngineView()->url(); }
   int navigationRequestsChecked = 0;
   int blockedNavigationCount = 0;
   int allowedNavigationCount = 0;
   QUrl lastRequestedUrl;
-
  private:
-  BrowserProfileService *profileService_ = nullptr;
+  std::unique_ptr<BrowserWindow> window_;
 };
 
 int main(int argc, char *argv[]) {
   qputenv("QT_QPA_PLATFORM", "offscreen");
-  qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu");
-  registerDaliNiraUrlSchemes();
   QApplication app(argc, argv);
+  dalinira::test::ScopedRecordingBackend recordingBackend;
 
   std::cout << "=== Running DaliNira Adult Content Protection Tests ===\n";
 
@@ -220,6 +217,30 @@ int main(int argc, char *argv[]) {
   }
 
   // -------------------------------------------------------------
+  // Test K2: the switch reaches callers without a BrowserProfileService
+  // (they read AdultContentProtectionService::protectionEnabled())
+  // -------------------------------------------------------------
+  {
+    using dalinira::core::AdultContentProtectionService;
+    QTemporaryDir switchDir;
+    BrowserProfileService profileService(switchDir.path(), nullptr, nullptr, false);
+    assert(AdultContentProtectionService::protectionEnabled());  // nothing stored: on
+    profileService.setAdultContentProtectionEnabled(false);
+    assert(!AdultContentProtectionService::protectionEnabled());
+    profileService.setAdultContentProtectionEnabled(true);
+    assert(AdultContentProtectionService::protectionEnabled());
+    {
+      QTemporaryDir privateDir;
+      BrowserProfileService privateProfile(privateDir.path(), nullptr, nullptr, true);
+      privateProfile.setAdultContentProtectionEnabled(false);
+      assert(AdultContentProtectionService::protectionEnabled());  // a private store is not the user's
+    }
+    QFile::remove(switchDir.filePath(QStringLiteral("browser-preferences.ini")));
+    assert(AdultContentProtectionService::protectionEnabled());  // missing: on
+    std::cout << "  [PASS] K2: the Settings switch reaches the engine-side reader; missing means on\n";
+  }
+
+  // -------------------------------------------------------------
   // Test G: Protection disabled -> adult-test.example ALLOW
   // -------------------------------------------------------------
   {
@@ -228,7 +249,7 @@ int main(int argc, char *argv[]) {
 
     TestNavigationPage page(&profileService);
     const QUrl adultUrl(QStringLiteral("https://adult-test.example/gallery"));
-    const bool accepted = page.acceptNavigationRequest(adultUrl, QWebEnginePage::NavigationTypeLinkClicked, true);
+    const bool accepted = page.acceptNavigationRequest(adultUrl, TestNavigationPage::NavigationTypeLinkClicked, true);
 
     assert(accepted == true);
     assert(page.blockedNavigationCount == 0);
@@ -245,9 +266,9 @@ int main(int argc, char *argv[]) {
 
     TestNavigationPage page(&profileService);
     const QUrl adultUrl(QStringLiteral("https://adult-test.example/live"));
-    const bool accepted = page.acceptNavigationRequest(adultUrl, QWebEnginePage::NavigationTypeLinkClicked, true);
+    const bool accepted = page.acceptNavigationRequest(adultUrl, TestNavigationPage::NavigationTypeLinkClicked, true);
 
-    // Must return false so Chromium halts navigation before initiating network load
+    // The real native policy must route to the blocked page, never the remote URL.
     assert(accepted == false);
     assert(page.blockedNavigationCount == 1);
     assert(page.allowedNavigationCount == 0);
@@ -266,13 +287,13 @@ int main(int argc, char *argv[]) {
 
     // Initial safe site allowed
     const QUrl safeUrl(QStringLiteral("https://normal.example/redirect-source"));
-    bool accepted = page.acceptNavigationRequest(safeUrl, QWebEnginePage::NavigationTypeOther, true);
+    bool accepted = page.acceptNavigationRequest(safeUrl, TestNavigationPage::NavigationTypeOther, true);
     assert(accepted == true);
     assert(page.allowedNavigationCount == 1);
 
     // Follow-up navigation to redirected adult domain
     const QUrl redirectTarget(QStringLiteral("https://adult-test.example/redirect-destination"));
-    accepted = page.acceptNavigationRequest(redirectTarget, QWebEnginePage::NavigationTypeRedirect, true);
+    accepted = page.acceptNavigationRequest(redirectTarget, TestNavigationPage::NavigationTypeRedirect, true);
     assert(accepted == false);
     assert(page.blockedNavigationCount == 1);
     assert(page.url() == QUrl(QStringLiteral("dalinira://blocked/adult")));
@@ -297,7 +318,7 @@ int main(int argc, char *argv[]) {
 
     TestNavigationPage incognitoPage(&incognitoProfile);
     const QUrl adultUrl(QStringLiteral("https://sub.adult-test.example/private"));
-    const bool accepted = incognitoPage.acceptNavigationRequest(adultUrl, QWebEnginePage::NavigationTypeLinkClicked, true);
+    const bool accepted = incognitoPage.acceptNavigationRequest(adultUrl, TestNavigationPage::NavigationTypeLinkClicked, true);
     assert(accepted == false);
     assert(incognitoPage.blockedNavigationCount == 1);
     assert(incognitoPage.url() == QUrl(QStringLiteral("dalinira://blocked/adult")));
@@ -510,7 +531,7 @@ int main(int argc, char *argv[]) {
   }
 
   // -------------------------------------------------------------
-  // Test P: Complete Independence of Adult Content Protection & AdBlocker
+  // Test P: Complete Independence of Adult Content Protection & Site Protection
   // -------------------------------------------------------------
   {
     // Restore test blocklist
@@ -520,51 +541,51 @@ int main(int argc, char *argv[]) {
 
     QTemporaryDir pTempDir;
     BrowserProfileService profileService(pTempDir.path(), nullptr, nullptr, false);
-    auto *blockerService = profileService.blockerService();
-    assert(blockerService != nullptr);
+    auto *siteProtection = profileService.siteProtection();
+    assert(siteProtection != nullptr);
 
     // State 1: Both ON
     profileService.setAdultContentProtectionEnabled(true);
-    blockerService->settings()->setProtectionEnabled(true);
+    siteProtection->settings()->setProtectionEnabled(true);
     assert(profileService.isAdultContentProtectionEnabled() == true);
-    assert(blockerService->settings()->protectionEnabled() == true);
+    assert(siteProtection->settings()->protectionEnabled() == true);
 
-    // State 2: Adult Protection OFF, AdBlocker ON
+    // State 2: Adult Protection OFF, Site Protection ON
     profileService.setAdultContentProtectionEnabled(false);
     assert(profileService.isAdultContentProtectionEnabled() == false);
-    assert(blockerService->settings()->protectionEnabled() == true); // AdBlocker unaffected!
+    assert(siteProtection->settings()->protectionEnabled() == true); // Site Protection unaffected!
 
     // Verify navigation to adult domain is now allowed
     TestNavigationPage page(&profileService);
     bool accepted = page.acceptNavigationRequest(QUrl(QStringLiteral("https://adult-test.example/")),
-                                                 QWebEnginePage::NavigationTypeLinkClicked, true);
+                                                 TestNavigationPage::NavigationTypeLinkClicked, true);
     assert(accepted == true);
 
-    // State 3: Adult Protection ON, AdBlocker OFF
+    // State 3: Adult Protection ON, Site Protection OFF
     profileService.setAdultContentProtectionEnabled(true);
-    blockerService->settings()->setProtectionEnabled(false);
+    siteProtection->settings()->setProtectionEnabled(false);
     assert(profileService.isAdultContentProtectionEnabled() == true);
-    assert(blockerService->settings()->protectionEnabled() == false); // Adult protection unaffected!
+    assert(siteProtection->settings()->protectionEnabled() == false); // Adult protection unaffected!
 
-    // Verify navigation to adult domain is blocked even with AdBlocker OFF
+    // Verify navigation to adult domain is blocked even with Site Protection OFF
     TestNavigationPage page2(&profileService);
     accepted = page2.acceptNavigationRequest(QUrl(QStringLiteral("https://adult-test.example/")),
-                                             QWebEnginePage::NavigationTypeLinkClicked, true);
+                                             TestNavigationPage::NavigationTypeLinkClicked, true);
     assert(accepted == false);
     assert(page2.url() == QUrl(QStringLiteral("dalinira://blocked/adult")));
 
     // State 4: Both OFF
     profileService.setAdultContentProtectionEnabled(false);
-    blockerService->settings()->setProtectionEnabled(false);
+    siteProtection->settings()->setProtectionEnabled(false);
     assert(profileService.isAdultContentProtectionEnabled() == false);
-    assert(blockerService->settings()->protectionEnabled() == false);
+    assert(siteProtection->settings()->protectionEnabled() == false);
 
     TestNavigationPage page3(&profileService);
     accepted = page3.acceptNavigationRequest(QUrl(QStringLiteral("https://adult-test.example/")),
-                                             QWebEnginePage::NavigationTypeLinkClicked, true);
+                                             TestNavigationPage::NavigationTypeLinkClicked, true);
     assert(accepted == true);
 
-    std::cout << "  [PASS] P: Adult Protection and AdBlocker operate completely independently\n";
+    std::cout << "  [PASS] P: Adult Protection and Site Protection operate completely independently\n";
   }
 
   // -------------------------------------------------------------

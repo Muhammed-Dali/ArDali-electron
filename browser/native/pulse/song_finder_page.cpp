@@ -1,4 +1,5 @@
 #include "song_finder_page.h"
+#include "core/proxy_policy.h"
 
 #include "big_listen_button.h"
 #include "browser_icons.h"
@@ -55,6 +56,7 @@ void loadCoverImage(QLabel *label, const QString &coverUrl, const QString &searc
   };
 
   auto *nam = new QNetworkAccessManager(label);
+  dalinira::network::applyProxyPolicy(nam);
 
   auto fallbackToItunes = [nam, applyPixmap, label, searchQuery]() {
     const QString q = searchQuery.trimmed();
@@ -475,14 +477,14 @@ class PulseMenuPopup final : public QFrame {
   QComboBox *themeCombo_ = nullptr;
 };
 
-SongFinderPage::SongFinderPage(SongRecognitionService *service, QWidget *parent)
-    : QWidget(parent), service_(service) {
+SongFinderPage::SongFinderPage(SongRecognitionService *service, QWidget *parent, bool webAppPanel)
+    : QWidget(parent), service_(service), webAppPanel_(webAppPanel) {
   setObjectName(QStringLiteral("song-finder-page"));
   setStyleSheet(songFinderStyleSheet());
   setupUi();
 
   if (service_) {
-    service_->beginDeviceUiUse();
+    if (!webAppPanel_) setDeviceUiUse(true);
     connect(service_, &SongRecognitionService::stateChanged, this, &SongFinderPage::onServiceStateChanged);
     connect(service_, &SongRecognitionService::volumeChanged, this, &SongFinderPage::onServiceVolumeChanged);
     connect(service_, &SongRecognitionService::songFound, this, &SongFinderPage::onServiceSongFound);
@@ -514,10 +516,35 @@ SongFinderPage::SongFinderPage(SongRecognitionService *service, QWidget *parent)
 }
 
 SongFinderPage::~SongFinderPage() {
-  if (service_ && service_->isListening()) {
+  if (service_ && service_->isListening() &&
+      (!webAppPanel_ || listeningSession_ == service_->currentSessionId())) {
     service_->stopListening();
   }
-  if (service_) service_->endDeviceUiUse();
+  setDeviceUiUse(false);
+}
+
+void SongFinderPage::setDeviceUiUse(bool enabled) {
+  if (!service_ || deviceUiUseHeld_ == enabled) return;
+  deviceUiUseHeld_ = enabled;
+  if (enabled) service_->beginDeviceUiUse();
+  else service_->endDeviceUiUse();
+}
+
+void SongFinderPage::showEvent(QShowEvent *event) {
+  QWidget::showEvent(event);
+  if (webAppPanel_) setDeviceUiUse(true);
+}
+
+void SongFinderPage::hideEvent(QHideEvent *event) {
+  if (webAppPanel_) setDeviceUiUse(false);
+  QWidget::hideEvent(event);
+}
+
+void SongFinderPage::startListening(const QString &deviceId) {
+  // An audio device captures a system mix or microphone. Web metadata from
+  // the foreground platform cannot identify the source of that capture.
+  if (service_->startListening(deviceId, !webAppPanel_))
+    listeningSession_ = service_->currentSessionId();
 }
 
 void SongFinderPage::setupUi() {
@@ -941,7 +968,7 @@ void SongFinderPage::onBigListenButtonClicked() {
     service_->stopListening();
   } else {
     const QString devId = deviceCombo_->currentData().toString();
-    service_->startListening(devId);
+    startListening(devId);
   }
 }
 
@@ -960,7 +987,7 @@ void SongFinderPage::onDeviceSelectionChanged(int index) {
   }
 
   if (service_->isListening()) {
-    service_->startListening(deviceId);
+    startListening(deviceId);
   }
 }
 
@@ -1039,6 +1066,7 @@ void SongFinderPage::onServiceDevicesUpdated(const QVector<AudioDeviceInfo> &dev
 }
 
 void SongFinderPage::onAutoOpenRequested(const SongResult &result, SongFinderSettings::OpenPlatform platform) {
+  if (webAppPanel_ && (!isVisible() || listeningSession_ != service_->currentSessionId())) return;
   const QUrl url = buildSearchUrl(platform, result.searchQuery());
   if (url.isValid()) {
     emit openUrlRequested(url);

@@ -20,12 +20,16 @@ class SongFinderPage final : public QWidget {
   Q_OBJECT
 
  public:
-  explicit SongFinderPage(SongRecognitionService *service, QWidget *parent = nullptr);
+  explicit SongFinderPage(SongRecognitionService *service, QWidget *parent = nullptr, bool webAppPanel = false);
   ~SongFinderPage() override;
 
  signals:
   void openPreferencesRequested();
   void openUrlRequested(const QUrl &url);
+
+ protected:
+  void showEvent(QShowEvent *event) override;
+  void hideEvent(QHideEvent *event) override;
 
  private slots:
   void onBigListenButtonClicked();
@@ -39,6 +43,8 @@ class SongFinderPage final : public QWidget {
 
  private:
   void setupUi();
+  void startListening(const QString &deviceId);
+  void setDeviceUiUse(bool enabled);
   void updateDeviceList(const QVector<AudioDeviceInfo> &devices, const AutoRouteInfo &route);
   void addResultCard(const SongResult &result);
   void showActiveResult(const SongResult &result);
@@ -50,6 +56,9 @@ class SongFinderPage final : public QWidget {
   QUrl buildSearchUrl(SongFinderSettings::OpenPlatform platform, const QString &query) const;
 
   SongRecognitionService *service_ = nullptr;
+  bool webAppPanel_ = false;
+  bool deviceUiUseHeld_ = false;
+  quint64 listeningSession_ = 0;
 
   QLabel *statusLabel_ = nullptr;
   QPushButton *menuBtn_ = nullptr;

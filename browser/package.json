@@ -4,6 +4,6 @@
   "private": true,
   "scripts": {
     "start": "node ../scripts/dev-linux.js",
-    "build": "../scripts/build-dalinira.sh"
+    "build": "../scripts/build-dalinira.sh --build-dir build"
   }
 }

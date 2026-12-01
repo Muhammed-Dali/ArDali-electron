@@ -58,8 +58,10 @@ RegisteredWindow TabWindowRegistry::findTargetAt(const QPoint &globalScreenPoint
     if (!entry.window || !entry.tabStrip) continue;
     if (entry.window.data() == excludeWindow || entry.window->window() == topExclude) continue;
     if (!entry.window->isVisible() || entry.window->isMinimized()) continue;
+    // An installed web app's window shows its one page: never a drop target.
     if (entry.window->property("daliniraDragCaptureShell").toBool() ||
-        entry.window->property("daliniraTabClosing").toBool()) continue;
+        entry.window->property("daliniraTabClosing").toBool() ||
+        entry.window->property("daliniraWebAppWindow").toBool()) continue;
     if (sourceProfile.isValid() && entry.window->property("daliniraTabProfile").isValid() &&
         entry.window->property("daliniraTabProfile") != sourceProfile) continue;
     if (sourceWindowType.isValid() && entry.window->property("daliniraTabWindowType").isValid() &&

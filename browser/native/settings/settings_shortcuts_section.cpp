@@ -196,9 +196,8 @@ struct ShortcutRow {
 
 // The reset icon in the page's theme (BrowserIcons are drawn for the dark chrome).
 QIcon resetIcon(const QWidget *widget) {
-  if (widget->palette().color(QPalette::Window).lightness() < 128) return BrowserIcons::icon(BrowserIcon::Reset);
-  return BrowserIcons::tintedIcon(BrowserIcon::Reset, QColor(QStringLiteral("#465769")),
-                                  QColor(QStringLiteral("#17212b")), QColor(QStringLiteral("#a0aab4")));
+  Q_UNUSED(widget);
+  return BrowserIcons::icon(BrowserIcon::Reset);  // follows the theme when drawn
 }
 
 QString categoryLabel(const QString &category) {

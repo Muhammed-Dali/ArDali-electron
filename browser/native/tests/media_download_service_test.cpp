@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
   assert(QDir().mkpath(binDir));
   assert(QDir().mkpath(outputDir));
   assert(QFile::setPermissions(binDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-  const QString fixtureOutput = QDir(outputDir).filePath(QStringLiteral("Fixture Video [fixture-id].mp4"));
+  const QString fixtureOutput = QDir(outputDir).filePath(QStringLiteral("Reported output [fixture-id].mp4"));
   const QString invocationLog = QDir(temporary.path()).filePath(QStringLiteral("yt-dlp-invocations.log"));
   qputenv("DALINIRA_MEDIA_TEST_SECRET", QByteArrayLiteral("must-not-reach-helper"));
   QByteArray script = QByteArrayLiteral("#!/bin/sh\n")
@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
       + QByteArrayLiteral("if [ -n \"$link_file\" ]; then printf '%s\\n' 'https://example.com/playlist-item' > \"$link_file\"; exit 0; fi\n")
       + QByteArrayLiteral("printf 'DALINIRA_PROGRESS:42.5%%|425|1000|100|6\\n'\n")
       + QByteArrayLiteral("printf 'DALINIRA_POST:started\\n'\n")
-      + QByteArrayLiteral("file=\"$target/Fixture Video [fixture-id].mp4\"\n: > \"$file\"\nprintf 'DALINIRA_FILE:%s\\n' \"$file\"\n");
+      + QByteArrayLiteral("file=\"$target/Reported output [fixture-id].mp4\"\nprintf '\\000\\000\\000\\030ftypisom\\000\\000\\002\\000isomiso2' > \"$file\"\nprintf 'DALINIRA_FILE:%s\\n' \"$file\"\n");
   const QString ytDlp = createExecutable(QDir(binDir).filePath(QStringLiteral("yt-dlp")), script);
   const QString legacyYtDlp = createExecutable(QDir(binDir).filePath(QStringLiteral("ytdlp")), script);
   const QString ffmpeg = createExecutable(QDir(binDir).filePath(QStringLiteral("ffmpeg")), QByteArrayLiteral("#!/bin/sh\nexit 0\n"));
@@ -342,6 +342,7 @@ int main(int argc, char **argv) {
     return false;
   }));
   assert(QFileInfo::exists(fixtureOutput));
+  for(const auto &job:service.jobs())if(job.id==id)assert(job.outputPath==fixtureOutput);
   assert(sawDownloadProgress && sawMerging);
   assert(waitFor([&] {
     for (const auto &job : service.jobs()) if (job.id == protectionOffId)
@@ -450,6 +451,57 @@ int main(int argc, char **argv) {
     }
   }
   assert(restoredMetadata);
+
+  // Real regression shape: completed audio and video jobs both pointed at
+  // an unrelated old text document. Match literal [id] and the requested
+  // final extension, not a wildcard character class or newest title prefix.
+  {
+    const QString folder=QDir(temporary.path()).filePath(QStringLiteral("recovery"));
+    assert(QDir().mkpath(folder));
+    const auto write=[](const QString &path,const QByteArray &data) {
+      QFile file(path);assert(file.open(QIODevice::WriteOnly));assert(file.write(data)==data.size());
+    };
+    const QString wrong=QDir(folder).filePath(QStringLiteral("11111.txt"));
+    write(wrong,QByteArrayLiteral("Unrelated text, not a downloaded media output.\n"));
+    const QString movie=QDir(folder).filePath(QStringLiteral("Actual sanitized ｜ name [1XJI7r5X_4w].mp4"));
+    const QString audio=QDir(folder).filePath(QStringLiteral("Actual sanitized ｜ name [1XJI7r5X_4w].wav"));
+    write(movie,QByteArray::fromHex("000000186674797069736f6d0000020069736f6d69736f32"));
+    write(audio,QByteArray::fromHex("524946462600000057415645666d7420100000000100010080bb0000007701000200100064617461020000000000"));
+    const auto entry=[&](MediaDownloadKind kind) {
+      return QJsonObject{{"id",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {"url","https://www.youtube.com/watch?v=1XJI7r5X_4w"},{"title","Original unsanitized | title"},
+        {"targetDirectory",folder},{"outputPath",wrong},{"mimeType","text/plain"},
+        {"kind",int(kind)},{"state",int(MediaDownloadState::Completed)},
+        {"formatExtension","mp4"},{"audioFormat","wav"},{"createdAt","2026-10-27T20:26:19Z"}};
+    };
+    const auto videoEntry=entry(MediaDownloadKind::Video), audioEntry=entry(MediaDownloadKind::AudioConvert);
+    const QString repairHistory=QDir(temporary.path()).filePath(QStringLiteral("repair-history.json"));
+    const QByteArray historyBytes=QJsonDocument(QJsonObject{{"version",2},{"jobs",QJsonArray{videoEntry,audioEntry}}}).toJson();
+    write(repairHistory,historyBytes);
+    MediaDownloadService recovered(folder,nullptr,{ytDlp},{ffmpeg},repairHistory);
+    assert(recovered.jobs().size()==2);
+    assert(recovered.jobs()[0].state==MediaDownloadState::Completed && recovered.jobs()[0].outputPath==movie);
+    assert(recovered.jobs()[0].mimeType.startsWith(QStringLiteral("video/")));
+    assert(recovered.jobs()[1].state==MediaDownloadState::Completed && recovered.jobs()[1].outputPath==audio);
+    assert(recovered.jobs()[1].mimeType.startsWith(QStringLiteral("audio/")));
+    QFile untouched(repairHistory);assert(untouched.open(QIODevice::ReadOnly));assert(untouched.readAll()==historyBytes);
+
+    const QString duplicate=QDir(folder).filePath(QStringLiteral("Another [1XJI7r5X_4w].mp4"));
+    assert(QFile::copy(movie,duplicate));
+    MediaDownloadService ambiguous(folder,nullptr,{ytDlp},{ffmpeg},repairHistory);
+    assert(ambiguous.jobs()[0].state==MediaDownloadState::Failed);
+    assert(ambiguous.jobs()[0].outputPath==wrong); // Preserve evidence; never open an arbitrary candidate.
+    assert(ambiguous.jobs()[1].outputPath==audio);
+
+    const QString restricted=QDir(folder).filePath(QStringLiteral("restricted"));
+    assert(QDir().mkpath(restricted));
+    assert(QFile::link(movie,QDir(restricted).filePath(QStringLiteral("Escape [1XJI7r5X_4w].mp4"))));
+    auto escaped=videoEntry;escaped.insert("targetDirectory",restricted);
+    const QString escapeHistory=QDir(temporary.path()).filePath(QStringLiteral("escape-history.json"));
+    write(escapeHistory,QJsonDocument(QJsonObject{{"jobs",QJsonArray{escaped}}}).toJson());
+    MediaDownloadService refused(restricted,nullptr,{ytDlp},{ffmpeg},escapeHistory);
+    assert(refused.jobs()[0].state==MediaDownloadState::Failed);
+  }
 
   // A restored history entry keeps no stale language: after a live switch its
   // status follows the new UI language (the Downloads page is often opened

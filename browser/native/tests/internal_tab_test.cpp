@@ -8,22 +8,19 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
-#include <QWebEnginePage>
-#include <QWebEngineProfile>
-#include <QWebEngineView>
 #include <QWidget>
+
+#include "engine/engine_view.h"
 
 #include <iostream>
 
 int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
   QObject owner;
-  QWebEngineProfile profile(&app);
-  QWebEngineView web;
-  web.setPage(new QWebEnginePage(&profile, &web));
+  dalinira::engine::EngineView web;
   TabManager manager;
 
-  const auto webId = manager.registerTab(&web, &owner, false, QStringLiteral("Web"));
+  const auto webId = manager.registerEngineTab(&web, &owner, false, QStringLiteral("Web"));
   manager.updateUrl(webId, QUrl(QStringLiteral("https://example.com/callback?code=synthetic-code&q=dalinira")));
   if (webId.isNull() || !manager.activate(webId)) return 1;
 
@@ -89,16 +86,10 @@ int main(int argc, char *argv[]) {
     std::cerr << reason.toStdString() << '\n';
     return 1;
   }
-  // Verify off-the-record profile and incognito session isolation
-  QWebEngineProfile incognitoProfile(&app);
-  if (!incognitoProfile.isOffTheRecord()) {
-    std::cerr << "Incognito profile must be off-the-record\n";
-    return 1;
-  }
+  // Incognito session isolation: a private window's tabs never persist.
   QObject incognitoOwner;
-  QWebEngineView incognitoWeb;
-  incognitoWeb.setPage(new QWebEnginePage(&incognitoProfile, &incognitoWeb));
-  const auto incognitoWebId = manager.registerTab(&incognitoWeb, &incognitoOwner, false, QStringLiteral("Incognito Web"));
+  dalinira::engine::EngineView incognitoWeb;
+  const auto incognitoWebId = manager.registerEngineTab(&incognitoWeb, &incognitoOwner, false, QStringLiteral("Incognito Web"));
   manager.updateUrl(incognitoWebId, QUrl(QStringLiteral("https://private.example.com/secret")));
   if (const TabManager::TabRecord *incognitoRecord = manager.record(incognitoWebId)) {
     const_cast<TabManager::TabRecord *>(incognitoRecord)->capabilities.persistentInSession = false;

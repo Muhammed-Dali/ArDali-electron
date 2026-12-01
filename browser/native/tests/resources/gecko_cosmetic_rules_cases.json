@@ -1,0 +1,757 @@
+[
+  {
+    "id": "attribute-valid-0",
+    "kind": "attribute",
+    "value": "style",
+    "expected": true
+  },
+  {
+    "id": "attribute-valid-1",
+    "kind": "attribute",
+    "value": "onclick",
+    "expected": true
+  },
+  {
+    "id": "attribute-valid-2",
+    "kind": "attribute",
+    "value": "onload",
+    "expected": true
+  },
+  {
+    "id": "attribute-valid-3",
+    "kind": "attribute",
+    "value": "data-ad",
+    "expected": true
+  },
+  {
+    "id": "attribute-valid-4",
+    "kind": "attribute",
+    "value": "data-ad_slot",
+    "expected": true
+  },
+  {
+    "id": "attribute-valid-5",
+    "kind": "attribute",
+    "value": "data-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "expected": true
+  },
+  {
+    "id": "attribute-invalid-6",
+    "kind": "attribute",
+    "value": "sandbox",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-7",
+    "kind": "attribute",
+    "value": "nonce",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-8",
+    "kind": "attribute",
+    "value": "integrity",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-9",
+    "kind": "attribute",
+    "value": "referrerpolicy",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-10",
+    "kind": "attribute",
+    "value": "src",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-11",
+    "kind": "attribute",
+    "value": "href",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-12",
+    "kind": "attribute",
+    "value": "allow",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-13",
+    "kind": "attribute",
+    "value": "csp",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-14",
+    "kind": "attribute",
+    "value": "on",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-15",
+    "kind": "attribute",
+    "value": "data-",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-16",
+    "kind": "attribute",
+    "value": "data-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-17",
+    "kind": "attribute",
+    "value": "style ",
+    "expected": false
+  },
+  {
+    "id": "attribute-invalid-18",
+    "kind": "attribute",
+    "value": "STYLE",
+    "expected": false
+  },
+  {
+    "id": "class-valid-19",
+    "kind": "class",
+    "value": "ad",
+    "expected": true
+  },
+  {
+    "id": "class-valid-20",
+    "kind": "class",
+    "value": "ad_slot-1",
+    "expected": true
+  },
+  {
+    "id": "class-valid-21",
+    "kind": "class",
+    "value": "_sponsor",
+    "expected": true
+  },
+  {
+    "id": "class-valid-22",
+    "kind": "class",
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expected": true
+  },
+  {
+    "id": "class-invalid-23",
+    "kind": "class",
+    "value": "",
+    "expected": false
+  },
+  {
+    "id": "class-invalid-24",
+    "kind": "class",
+    "value": "-ad",
+    "expected": false
+  },
+  {
+    "id": "class-invalid-25",
+    "kind": "class",
+    "value": "ad slot",
+    "expected": false
+  },
+  {
+    "id": "class-invalid-26",
+    "kind": "class",
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expected": false
+  },
+  {
+    "id": "class-invalid-27",
+    "kind": "class",
+    "value": "a.b",
+    "expected": false
+  },
+  {
+    "id": "class-invalid-28",
+    "kind": "class",
+    "value": "sponsor#id",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-29",
+    "kind": "attribute",
+    "value": "style\n",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-30",
+    "kind": "attribute",
+    "value": "data-ad\n",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-31",
+    "kind": "class",
+    "value": "ad\n",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-32",
+    "kind": "attribute",
+    "value": "style\r",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-33",
+    "kind": "attribute",
+    "value": "data-ad\r",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-34",
+    "kind": "class",
+    "value": "ad\r",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-35",
+    "kind": "attribute",
+    "value": "style\r\n",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-36",
+    "kind": "attribute",
+    "value": "data-ad\r\n",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-37",
+    "kind": "class",
+    "value": "ad\r\n",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-38",
+    "kind": "attribute",
+    "value": "style\u2028",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-39",
+    "kind": "attribute",
+    "value": "data-ad\u2028",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-40",
+    "kind": "class",
+    "value": "ad\u2028",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-41",
+    "kind": "attribute",
+    "value": "style\u2029",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-42",
+    "kind": "attribute",
+    "value": "data-ad\u2029",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-43",
+    "kind": "class",
+    "value": "ad\u2029",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-44",
+    "kind": "attribute",
+    "value": "style\u0000",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-45",
+    "kind": "attribute",
+    "value": "data-ad\u0000",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-46",
+    "kind": "class",
+    "value": "ad\u0000",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-47",
+    "kind": "attribute",
+    "value": "style\t",
+    "expected": false
+  },
+  {
+    "id": "attribute-terminal-control-48",
+    "kind": "attribute",
+    "value": "data-ad\t",
+    "expected": false
+  },
+  {
+    "id": "class-terminal-control-49",
+    "kind": "class",
+    "value": "ad\t",
+    "expected": false
+  },
+  {
+    "id": "remove-valid",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "action-valid-51",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove-attr",
+        "data-ad"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "action-valid-52",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove-class",
+        "ad"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "action-valid-53",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "style",
+        " display: none !important;"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "action-invalid-54",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": []
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-55",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove",
+        "extra"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-56",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "style",
+        "color:red"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-57",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove-attr",
+        "sandbox"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-58",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove-attr",
+        "style\n"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-59",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove-class",
+        "ad\n"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-60",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove-class",
+        "a b"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "action-invalid-61",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "unknown"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "task-shape-62",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "upward",
+          2
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "task-shape-63",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "upward",
+          -1
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "task-shape-64",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "upward",
+          65
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "task-shape-65",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "upward",
+          1.5
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "task-shape-66",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "min-text-length",
+          8
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "task-shape-67",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "has",
+          {
+            "selector": ".child",
+            "tasks": []
+          }
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "task-shape-68",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "has",
+          {
+            "selector": ".child",
+            "tasks": [
+              [
+                "has-text",
+                "x"
+              ]
+            ]
+          }
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "task-shape-69",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "matches-attr",
+          {
+            "attr": "title",
+            "value": "sponsor"
+          }
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": true
+  },
+  {
+    "id": "task-shape-70",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "unknown",
+          "value"
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "task-shape-71",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "has-text",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "malformed-72",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": {}
+    },
+    "expected": false
+  },
+  {
+    "id": "malformed-73",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": {},
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "malformed-74",
+    "kind": "procedural",
+    "value": {
+      "selector": "",
+      "tasks": [],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "malformed-75",
+    "kind": "procedural",
+    "value": {
+      "selector": "   ",
+      "tasks": [],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "malformed-76",
+    "kind": "procedural",
+    "value": {
+      "selector": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tasks": [],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "malformed-77",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ],
+        [
+          "has-text",
+          "x"
+        ]
+      ],
+      "action": [
+        "remove"
+      ]
+    },
+    "expected": false
+  },
+  {
+    "id": "extra-property",
+    "kind": "procedural",
+    "value": {
+      "selector": ".sponsor",
+      "tasks": [],
+      "action": [
+        "remove"
+      ],
+      "extra": "unexpected"
+    },
+    "expected": false
+  }
+]

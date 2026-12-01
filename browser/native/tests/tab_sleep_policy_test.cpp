@@ -1,13 +1,14 @@
 // Shared tab sleeping policy (TabPerformanceManager) through the engine-neutral
-// lifecycle adapter. Engine mechanics (Chromium discard, WebKit web process
-// teardown) are covered by the engine tests; this test pins the one policy
-// both engines follow: modes, timeout, protections, exceptions, manual
-// actions and waking on activation.
+// lifecycle adapter. Engine mechanics (the Gecko host's freeze and discard)
+// are covered by the Gecko tests; this test pins the policy: modes, timeout,
+// protections, exceptions, manual actions and waking on activation.
 
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QProcess>
+#include <QThread>
 #include <QWidget>
 #include <cassert>
 #include <iostream>
@@ -18,8 +19,12 @@
 #include "desktop_tabs/tab_resource_model.h"
 #include "engine/engine_view.h"
 
-#include <QWebEngineView>
 #include <unistd.h>
+#ifdef Q_OS_LINUX
+#include <cerrno>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#endif
 
 using dalinira::PerformancePolicyMode;
 using dalinira::ProtectedReason;
@@ -39,7 +44,18 @@ class FakeEngineView final : public dalinira::engine::EngineView {
   void setEngineActive(bool active) override { active_ = active; }
   bool isEngineActive() const override { return active_; }
   TabLifecycleState lifecycleState() const override { return state_; }
+  // lifecycleSupported = false: an engine without sleeping (Gecko today),
+  // which refuses every other state like the EngineView base.
+  bool supportsLifecycleState(TabLifecycleState state) const override {
+    return lifecycleSupported || state == TabLifecycleState::Active;
+  }
   bool setLifecycleState(TabLifecycleState state) override {
+    if (state != TabLifecycleState::Active) ++sleepRequests;
+    if (!lifecycleSupported) return state == TabLifecycleState::Active;
+    if (state == TabLifecycleState::Frozen && refuseFrozen) {
+      ++frozenRefusals;
+      return false;
+    }
     if (state != TabLifecycleState::Active && active_) return false;
     if (state == state_) return true;
     if (state_ == TabLifecycleState::Discarded && state == TabLifecycleState::Active) ++restores;
@@ -50,6 +66,42 @@ class FakeEngineView final : public dalinira::engine::EngineView {
     return true;
   }
   bool isAudible() const override { return audible; }
+  struct PendingLifecycle {
+    TabLifecycleState target;
+    std::function<void(bool)> done;
+    bool userInitiated = false;
+    bool cancelled = false;
+    bool completed = false;
+  };
+  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) override {
+    if (!asyncLifecycle) return EngineView::requestLifecycleState(state, std::move(done), userInitiated);
+    requests.append({state, std::move(done), userInitiated});
+    return true;
+  }
+  void cancelLifecycleTransition() override {
+    ++cancellations;
+    for (auto &request : requests)
+      if (!request.completed) request.cancelled = true;
+  }
+  void confirmationPending(bool waiting) { emit lifecycleConfirmationPendingChanged(waiting); }
+  void complete(int index, bool reached) {
+    auto &request = requests[index];
+    const auto done = request.done;
+    if (!request.completed && !request.cancelled && reached) reached = setLifecycleState(request.target);
+    request.completed = true;
+    done(reached); // A cancelled request can still deliver a delayed reply.
+  }
+  bool requiresKnownUnsavedInputForDiscard() const override { return strictFormState; }
+  void checkUnsavedInput(std::function<void(std::optional<bool>)> done) override {
+    if (deferFormCheck) formChecks.append(std::move(done));
+    else EngineView::checkUnsavedInput(std::move(done));
+  }
+  void navigate(const QUrl &next) {
+    emit loadStarted();
+    url_ = next;
+    emit urlChanged(next);
+    emit loadFinished(true);
+  }
   bool hasOpenDialog() const override { return dialog; }
   void setAudible(bool value) {
     audible = value;
@@ -60,7 +112,7 @@ class FakeEngineView final : public dalinira::engine::EngineView {
   // typed form values would.
   void runJavaScript(const QString &script, std::function<void(const QVariant &)> callback) override {
     if (script == QString::fromUtf8(dalinira::unsavedInputScript())) ++unsavedInputChecks;
-    if (callback) callback(QVariant(unsavedInput));
+    if (callback) callback(unknownInput ? QVariant() : QVariant(unsavedInput));
   }
 
   // The content process a real engine reports; none while discarded.
@@ -74,7 +126,18 @@ class FakeEngineView final : public dalinira::engine::EngineView {
   int discards = 0;
   int unsavedInputChecks = 0;
   bool unsavedInput = false;
+  bool unknownInput = false;
+  bool strictFormState = false;
+  bool deferFormCheck = false;
+  bool asyncLifecycle = false;
+  int cancellations = 0;
+  QList<PendingLifecycle> requests;
+  QList<std::function<void(std::optional<bool>)>> formChecks;
   qint64 processId = 0;
+  bool lifecycleSupported = true;
+  bool refuseFrozen = false;  // supported, but refused for now (as while shown)
+  int sleepRequests = 0;      // every Frozen/Discarded request, granted or not
+  int frozenRefusals = 0;
 
  private:
   QUrl url_;
@@ -121,7 +184,7 @@ struct Tabs {
 
 }  // namespace
 
-int main(int argc, char *argv[]) {
+int runPolicyChecks(int argc, char *argv[]) {
   QApplication app(argc, argv);
   QTemporaryDir settingsRoot;
   QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -339,13 +402,13 @@ int main(int argc, char *argv[]) {
   }
 
   {
-    std::cout << "[10] Both engines' tabs feed the same resource model inputs..." << std::endl;
+    std::cout << "[10] Every tab's page feeds the resource model inputs..." << std::endl;
     Tabs tabs;
     tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
-    tabs.add(QStringLiteral("https://a.example/"));  // EngineView adapter (the WebKit path)
-    auto *chromium = new QWebEngineView(&tabs.window);  // QWebEnginePage adapter (the Chromium path)
-    const auto chromiumId = tabs.manager.registerTab(chromium, &tabs.window, false, QStringLiteral("Chromium tab"));
+    tabs.add(QStringLiteral("https://a.example/"));  // shown
+    tabs.add(QStringLiteral("https://b.example/"));  // in the background
     tabs.views[0]->processId = 4242;
+    tabs.views[1]->processId = 4343;
     tabs.activate(0);
     const QVector<dalinira::TabResourceInput> inputs = dalinira::TabResourceModel::inputs(tabs.manager);
     assert(inputs.size() == 2);
@@ -353,8 +416,8 @@ int main(int argc, char *argv[]) {
       if (input.id == tabs.ids[0]) {
         assert(input.processId == 4242 && input.visible && input.lifecycle == TabLifecycleState::Active);
       } else {
-        assert(input.id == chromiumId && !input.visible && input.lifecycle == TabLifecycleState::Active);
-        assert(input.processId == chromium->page()->renderProcessPid());
+        assert(input.id == tabs.ids[1] && !input.visible && input.lifecycle == TabLifecycleState::Active);
+        assert(input.processId == 4343);
       }
     }
     std::cout << "[PASS]" << std::endl;
@@ -368,7 +431,12 @@ int main(int argc, char *argv[]) {
     tabs.add(QStringLiteral("https://b.example/"));
     tabs.add(QStringLiteral("https://c.example/"));
     tabs.views[1]->processId = getpid();  // real processes for the real /proc reader
-    tabs.views[2]->processId = getppid();
+    // Read only a second test-owned process. A contained worker deliberately
+    // cannot inspect its uncontained supervisor's /proc memory accounting.
+    QProcess memoryPeer;
+    memoryPeer.start(QStringLiteral("/usr/bin/sleep"), {QStringLiteral("30")});
+    assert(memoryPeer.waitForStarted(1000));
+    tabs.views[2]->processId = memoryPeer.processId();
     tabs.activate(2);
     tabs.activate(1);
     tabs.activate(0);
@@ -385,6 +453,8 @@ int main(int argc, char *argv[]) {
     assert(tabs.perf->wakeTab(tabs.ids[2]));
     const dalinira::TabResourceSnapshot woke = tabs.manager.resourceSnapshot(tabs.ids[2]);
     assert(woke.activity == dalinira::TabActivity::Background && woke.memory == dalinira::TabMemoryAttribution::Dedicated);
+    memoryPeer.terminate();
+    assert(memoryPeer.waitForFinished(5000));
     std::cout << "[PASS]" << std::endl;
   }
 
@@ -494,6 +564,365 @@ int main(int argc, char *argv[]) {
     std::cout << "[PASS]" << std::endl;
   }
 
+  {
+    std::cout << "[16] Light sleep the engine refuses is not recorded, and is retried after a backoff..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Balanced);
+    tabs.perf->setSleepAfterMs(200);
+    tabs.add(QStringLiteral("https://a.example/"));
+    tabs.add(QStringLiteral("https://b.example/"));
+    tabs.views[0]->refuseFrozen = true;
+    tabs.activate(0);
+    tabs.activate(1);
+    int frozenSignals = 0;
+    int stateSignals = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabFrozen, [&](TabManager::TabId) { ++frozenSignals; });
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabLifecycleStateChanged,
+                     [&](TabManager::TabId, TabLifecycleState) { ++stateSignals; });
+    const quint64 checksBefore = tabs.perf->deadlineCheckCount();
+    pump(700);
+    assert(tabs.views[0]->frozenRefusals >= 1 && "the engine was asked");
+    assert(tabs.state(0) == TabLifecycleState::Active && "a refused freeze is not recorded");
+    assert(tabs.perf->metadata(tabs.ids[0]).freezeCount == 0 && !tabs.perf->metadata(tabs.ids[0]).frozenByDaliNira);
+    assert(frozenSignals == 0 && stateSignals == 0 && "nothing announces a state the engine did not reach");
+    assert(!tabs.perf->isTabFrozen(tabs.ids[0]));
+    // Without the backoff the due tab would be re-dispatched every millisecond.
+    assert(tabs.views[0]->frozenRefusals <= 2 && tabs.perf->deadlineCheckCount() - checksBefore < 10);
+    // Once the engine accepts, the retry after the backoff freezes it.
+    tabs.views[0]->refuseFrozen = false;
+    pump(1300);
+    assert(tabs.state(0) == TabLifecycleState::Frozen && tabs.views[0]->lifecycleState() == TabLifecycleState::Frozen);
+    assert(tabs.perf->metadata(tabs.ids[0]).freezeCount == 1 && frozenSignals == 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[17] An engine without sleeping is never asked, offered or reported as sleeping..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(100);
+    tabs.add(QStringLiteral("https://a.example/"));
+    tabs.add(QStringLiteral("https://b.example/"));
+    tabs.add(QStringLiteral("https://c.example/"));
+    for (FakeEngineView *view : tabs.views) view->lifecycleSupported = false;
+    int sleepSignals = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabFrozen, [&](TabManager::TabId) { ++sleepSignals; });
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabDiscarded, [&](TabManager::TabId) { ++sleepSignals; });
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabAboutToSleep, [&](TabManager::TabId) { ++sleepSignals; });
+    tabs.activate(0);
+    tabs.activate(1);
+    tabs.activate(2);
+    tabs.perf->memoryPressureMonitor()->setSimulatedPressureLevel(dalinira::MemoryPressureLevel::Moderate);
+    const quint64 checksBefore = tabs.perf->deadlineCheckCount();
+    pump(600);
+    for (int i = 0; i < 2; ++i) {
+      assert(tabs.state(i) == TabLifecycleState::Active);
+      assert(tabs.views[i]->sleepRequests == 0 && "the automatic policy never attempts it");
+      assert(tabs.views[i]->unsavedInputChecks == 0 && "nor checks the page for it");
+      assert(!tabs.perf->canSleepNow(tabs.ids[i]) && "the Sleep menu item is disabled");
+      assert(!tabs.perf->sleepTab(tabs.ids[i]));
+    }
+    assert(tabs.perf->sleepOtherTabs(&tabs.window, tabs.ids[2]) == 0);
+    assert(tabs.views[0]->sleepRequests == 0 && tabs.views[1]->sleepRequests == 0);
+    assert(sleepSignals == 0 && tabs.perf->sleepingTabs().isEmpty());
+    assert(tabs.perf->deadlineCheckCount() - checksBefore < 3 && "no deadline is scheduled for it");
+    std::cout << "[PASS]" << std::endl;
+  }
+
+
+  {
+    std::cout << "[18] IPC transitions publish state, flags and statistics only after completion..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://async.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    int slept = 0, restored = 0, failed = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabDiscarded, [&](auto) { ++slept; });
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabRestored, [&](auto) { ++restored; });
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabLifecycleTransitionFailed, [&](auto, auto) { ++failed; });
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    assert(tabs.state(0) == TabLifecycleState::Active && slept == 0);
+    assert(tabs.perf->metadata(tabs.ids[0]).discardCount == 0 && !tabs.perf->metadata(tabs.ids[0]).sleptManually);
+    assert(!tabs.perf->sleepTab(tabs.ids[0]) && view->requests.size() == 1);
+    assert(view->requests[0].userInitiated && "manual sleep intent must reach the engine preflight");
+    view->complete(0, true);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && slept == 1);
+    assert(tabs.perf->metadata(tabs.ids[0]).discardCount == 1 && tabs.perf->metadata(tabs.ids[0]).sleptManually);
+    assert(tabs.perf->wakeTab(tabs.ids[0]));
+    assert(tabs.state(0) == TabLifecycleState::Discarded && restored == 0);
+    assert(!tabs.perf->wakeTab(tabs.ids[0]) && view->requests.size() == 2);
+    view->complete(1, false);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && restored == 0 && failed == 1);
+    assert(tabs.perf->wakeTab(tabs.ids[0]));
+    tabs.activate(0);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && view->requests.size() == 3 && restored == 0);
+    view->complete(2, true);
+    assert(tabs.state(0) == TabLifecycleState::Active && restored == 1);
+    assert(tabs.perf->metadata(tabs.ids[0]).restoreCount == 1);
+    view->complete(0, true); // duplicate reply to an old request
+    assert(tabs.state(0) == TabLifecycleState::Active && slept == 1 && restored == 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[19] Refusal and timeout leave state unchanged and invalidate late replies..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://async.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    int failed = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabLifecycleTransitionFailed, [&](auto, auto) { ++failed; });
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    view->complete(0, false);
+    assert(tabs.state(0) == TabLifecycleState::Active && failed == 1);
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    pump(TabPerformanceManager::kLifecycleTransitionTimeoutMs + 100);
+    assert(view->cancellations == 1 && failed == 2 && tabs.state(0) == TabLifecycleState::Active);
+    view->complete(1, true);
+    assert(tabs.state(0) == TabLifecycleState::Active && tabs.perf->metadata(tabs.ids[0]).discardCount == 0 && failed == 2);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[20] Navigation, activation, transfer and close cancel pending source transitions..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://async.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    view->navigate(QUrl(QStringLiteral("https://async.example/next")));
+    view->complete(0, true);
+    assert(tabs.state(0) == TabLifecycleState::Active && view->cancellations == 1);
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    tabs.activate(0);
+    view->complete(1, true);
+    assert(tabs.state(0) == TabLifecycleState::Active && view->cancellations == 2);
+    tabs.activate(1);
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    QWidget otherOwner;
+    assert(tabs.manager.transfer(tabs.ids[0], &otherOwner, false));
+    view->complete(2, true);
+    assert(tabs.state(0) == TabLifecycleState::Active && view->cancellations == 3);
+    assert(tabs.manager.transfer(tabs.ids[0], &tabs.window, false));
+    tabs.activate(1); // A transfer selects the moved tab; background it again.
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    assert(tabs.manager.remove(tabs.ids[0]));
+    view->complete(3, true);
+    assert(!tabs.perf->trackedWebTabs().contains(tabs.ids[0]) && view->cancellations == 4);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[shutdown] Destroy a page with an outstanding lifecycle request..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://shutdown.example/"));
+    tabs.add(QStringLiteral("https://foreground.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    const auto id = tabs.ids[0];
+    assert(tabs.perf->sleepTab(id));
+    delete view;
+    tabs.views[0] = nullptr;
+    assert(!tabs.manager.record(id));
+    assert(!tabs.perf->trackedWebTabs().contains(id));
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[21] IPC discard requires a known current form result; cancellation also covers preflight..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://forms.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    view->strictFormState = true;
+    view->unknownInput = true;
+    assert(!tabs.perf->sleepTab(tabs.ids[0]));
+    assert(view->requests.isEmpty() && view->discards == 0 && !tabs.perf->isTabFormDirty(tabs.ids[0]));
+    view->unknownInput = false;
+    view->deferFormCheck = true;
+    assert(tabs.perf->sleepTab(tabs.ids[0]) && view->requests.isEmpty());
+    tabs.activate(0);
+    view->formChecks[0](false);
+    assert(view->requests.isEmpty() && tabs.state(0) == TabLifecycleState::Active);
+    tabs.activate(1);
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    view->formChecks[1](false);
+    assert(view->requests.size() == 1 && tabs.state(0) == TabLifecycleState::Active);
+    view->complete(0, true);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && view->discards == 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[22] Unknown IPC form checks block automatic discard without a timer loop..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(30);
+    tabs.add(QStringLiteral("https://forms.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.views[0]->strictFormState = true;
+    tabs.views[0]->unknownInput = true;
+    tabs.activate(1);
+    pump(200);
+    assert(tabs.views[0]->discards == 0 && tabs.state(0) == TabLifecycleState::Frozen);
+    const auto checked = tabs.views[0]->unsavedInputChecks;
+    const auto deadlines = tabs.perf->deadlineCheckCount();
+    pump(100);
+    assert(tabs.views[0]->unsavedInputChecks == checked && tabs.perf->deadlineCheckCount() <= deadlines + 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+
+  {
+    std::cout << "[23] Automatic IPC stages wait for their acknowledgments without deadline polling..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(30);
+    tabs.add(QStringLiteral("https://async.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    tabs.activate(1);
+    pump(100);
+    assert(view->requests.size() == 1 && view->requests[0].target == TabLifecycleState::Frozen);
+    assert(tabs.state(0) == TabLifecycleState::Active && tabs.perf->metadata(tabs.ids[0]).freezeCount == 0);
+    const auto deadlines = tabs.perf->deadlineCheckCount();
+    pump(100);
+    assert(view->requests.size() == 1 && tabs.perf->deadlineCheckCount() <= deadlines + 1);
+    view->complete(0, true);
+    pump(30);
+    assert(tabs.state(0) == TabLifecycleState::Frozen && view->requests.size() == 2);
+    assert(view->requests[1].target == TabLifecycleState::Discarded && tabs.perf->metadata(tabs.ids[0]).discardCount == 0);
+    assert(!view->requests[0].userInitiated && !view->requests[1].userInitiated &&
+           "automatic freeze/discard must never acquire permission to prompt");
+    view->complete(1, true);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && tabs.perf->metadata(tabs.ids[0]).discardCount == 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[24] A newly protected page cancels an IPC transition before it applies..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://async.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    tabs.activate(1);
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    tabs.perf->setPageDialogActive(tabs.ids[0], true);
+    view->complete(0, true);
+    assert(view->cancellations == 1 && tabs.state(0) == TabLifecycleState::Active);
+    assert(tabs.perf->metadata(tabs.ids[0]).discardCount == 0);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[25] Explicit confirmation pauses only its native deadline; activation still cancels..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://confirm.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    int failed = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabLifecycleTransitionFailed, [&](auto, auto) { ++failed; });
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    view->confirmationPending(true);
+    pump(TabPerformanceManager::kLifecycleTransitionTimeoutMs + 100);
+    assert(view->cancellations == 0 && failed == 0 && tabs.state(0) == TabLifecycleState::Active);
+    view->confirmationPending(false);
+    view->complete(0, true);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && tabs.perf->metadata(tabs.ids[0]).discardCount == 1);
+    assert(tabs.perf->wakeTab(tabs.ids[0]));
+    view->complete(1, true);
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    view->confirmationPending(true);
+    tabs.activate(0);
+    view->confirmationPending(false);
+    view->complete(2, true);
+    assert(view->cancellations == 1 && tabs.state(0) == TabLifecycleState::Active && failed == 0);
+    assert(tabs.perf->metadata(tabs.ids[0]).discardCount == 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[26] Native work after confirmation still times out and rejects a late completion..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    tabs.add(QStringLiteral("https://confirm.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.activate(1);
+    auto *view = tabs.views[0];
+    view->asyncLifecycle = true;
+    int failed = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::tabLifecycleTransitionFailed, [&](auto, auto) { ++failed; });
+    assert(tabs.perf->sleepTab(tabs.ids[0]));
+    view->confirmationPending(true);
+    view->confirmationPending(false);
+    pump(TabPerformanceManager::kLifecycleTransitionTimeoutMs + 100);
+    assert(view->cancellations == 1 && failed == 1 && tabs.state(0) == TabLifecycleState::Active);
+    view->complete(0, true);
+    assert(tabs.state(0) == TabLifecycleState::Active && tabs.perf->metadata(tabs.ids[0]).discardCount == 0);
+    std::cout << "[PASS]" << std::endl;
+  }
+
   std::cout << "=== ALL SHARED TAB SLEEPING POLICY TESTS PASSED ===" << std::endl;
   return 0;
+}
+
+int main(int argc, char *argv[]) {
+#ifdef Q_OS_LINUX
+  assert(::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0);
+  // Helper processes can live until process teardown, beyond QApplication.
+  // Run the checks in one owned child; this parent has no engine context and
+  // keeps its exiting descendants inside the supervised lifetime.
+  const pid_t worker = ::fork();
+  assert(worker >= 0);
+  if (worker == 0) return runPolicyChecks(argc, argv);
+  QElapsedTimer execution;
+  execution.start();
+  int workerStatus = 0;
+  bool finished = false;
+  while (execution.elapsed() < 75000) {
+    const auto waited = ::waitpid(worker, &workerStatus, WNOHANG);
+    if (waited == worker) { finished = true; break; }
+    if (waited < 0 && errno != EINTR) break;
+    QThread::msleep(10);
+  }
+  assert(finished && "owned policy child exceeded its bounded execution time");
+  const int result = WIFEXITED(workerStatus) ? WEXITSTATUS(workerStatus) : 1;
+  // Reap only this private worker's exiting children. Never signal or select
+  // unrelated processes by name/PID.
+  QElapsedTimer cleanup;
+  cleanup.start();
+  bool complete = false;
+  while (cleanup.elapsed() < 5000) {
+    int status = 0;
+    const pid_t child = ::waitpid(-1, &status, WNOHANG);
+    if (child > 0) { std::cout << "Reaped owned helper " << child << std::endl; continue; }
+    if (child < 0 && errno == ECHILD) { complete = true; break; }
+    if (child < 0 && errno == EINTR) continue;
+    QThread::msleep(10);
+  }
+  assert(complete && "test-owned helpers did not stop after QApplication teardown");
+  return result;
+#else
+  return runPolicyChecks(argc, argv);
+#endif
 }

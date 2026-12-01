@@ -1,4 +1,5 @@
 #include "general_download_manager.h"
+#include "core/proxy_policy.h"
 #include "i18n/i18n.h"
 
 #include "security_utils.h"
@@ -13,6 +14,8 @@
 #include <QLoggingCategory>
 #include <QNetworkAccessManager>
 #include <QNetworkCookieJar>
+#include <QNetworkProxy>
+#include <memory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -133,8 +136,13 @@ struct GeneralDownloadManager::Part {
 };
 
 struct GeneralDownloadManager::Task {
+  ~Task() {
+    if (network) network->deleteLater();
+  }
   QUuid id;
   GeneralDownloadRequest request;
+  QNetworkAccessManager *network = nullptr;  // only for a context's cookies
+  bool redirectsResolved = false;
   TaskPhase phase = TaskPhase::PendingProbe;
   QVector<Part> parts;
   QPointer<QNetworkReply> probe;
@@ -187,6 +195,7 @@ GeneralDownloadManager::GeneralDownloadManager(const QString &historyPath,
   } else if (!network_->cookieJar()) {
     network_->setCookieJar(new QNetworkCookieJar(network_));
   }
+  dalinira::network::applyProxyPolicy(network_);
   load();
   speedTimer_ = new QTimer(this);
   speedTimer_->setInterval(1000);
@@ -631,10 +640,82 @@ void GeneralDownloadManager::scheduleQueue() {
   }
 }
 
-void GeneralDownloadManager::startHeadProbe(Task *task) {
+// A download's cookies are those of its source context (a Gecko page) and
+// belong to their own domains and paths. They live in a jar of
+// this task alone, so Qt sends each only to matching URLs, a redirect to
+// another site included; a raw Cookie header would follow every redirect.
+QNetworkAccessManager *GeneralDownloadManager::networkFor(Task *task) {
+  // An anonymous Gecko request must not inherit the shared Qt jar either.
+  // Other engines retain their existing no-context network configuration.
+  if (task->request.cookies.isEmpty() && task->request.sourceEngine != dalinira::engine::EngineType::Gecko)
+    return network_;
+  if (!task->network) {
+    task->network = new QNetworkAccessManager(this);
+    dalinira::network::applyProxyPolicy(task->network);
+    auto *jar = new QNetworkCookieJar(task->network);
+    for (QNetworkCookie cookie : std::as_const(task->request.cookies)) {
+      if (cookie.domain().isEmpty()) cookie.setDomain(task->request.url.host());  // host-only
+      if (cookie.path().isEmpty()) cookie.setPath(QStringLiteral("/"));
+      jar->insertCookie(cookie);
+    }
+    task->network->setCookieJar(jar);
+  }
+  return task->network;
+}
+
+// Qt copies a request's Cookie header to the redirected request unless the
+// cookie jar has cookies for the new URL: a site's cookies would reach the
+// site it redirects to. A download with cookies therefore follows its
+// redirects here, one hop at a time (each hop's own cookies only), and runs
+// on the final URL with same-origin redirects only (applyRequestHeaders).
+void GeneralDownloadManager::resolveRedirects(Task *task, int hopsLeft) {
   QNetworkRequest request(task->request.url);
   applyRequestHeaders(&request, task->request);
-  QNetworkReply *reply = network_->head(request);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  QNetworkReply *reply = networkFor(task)->get(request);
+  task->probe = reply;
+  auto handled = std::make_shared<bool>(false);
+  const auto step = [this, id = task->id, reply, hopsLeft, handled] {
+    if (*handled) return;
+    *handled = true;
+    Task *current = tasks_.value(id, nullptr);
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QVariant location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute);
+    const QUrl target = reply->url().resolved(location.toUrl());
+    reply->abort();  // only the headers were needed
+    reply->deleteLater();
+    if (!current || current->probe != reply) {
+      scheduleQueue();
+      return;
+    }
+    current->probe = nullptr;
+    if (status >= 300 && status < 400 && location.isValid()) {
+      const bool downgrade = current->request.url.scheme() == QLatin1String("https") &&
+                             target.scheme() != QLatin1String("https");
+      if (hopsLeft <= 0 || downgrade || !canHandleUrl(target)) {
+        finish(current, GeneralDownloadState::Failed, I18n::text(QStringLiteral("downloads.state_failed")));
+        return;
+      }
+      current->request.url = target;
+      resolveRedirects(current, hopsLeft - 1);
+      return;
+    }
+    current->redirectsResolved = true;
+    startHeadProbe(current);
+  };
+  connect(reply, &QNetworkReply::metaDataChanged, this, step);
+  connect(reply, &QNetworkReply::finished, this, step);
+}
+
+void GeneralDownloadManager::startHeadProbe(Task *task) {
+  if ((!task->request.cookies.isEmpty() || task->request.sourceEngine == dalinira::engine::EngineType::Gecko) &&
+      !task->redirectsResolved) {
+    resolveRedirects(task, 10);
+    return;
+  }
+  QNetworkRequest request(task->request.url);
+  applyRequestHeaders(&request, task->request);
+  QNetworkReply *reply = networkFor(task)->head(request);
   task->probe = reply;
   connect(reply, &QNetworkReply::finished, this, [this, id = task->id, reply] {
     Task *current = tasks_.value(id, nullptr);
@@ -660,7 +741,7 @@ void GeneralDownloadManager::startRangeProbe(Task *task) {
   QNetworkRequest request(task->request.url);
   applyRequestHeaders(&request, task->request);
   request.setRawHeader(QByteArrayLiteral("Range"), QByteArrayLiteral("bytes=0-0"));
-  QNetworkReply *reply = network_->get(request);
+  QNetworkReply *reply = networkFor(task)->get(request);
   task->probe = reply;
   connect(reply, &QNetworkReply::readyRead, reply, [reply] {
     if (reply->bytesAvailable() > 4096) reply->abort();
@@ -941,7 +1022,7 @@ void GeneralDownloadManager::startPart(Task *task, int partIndex, qint64 start, 
     else if (index >= 0 && !jobs_[index].lastModified.isEmpty())
       request.setRawHeader(QByteArrayLiteral("If-Range"), jobs_[index].lastModified);
   }
-  QNetworkReply *reply = network_->get(request);
+  QNetworkReply *reply = networkFor(task)->get(request);
   part.reply = reply;
   connect(reply, &QNetworkReply::metaDataChanged, this,
           [this, id = task->id, partIndex, useRange, start, end] {
@@ -1885,23 +1966,16 @@ QString GeneralDownloadManager::uniqueTargetPath(const QString &directory, const
 
 void GeneralDownloadManager::applyRequestHeaders(QNetworkRequest *request,
                                                  const GeneralDownloadRequest &source) const {
+  // With cookies: redirects were followed before (resolveRedirects); a later
+  // one may stay on the same origin only.
   request->setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                        QNetworkRequest::NoLessSafeRedirectPolicy);
+                        source.cookies.isEmpty() && source.sourceEngine != dalinira::engine::EngineType::Gecko
+                            ? QNetworkRequest::NoLessSafeRedirectPolicy
+                            : QNetworkRequest::SameOriginRedirectPolicy);
   if (!source.userAgent.isEmpty()) request->setRawHeader(QByteArrayLiteral("User-Agent"), source.userAgent);
   if (!source.referrer.isEmpty()) request->setRawHeader(QByteArrayLiteral("Referer"), source.referrer);
-  // Directly attach the source context's scoped cookies to this request.
-  // This guarantees strict engine and request isolation without polluting
-  // the shared network manager's cookie jar across distinct downloads.
-  if (!source.cookies.isEmpty()) {
-    QByteArray cookieHeader;
-    for (const QNetworkCookie &cookie : source.cookies) {
-      if (!cookieHeader.isEmpty()) cookieHeader.append("; ");
-      cookieHeader.append(cookie.toRawForm(QNetworkCookie::NameAndValueOnly));
-    }
-    if (!cookieHeader.isEmpty()) {
-      request->setRawHeader(QByteArrayLiteral("Cookie"), cookieHeader);
-    }
-  }
+  // The source context's cookies come from the task's own jar (networkFor),
+  // matched per URL: never a raw header that would follow redirects.
 }
 
 void GeneralDownloadManager::updateProgress(Task *task) {
@@ -1963,6 +2037,7 @@ void GeneralDownloadManager::persist() const {
     const GeneralDownloadRequest request = requests_.value(job.id);
     QJsonObject object;
     object.insert(QStringLiteral("id"), job.id.toString(QUuid::WithoutBraces));
+    object.insert(QStringLiteral("sourceEngine"), dalinira::engine::engineKey(job.sourceEngine));
     object.insert(QStringLiteral("url"), BrowserSecurity::sanitizeUrlForPersistence(job.url)
         .toString(QUrl::FullyEncoded));
     object.insert(QStringLiteral("fileName"), job.fileName);
@@ -2002,6 +2077,8 @@ void GeneralDownloadManager::load() {
     const QJsonObject object = value.toObject();
     GeneralDownloadJob job;
     job.id = QUuid(object.value(QStringLiteral("id")).toString());
+    // Jobs of the retired engines (Chromium, WebKit) resume as Gecko's.
+    job.sourceEngine = dalinira::engine::EngineType::Gecko;
     job.url = QUrl(object.value(QStringLiteral("url")).toString());
     job.fileName = BrowserSecurity::sanitizeDownloadFileName(object.value(QStringLiteral("fileName")).toString());
     job.targetPath = QFileInfo(object.value(QStringLiteral("targetPath")).toString()).absoluteFilePath();
@@ -2028,6 +2105,7 @@ void GeneralDownloadManager::load() {
     }
     GeneralDownloadRequest request;
     request.url = job.url;
+    request.sourceEngine = job.sourceEngine;
     request.suggestedFileName = job.fileName;
     request.targetDirectory = QFileInfo(job.targetPath).absolutePath();
     request.mimeType = job.mimeType;

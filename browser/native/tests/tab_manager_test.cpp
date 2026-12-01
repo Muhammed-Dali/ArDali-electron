@@ -4,9 +4,8 @@
 #include <QApplication>
 #include <QPixmap>
 #include <QTemporaryDir>
-#include <QWebEnginePage>
-#include <QWebEngineProfile>
-#include <QWebEngineView>
+
+#include "engine/engine_view.h"
 
 #include <iostream>
 
@@ -14,19 +13,17 @@ int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
   QObject mainOwner;
   QObject detachedOwner;
-  QWebEngineProfile profile("dalinira-tab-manager-test", &app);
-  QWebEngineView first;
-  QWebEngineView second;
-  first.setPage(new QWebEnginePage(&profile, &first));
-  second.setPage(new QWebEnginePage(&profile, &second));
-  QWebEnginePage *const firstPage = first.page();
+  // Engine pages: the tab's content is the engine view itself.
+  dalinira::engine::EngineView first;
+  dalinira::engine::EngineView second;
 
   TabManager manager;
-  const auto firstId = manager.registerTab(&first, &mainOwner, false, "First");
-  const auto secondId = manager.registerTab(&second, &mainOwner, false, "Second");
+  const auto firstId = manager.registerEngineTab(&first, &mainOwner, false, "First");
+  const auto secondId = manager.registerEngineTab(&second, &mainOwner, false, "Second");
   if (firstId.isNull() || secondId.isNull() || !manager.activate(secondId)) return 1;
   if (!manager.transfer(firstId, &detachedOwner, true)) return 1;
-  if (manager.record(firstId)->page != firstPage || !manager.record(firstId)->detached) return 1;
+  if (manager.record(firstId)->content != &first || !manager.record(firstId)->detached ||
+      !manager.record(firstId)->lifecycle) return 1;
   manager.updateUrl(secondId, QUrl("https://example.com/session"));
   manager.updateTitle(secondId, "Session tab");
   if (!manager.markRendererCrashed(secondId, 2, 137) || !manager.record(secondId)->rendererCrashed) return 1;

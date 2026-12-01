@@ -30,7 +30,7 @@ class MediaDownloadPage final : public QWidget {
  public:
   explicit MediaDownloadPage(MediaDownloadService *service,
                              BrowserProfileService *profileService,
-                             QWidget *parent = nullptr);
+                             QWidget *parent = nullptr, bool sourceScoped = false);
 
   void setSourceUrl(const QUrl &url, bool analyzeImmediately = true);
   QUrl sourceUrl() const;
@@ -45,6 +45,8 @@ class MediaDownloadPage final : public QWidget {
   void analyzeInput();
   void applyAnalysis(const MediaAnalysisResult &result);
   void setAnalysisLoading(bool loading, const QString &message = {});
+  void clearSourceAnalysis();
+  void resumeDeferredSourceAnalysis();
   void setMode(const QString &mode);
   void refreshFormatChoices();
   void updateSelectionSummary();
@@ -122,4 +124,7 @@ class MediaDownloadPage final : public QWidget {
   QNetworkAccessManager *thumbnailNetwork_ = nullptr;
   QNetworkReply *thumbnailReply_ = nullptr;
   MediaAnalysisResult analysis_;
+  bool sourceScoped_ = false;
+  QUrl pendingSourceAnalysis_;
+  QUrl deferredSourceAnalysis_;
 };

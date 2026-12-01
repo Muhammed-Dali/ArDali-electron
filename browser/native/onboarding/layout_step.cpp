@@ -54,7 +54,8 @@ class ClickableRowOption : public QFrame {
 class LayoutPreviewWidget : public QWidget {
  public:
   explicit LayoutPreviewWidget(QWidget *parent = nullptr) : QWidget(parent) {
-    setFixedHeight(380);
+    setMinimumHeight(290);
+    setMaximumHeight(344);
     setMaximumWidth(860);
     setMinimumWidth(820);
     setObjectName(QStringLiteral("layoutPreviewWidget"));
@@ -1013,15 +1014,15 @@ QString LayoutStep::backButtonText() const {
 
 void LayoutStep::setupUi() {
   auto *rootLayout = new QVBoxLayout(this);
-  rootLayout->setContentsMargins(24, 8, 24, 12);
+  rootLayout->setContentsMargins(24, 6, 24, 4);
   rootLayout->setSpacing(0);
-  rootLayout->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+  rootLayout->setAlignment(Qt::AlignCenter);
 
-  // 1. Live Miniature Layout Preview (Aşağıya doğru uzatıldı: 380px)
+  // 1. Live Miniature Layout Preview
   previewWidget_ = new LayoutPreviewWidget(this);
   rootLayout->addWidget(previewWidget_, 0, Qt::AlignHCenter);
 
-  rootLayout->addSpacing(22);
+  rootLayout->addSpacing(14);
 
   // 2. Selection Cards Row (Alta indirildi: sabit 116px yükseklik ve aşağı konum)
   auto *cardsRow = new QWidget(this);

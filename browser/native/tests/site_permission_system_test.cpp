@@ -14,6 +14,7 @@
 #include <iostream>
 
 #include "browser_window.h"
+#include "recording_engine_backend.h"
 #include "core/browser_icons.h"
 #include "core/browser_profile_service.h"
 #include "core/site_controls_bubble.h"
@@ -21,11 +22,11 @@
 #include "desktop_tabs/tab_strip_widget.h"
 
 int main(int argc, char *argv[]) {
-  // Required for WebEngine & widgets in test mode
+  // Native UI test: no browser engine or network is started.
   qputenv("QT_QPA_PLATFORM", QByteArray("offscreen"));
-  qputenv("QTWEBENGINE_CHROMIUM_FLAGS", QByteArray("--no-sandbox --disable-gpu"));
 
   QApplication app(argc, argv);
+  dalinira::test::ScopedRecordingBackend recordingBackend;
 
   QTemporaryDir tempDir;
   assert(tempDir.isValid());
@@ -101,14 +102,12 @@ int main(int argc, char *argv[]) {
     std::cout << "[TEST 4] camera Ask permission popup" << std::endl;
     BrowserProfileService service(tempDir.path(), nullptr);
     const QUrl camUrl(QStringLiteral("https://meet.google.com"));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    auto res = service.evaluatePermissionPolicy(camUrl, QWebEnginePermission::PermissionType::MediaVideoCapture);
+    auto res = service.evaluatePermissionPolicy(camUrl, SitePermission::PermissionType::MediaVideoCapture);
     assert(res == BrowserProfileService::OriginPolicyResult::Prompt);
 
     SitePermissionPromptBubble prompt;
-    prompt.setupPrompt(camUrl, QWebEnginePermission::PermissionType::MediaVideoCapture);
+    prompt.setupPrompt(camUrl, SitePermission::PermissionType::MediaVideoCapture);
     assert(prompt.promptText().contains(QStringLiteral("kamera")));
-#endif
   }
 
   // -------------------------------------------------------------
@@ -128,9 +127,7 @@ int main(int argc, char *argv[]) {
     assert(window.hasTabSessionPermission(tabA, origin, QStringLiteral("camera")));
     assert(!profileService->allowedOrigins(QStringLiteral("camera")).contains(origin));
     assert(!profileService->hasSitePermissionRule(QStringLiteral("camera"), origin));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     assert(profileService->sitePermissions().isEmpty());
-#endif
   }
 
   // -------------------------------------------------------------
@@ -217,10 +214,8 @@ int main(int argc, char *argv[]) {
     bool added = service.addSitePermissionRule(QStringLiteral("camera"), origin, true);
     assert(added);
     assert(service.allowedOrigins(QStringLiteral("camera")).contains(origin));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    assert(service.evaluatePermissionPolicy(QUrl(origin), QWebEnginePermission::PermissionType::MediaVideoCapture)
+    assert(service.evaluatePermissionPolicy(QUrl(origin), SitePermission::PermissionType::MediaVideoCapture)
            == BrowserProfileService::OriginPolicyResult::Allow);
-#endif
   }
 
   // -------------------------------------------------------------
@@ -231,10 +226,8 @@ int main(int argc, char *argv[]) {
     const QString origin = QStringLiteral("https://studio.youtube.com");
     BrowserProfileService reloaded(tempDir.path(), nullptr);
     assert(reloaded.allowedOrigins(QStringLiteral("camera")).contains(origin));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    assert(reloaded.evaluatePermissionPolicy(QUrl(origin), QWebEnginePermission::PermissionType::MediaVideoCapture)
+    assert(reloaded.evaluatePermissionPolicy(QUrl(origin), SitePermission::PermissionType::MediaVideoCapture)
            == BrowserProfileService::OriginPolicyResult::Allow);
-#endif
   }
 
   // -------------------------------------------------------------
@@ -246,10 +239,8 @@ int main(int argc, char *argv[]) {
     const QString origin = QStringLiteral("https://untrusted-site.com");
     service.addSitePermissionRule(QStringLiteral("camera"), origin, false);
     assert(service.deniedOrigins(QStringLiteral("camera")).contains(origin));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    assert(service.evaluatePermissionPolicy(QUrl(origin), QWebEnginePermission::PermissionType::MediaVideoCapture)
+    assert(service.evaluatePermissionPolicy(QUrl(origin), SitePermission::PermissionType::MediaVideoCapture)
            == BrowserProfileService::OriginPolicyResult::Deny);
-#endif
   }
 
   // -------------------------------------------------------------
@@ -284,10 +275,8 @@ int main(int argc, char *argv[]) {
 
     BrowserProfileService reloaded(tempDir.path(), nullptr);
     assert(reloaded.allowedOrigins(QStringLiteral("microphone")).contains(origin));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    assert(reloaded.evaluatePermissionPolicy(QUrl(origin), QWebEnginePermission::PermissionType::MediaAudioCapture)
+    assert(reloaded.evaluatePermissionPolicy(QUrl(origin), SitePermission::PermissionType::MediaAudioCapture)
            == BrowserProfileService::OriginPolicyResult::Allow);
-#endif
   }
 
   // -------------------------------------------------------------
@@ -295,14 +284,12 @@ int main(int argc, char *argv[]) {
   // -------------------------------------------------------------
   {
     std::cout << "[TEST 15] camera+microphone combined request" << std::endl;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    using PT = QWebEnginePermission::PermissionType;
+    using PT = SitePermission::PermissionType;
     assert(BrowserProfileService::permissionKeyFromType(PT::MediaAudioVideoCapture) == QStringLiteral("cameraMicrophone"));
 
     SitePermissionPromptBubble prompt;
     prompt.setupPrompt(QUrl(QStringLiteral("https://teams.microsoft.com")), PT::MediaAudioVideoCapture);
     assert(prompt.promptText().contains(QStringLiteral("kameranızı ve mikrofonunuzu")));
-#endif
   }
 
   // -------------------------------------------------------------

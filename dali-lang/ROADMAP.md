@@ -16,7 +16,7 @@ This roadmap tracks the long-term evolution path we agreed on.
 ## Phase 3: Host Decoupling
 - Reduce hard Electron coupling.
 - Host adapter layer abstraction.
-- First non-Electron host prototype (Chromium embed path).
+- First non-Electron host prototype (since retired; DaliNira now embeds Mozilla Gecko).
 
 ## Phase 4: Language Expansion
 - Stronger type model for DSP params.

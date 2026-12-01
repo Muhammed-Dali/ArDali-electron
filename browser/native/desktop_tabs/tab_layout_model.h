@@ -23,6 +23,7 @@ struct TabModelItem {
   bool isLoading = false;
   bool isSleeping = false;
   QVariant userData;
+  bool isTor = false;
 };
 
 class TabLayoutModel {
@@ -41,7 +42,26 @@ class TabLayoutModel {
       int draggedIndex = -1,
       int insertionSlot = -1,
       std::optional<QPoint> draggedTabTopLeft = std::nullopt,
-      const QFont &font = QFont()) const;
+      const QFont &font = QFont(),
+      int scrollOffset = 0) const;
+
+  // ---- Horizontal scrolling of the unpinned tab region ----------------
+  // Pinned tabs stay fixed at the left. The unpinned tabs form a content
+  // strip of computeContentWidth() pixels seen through a viewport of
+  // computeViewportWidth() pixels that starts right after the pinned tabs and
+  // ends before the "+" slot. scrollOffset is how many content pixels are
+  // scrolled off to the left (0 = first unpinned tab at the viewport's left).
+  // Tab widths never change: a scroll offset only shifts unpinned slots.
+  int computePinnedWidth(const QVector<TabModelItem> &items) const;
+  int computeViewportWidth(int availableWidth, const QVector<TabModelItem> &items) const;
+  int computeContentWidth(int availableWidth, const QVector<TabModelItem> &items) const;
+  int computeMaxScrollOffset(int availableWidth, const QVector<TabModelItem> &items) const;
+  int clampScrollOffset(int offset, int availableWidth, const QVector<TabModelItem> &items) const;
+  // The smallest scroll change that shows the whole active tab plus `margin`
+  // px of the neighbouring content on each side (where there is any). Returns
+  // the (clamped) current offset when the tab already fits, or is pinned.
+  int computeRevealOffset(int availableWidth, const QVector<TabModelItem> &items,
+                          int activeIndex, int currentOffset, int margin = 16) const;
 
   // Calculates unconstrained content width (sum of preferred tab widths)
   int computePreferredTotalWidth(const QVector<TabModelItem> &items) const;
@@ -60,7 +80,8 @@ class TabLayoutModel {
       int availableWidth,
       const QVector<TabModelItem> &items,
       int draggedIndex,
-      const QPoint &draggedLocalPoint) const;
+      const QPoint &draggedLocalPoint,
+      int scrollOffset = 0) const;
 
   // Calculates an insertion index (0..count) for a tab arriving from another
   // strip. Unlike computeInsertionSlot(), this can return the append position.
@@ -68,7 +89,8 @@ class TabLayoutModel {
       int availableWidth,
       const QVector<TabModelItem> &items,
       bool draggedTabPinned,
-      const QPoint &draggedLocalPoint) const;
+      const QPoint &draggedLocalPoint,
+      int scrollOffset = 0) const;
 
   // Recomputes icon/text/close hit bounds after animation changes visualRect.
   void applyVisualRect(TabGeometry &geometry, const QRect &visualRect,

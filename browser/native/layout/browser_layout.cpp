@@ -1,6 +1,9 @@
 #include "browser_layout.h"
 
 #include <QApplication>
+#include <QEvent>
+#include <QMenu>
+#include <QPointer>
 #include <QColor>
 #include <QPalette>
 #include <QStyleHints>
@@ -50,6 +53,7 @@ BrowserLayoutMode currentLayoutMode() {
 void setPersistedLayoutMode(BrowserLayoutMode mode) {
   QSettings s;
   s.setValue(QStringLiteral("browser/layout"), layoutModeToString(mode));
+  s.sync();
 }
 
 QString appearanceThemeToString(AppearanceTheme theme) {
@@ -89,6 +93,58 @@ bool isDarkAppearance(AppearanceTheme theme) {
   const QColor window = QApplication::palette().color(QPalette::Window);
   return window.lightness() < 128;
 #endif
+}
+
+bool applicationUsesLightTheme() {
+  return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+         QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+}
+
+namespace {
+// DaliNira's menus are written in dark colors; the light theme maps each to
+// its light counterpart.
+QString lightMenuStyle(QString style) {
+  static const std::pair<const char *, const char *> kMap[] = {
+      {"#1b232d", "#ffffff"}, {"#e8eef5", "#17212b"}, {"#edf3f8", "#17212b"}, {"#3a4857", "#c9d3de"},
+      {"#384756", "#c9d3de"}, {"#2b3947", "#e4edf7"}, {"#30445a", "#e4edf7"}, {"#33404d", "#e1e7ee"},
+      {"#6f7b87", "#9aa6b2"}, {"color: #ffffff", "color: #101820"}, {"color:#ffffff", "color:#101820"}};
+  for (const auto &[dark, light] : kMap) style.replace(QLatin1String(dark), QLatin1String(light), Qt::CaseInsensitive);
+  return style;
+}
+
+class MenuAppearanceFilter final : public QObject {
+ public:
+  using QObject::QObject;
+
+ protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    auto *menu = qobject_cast<QMenu *>(object);
+    if (!menu) return false;
+    if (event->type() == QEvent::Polish && !menu->testAttribute(Qt::WA_WState_Created)) {
+      // Before the window exists: rounded corners need a translucent surface.
+      menu->setAttribute(Qt::WA_TranslucentBackground);
+      menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    } else if (event->type() == QEvent::Show) {
+      // The menu's own style sheet, in the current theme's colors (its dark
+      // original is kept for a later switch back).
+      QVariant original = menu->property("dalinira-dark-menu-style");
+      if (!original.isValid()) {
+        if (menu->styleSheet().isEmpty()) return false;
+        original = menu->styleSheet();
+        menu->setProperty("dalinira-dark-menu-style", original);
+      }
+      const QString wanted = applicationUsesLightTheme() ? lightMenuStyle(original.toString()) : original.toString();
+      if (menu->styleSheet() != wanted) menu->setStyleSheet(wanted);
+    }
+    return false;
+  }
+};
+}  // namespace
+
+void installMenuAppearance(QApplication *application) {
+  if (!application || application->property("dalinira-menu-appearance").toBool()) return;
+  application->setProperty("dalinira-menu-appearance", true);
+  application->installEventFilter(new MenuAppearanceFilter(application));
 }
 
 void applyApplicationTheme(QApplication *application, AppearanceTheme theme) {

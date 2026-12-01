@@ -4,6 +4,10 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontMetrics>
+#include <QTimer>
 #include <QLabel>
 #include <QIcon>
 #include <QLineEdit>
@@ -37,6 +41,7 @@ int main(int argc, char **argv) {
   CredentialVaultManager vault(root.path());
   PasswordManagerPage page(&vault);
   page.resize(980, 720);
+  assert(!page.canImportBackup());
 
   auto *card = page.findChild<QFrame *>(QStringLiteral("vault-consent-card"));
   auto *checkboxSection = page.findChild<QWidget *>(QStringLiteral("vault-consent-checkbox-section"));
@@ -140,6 +145,11 @@ int main(int argc, char **argv) {
 
   settings.setValue(consentKey, true);
   page.refresh();
+  assert(page.canImportBackup());
+  auto *restore = page.findChild<QPushButton *>(QStringLiteral("vault-setup-import-backup"));
+  assert(restore && restore->isEnabled());
+  PasswordManagerPage privatePage(&vault, true);
+  assert(!privatePage.canImportBackup());
   auto *master = page.findChild<QLineEdit *>(QStringLiteral("vault-master-password"));
   auto *confirm = page.findChild<QLineEdit *>(QStringLiteral("vault-confirm-password"));
   auto *create = page.findChild<QPushButton *>(QStringLiteral("vault-create"));
@@ -205,6 +215,44 @@ int main(int argc, char **argv) {
   auto *fallbackIcon = fallbackPage.findChild<QLabel *>(QStringLiteral("credential-site-icon"));
   assert(fallbackIcon && !fallbackIcon->pixmap().isNull());
   assert(fallbackIcon->property("faviconSource").toString() == QStringLiteral("generic"));
+
+  QString recoveryKey;
+  assert(vault.createRecoveryKey(vault.activeVaultId(), &recoveryKey));
+  vault.lock();
+  assert(vault.isLocked() && !page.canImportBackup());
+
+  // "Forgot master password" dialog: its buttons sit below the fields (they
+  // were once left out of the layout and piled up over the text) and the
+  // recovery key field shows a whole key.
+  page.refresh();
+  QApplication::processEvents();
+  auto *forgot = page.findChild<QPushButton *>(QStringLiteral("vault-forgot-master"));
+  assert(forgot && forgot->isVisible());
+  bool inspected = false;
+  QTimer::singleShot(0, &app, [&inspected, &recoveryKey] {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    assert(dialog && dialog->objectName() == QStringLiteral("vault-forgot-dialog"));
+    QApplication::processEvents();
+    auto *keyField = dialog->findChild<QLineEdit *>(QStringLiteral("vault-forgot-recovery-key"));
+    auto *confirmField = dialog->findChild<QLineEdit *>(QStringLiteral("vault-forgot-confirm-master"));
+    auto *submit = dialog->findChild<QPushButton *>(QStringLiteral("vault-forgot-submit"));
+    auto *noKey = dialog->findChild<QPushButton *>(QStringLiteral("vault-forgot-no-key"));
+    auto *box = dialog->findChild<QDialogButtonBox *>();
+    assert(keyField && confirmField && submit && noKey && box && box->isVisible());
+    assert(dialog->layout()->indexOf(box) >= 0);
+    const int fieldsBottom = confirmField->mapTo(dialog, QPoint(0, confirmField->height())).y();
+    for (QPushButton *button : {submit, noKey, box->button(QDialogButtonBox::Cancel)}) {
+      assert(button && button->isVisible());
+      assert(button->mapTo(dialog, QPoint(0, 0)).y() >= fieldsBottom);
+      assert(button->width() >= button->fontMetrics().horizontalAdvance(button->text()));
+    }
+    assert(keyField->width() > QFontMetrics(keyField->font()).horizontalAdvance(recoveryKey));
+    inspected = true;
+    dialog->reject();
+  });
+  forgot->click();
+  assert(inspected);
+  assert(vault.isLocked());
 
   if (hadConsent) settings.setValue(consentKey, previousConsent); else settings.remove(consentKey);
 }

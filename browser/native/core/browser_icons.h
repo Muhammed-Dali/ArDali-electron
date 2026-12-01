@@ -5,14 +5,18 @@
 
 enum class BrowserIcon {
   Startup,
+  Home,
   Appearance,
   Performance,
   Content,
   Privacy,
+  LangPassword,
   Search,
   Password,
   Bookmark,
   Download,
+  WebAppInstall,
+  WebAppOpen,
   Language,
   Translate,
   Accessibility,
@@ -27,9 +31,11 @@ enum class BrowserIcon {
   Print,
   Save,
   Tools,
+  Pulse,  // song recognition (DaliNira Pulse)
   Help,
   Exit,
   Folder,
+  Brush,
   Trash,
   Grid,
   Clock,
@@ -39,9 +45,6 @@ enum class BrowserIcon {
   Play,
   Clipboard,
   More,
-  Minimize,
-  Maximize,
-  Restore,
   Close,
   Audio,
   Memory,
@@ -78,11 +81,29 @@ enum class BrowserIcon {
   Tune,
   FindInPage,
   Mail,
-  Keyboard
+  Keyboard,
+  BookmarkFilled,
+  BookmarkAdd,
+  BookmarkEdit,
+  BookmarksLibrary,
+  BookmarksToolbar,
+  BookmarksMenu,
+  BookmarksOther,
+  Tags,
+  FolderOpen,
+  BookmarksImport,
+  BookmarksExport,
+  BookmarksBackup,
+  BookmarksOrganize,
+  Website,
+  Pause
 };
 
 namespace BrowserIcons {
 QIcon icon(BrowserIcon id);
+QIcon bookmarkIcon(bool saved);
+// Explicit dark surfaces (such as the Library) retain readable icon contrast.
+QIcon darkIcon(BrowserIcon id);
 // Same icon drawn in caller-chosen colours, for surfaces that follow the light
 // theme (icon() is tuned for the dark toolbar).
 QIcon tintedIcon(BrowserIcon id, const QColor &normal, const QColor &active, const QColor &disabled);
@@ -96,7 +117,6 @@ QIcon youtubeIcon();
 QIcon youtubeMusicIcon();
 QIcon searchEngineIcon(const QString &engineName);
 QIcon combinedMediaCaptureIcon();
-QIcon chromiumIcon();
-QIcon webkitIcon();
+QIcon geckoIcon();
 QString resourcePath(BrowserIcon id);
 }  // namespace BrowserIcons

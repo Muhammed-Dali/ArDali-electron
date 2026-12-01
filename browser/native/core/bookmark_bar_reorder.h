@@ -10,7 +10,7 @@
 class QFrame;
 class QWidget;
 
-// Drag-and-drop ordering of the shortcut (Quick Access) items on the bookmark
+// Drag-and-drop ordering of the bookmark items on the bookmark
 // bar. Items are registered in display order on every render; a drop reports
 // the new position through `moveRequested`, deferred to the next event-loop
 // turn because the resulting re-render deletes the dragged item.
@@ -18,13 +18,13 @@ class BookmarkBarReorder : public QObject {
   Q_OBJECT
 
  public:
-  static constexpr const char *kMimeType = "application/x-dalinira-quick-access";
+  static constexpr const char *kMimeType = "application/x-dalinira-bookmark";
 
   BookmarkBarReorder(QWidget *bar, std::function<void(const QUrl &url, int toIndex)> moveRequested,
                      QObject *parent = nullptr);
 
   void clearItems();
-  // `item` is the whole shortcut (button + remove), `handle` the part that is
+  // `item` is the whole bookmark button, `handle` the part that is
   // pressed to drag it.
   void addItem(QWidget *item, QWidget *handle, const QUrl &url);
 
@@ -33,6 +33,10 @@ class BookmarkBarReorder : public QObject {
   // Final list index for moving item `from` to insertion slot `slot`.
   static int targetIndex(int from, int slot);
   bool isIndicatorVisible() const;
+
+ signals:
+  // A shortcut drag started on the bar (true) or ended (false).
+  void dragActiveChanged(bool active);
 
  protected:
   bool eventFilter(QObject *watched, QEvent *event) override;

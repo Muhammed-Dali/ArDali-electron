@@ -1,9 +1,11 @@
 #include "site_permission_prompt_bubble.h"
 
 #include <QGraphicsDropShadowEffect>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QStyleOption>
 #include "i18n/i18n.h"
 
@@ -42,94 +44,12 @@ void SitePermissionPromptBubble::initializeUi() {
   setAttribute(Qt::WA_StyledBackground, true);
   setFixedWidth(380);
 
-  setStyleSheet(QStringLiteral(
-      "QFrame#site-permission-prompt-bubble {"
-      "  background-color: #181f28;"
-      "  border: 1px solid #2e3b49;"
-      "  border-radius: 12px;"
-      "  color: #e4ebf5;"
-      "}"
-      "QLabel#permission-origin-label {"
-      "  font-size: 13px;"
-      "  font-weight: 700;"
-      "  color: #f3f7fc;"
-      "}"
-      "QLabel#permission-prompt-label {"
-      "  font-size: 13px;"
-      "  font-weight: 450;"
-      "  color: #cbd7e4;"
-      "  line-height: 1.4;"
-      "  padding: 4px 0 10px 0;"
-      "}"
-      "QToolButton#permission-close-btn {"
-      "  background: transparent;"
-      "  border: none;"
-      "  border-radius: 6px;"
-      "  color: #92a1b3;"
-      "  font-size: 16px;"
-      "  font-weight: bold;"
-      "  padding: 2px;"
-      "  min-width: 26px;"
-      "  max-width: 26px;"
-      "  min-height: 26px;"
-      "  max-height: 26px;"
-      "}"
-      "QToolButton#permission-close-btn:hover {"
-      "  background-color: #273444;"
-      "  color: #ffffff;"
-      "}"
-      "QPushButton {"
-      "  font-size: 12px;"
-      "  font-weight: 600;"
-      "  min-height: 32px;"
-      "  border-radius: 7px;"
-      "  padding: 6px 14px;"
-      "  outline: none;"
-      "}"
-      "QPushButton#permission-allow-visit-btn {"
-      "  background-color: #25384a;"
-      "  border: 1px solid #486681;"
-      "  color: #edf5fc;"
-      "}"
-      "QPushButton#permission-allow-visit-btn:hover {"
-      "  background-color: #2e465d;"
-      "  border-color: #5d81a3;"
-      "}"
-      "QPushButton#permission-allow-visit-btn:focus {"
-      "  border: 2px solid #58a6c7;"
-      "}"
-      "QPushButton#permission-always-allow-btn {"
-      "  background-color: #1a232d;"
-      "  border: 1px solid #334354;"
-      "  color: #d1dce7;"
-      "}"
-      "QPushButton#permission-always-allow-btn:hover {"
-      "  background-color: #23303e;"
-      "  border-color: #44596f;"
-      "}"
-      "QPushButton#permission-always-allow-btn:focus {"
-      "  border: 2px solid #58a6c7;"
-      "}"
-      "QPushButton#permission-block-btn {"
-      "  background-color: #221d23;"
-      "  border: 1px solid #4a2d34;"
-      "  color: #f1b8c1;"
-      "}"
-      "QPushButton#permission-block-btn:hover {"
-      "  background-color: #312128;"
-      "  border-color: #633640;"
-      "  color: #ffd0d8;"
-      "}"
-      "QPushButton#permission-block-btn:focus {"
-      "  border: 2px solid #c7586e;"
-      "}"
-  ));
-
   auto *shadow = new QGraphicsDropShadowEffect(this);
   shadow->setBlurRadius(20);
   shadow->setColor(QColor(0, 0, 0, 190));
   shadow->setOffset(0, 8);
   setGraphicsEffect(shadow);
+  refreshAppearance();
 
   auto *mainLayout = new QVBoxLayout(this);
   mainLayout->setContentsMargins(16, 14, 16, 14);
@@ -209,8 +129,183 @@ void SitePermissionPromptBubble::initializeUi() {
   });
 }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, QWebEnginePermission::PermissionType type) {
+void SitePermissionPromptBubble::refreshAppearance() {
+  const bool light = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+                     QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  if (auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect())) {
+    shadow->setColor(light ? QColor(15, 23, 42, 50) : QColor(0, 0, 0, 190));
+  }
+  if (light) {
+    setStyleSheet(QStringLiteral(
+        "QFrame#site-permission-prompt-bubble {"
+        "  background-color: #ffffff;"
+        "  border: 1px solid #c7d1dc;"
+        "  border-radius: 12px;"
+        "  color: #17212b;"
+        "}"
+        "QLabel#permission-origin-label {"
+        "  font-size: 13px;"
+        "  font-weight: 700;"
+        "  color: #17212b;"
+        "}"
+        "QLabel#permission-prompt-label {"
+        "  font-size: 13px;"
+        "  font-weight: 450;"
+        "  color: #465769;"
+        "  line-height: 1.4;"
+        "  padding: 4px 0 10px 0;"
+        "}"
+        "QToolButton#permission-close-btn {"
+        "  background: transparent;"
+        "  border: none;"
+        "  border-radius: 6px;"
+        "  color: #526274;"
+        "  font-size: 16px;"
+        "  font-weight: bold;"
+        "  padding: 2px;"
+        "  min-width: 26px;"
+        "  max-width: 26px;"
+        "  min-height: 26px;"
+        "  max-height: 26px;"
+        "}"
+        "QToolButton#permission-close-btn:hover {"
+        "  background-color: #edf2f7;"
+        "  color: #17212b;"
+        "}"
+        "QPushButton {"
+        "  font-size: 12px;"
+        "  font-weight: 600;"
+        "  min-height: 32px;"
+        "  border-radius: 7px;"
+        "  padding: 6px 14px;"
+        "  outline: none;"
+        "}"
+        "QPushButton#permission-allow-visit-btn {"
+        "  background-color: #1873d1;"
+        "  border: 1px solid #1565ba;"
+        "  color: #ffffff;"
+        "}"
+        "QPushButton#permission-allow-visit-btn:hover {"
+        "  background-color: #1565ba;"
+        "  border-color: #105298;"
+        "}"
+        "QPushButton#permission-allow-visit-btn:focus {"
+        "  border: 2px solid #0f4c81;"
+        "}"
+        "QPushButton#permission-always-allow-btn {"
+        "  background-color: #eef2f7;"
+        "  border: 1px solid #c2ceda;"
+        "  color: #17212b;"
+        "}"
+        "QPushButton#permission-always-allow-btn:hover {"
+        "  background-color: #dce6f0;"
+        "  border-color: #9eafc0;"
+        "}"
+        "QPushButton#permission-always-allow-btn:focus {"
+        "  border: 2px solid #1873d1;"
+        "}"
+        "QPushButton#permission-block-btn {"
+        "  background-color: #fef3f2;"
+        "  border: 1px solid #fecdca;"
+        "  color: #b42318;"
+        "}"
+        "QPushButton#permission-block-btn:hover {"
+        "  background-color: #fee4e2;"
+        "  border-color: #fda29b;"
+        "  color: #912018;"
+        "}"
+        "QPushButton#permission-block-btn:focus {"
+        "  border: 2px solid #b42318;"
+        "}"
+    ));
+  } else {
+    setStyleSheet(QStringLiteral(
+        "QFrame#site-permission-prompt-bubble {"
+        "  background-color: #181f28;"
+        "  border: 1px solid #2e3b49;"
+        "  border-radius: 12px;"
+        "  color: #e4ebf5;"
+        "}"
+        "QLabel#permission-origin-label {"
+        "  font-size: 13px;"
+        "  font-weight: 700;"
+        "  color: #f3f7fc;"
+        "}"
+        "QLabel#permission-prompt-label {"
+        "  font-size: 13px;"
+        "  font-weight: 450;"
+        "  color: #cbd7e4;"
+        "  line-height: 1.4;"
+        "  padding: 4px 0 10px 0;"
+        "}"
+        "QToolButton#permission-close-btn {"
+        "  background: transparent;"
+        "  border: none;"
+        "  border-radius: 6px;"
+        "  color: #92a1b3;"
+        "  font-size: 16px;"
+        "  font-weight: bold;"
+        "  padding: 2px;"
+        "  min-width: 26px;"
+        "  max-width: 26px;"
+        "  min-height: 26px;"
+        "  max-height: 26px;"
+        "}"
+        "QToolButton#permission-close-btn:hover {"
+        "  background-color: #273444;"
+        "  color: #ffffff;"
+        "}"
+        "QPushButton {"
+        "  font-size: 12px;"
+        "  font-weight: 600;"
+        "  min-height: 32px;"
+        "  border-radius: 7px;"
+        "  padding: 6px 14px;"
+        "  outline: none;"
+        "}"
+        "QPushButton#permission-allow-visit-btn {"
+        "  background-color: #25384a;"
+        "  border: 1px solid #486681;"
+        "  color: #edf5fc;"
+        "}"
+        "QPushButton#permission-allow-visit-btn:hover {"
+        "  background-color: #2e465d;"
+        "  border-color: #5d81a3;"
+        "}"
+        "QPushButton#permission-allow-visit-btn:focus {"
+        "  border: 2px solid #58a6c7;"
+        "}"
+        "QPushButton#permission-always-allow-btn {"
+        "  background-color: #1a232d;"
+        "  border: 1px solid #334354;"
+        "  color: #d1dce7;"
+        "}"
+        "QPushButton#permission-always-allow-btn:hover {"
+        "  background-color: #23303e;"
+        "  border-color: #44596f;"
+        "}"
+        "QPushButton#permission-always-allow-btn:focus {"
+        "  border: 2px solid #58a6c7;"
+        "}"
+        "QPushButton#permission-block-btn {"
+        "  background-color: #221d23;"
+        "  border: 1px solid #4a2d34;"
+        "  color: #f1b8c1;"
+        "}"
+        "QPushButton#permission-block-btn:hover {"
+        "  background-color: #312128;"
+        "  border-color: #633640;"
+        "  color: #ffd0d8;"
+        "}"
+        "QPushButton#permission-block-btn:focus {"
+        "  border: 2px solid #c7586e;"
+        "}"
+    ));
+  }
+}
+
+void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, SitePermission::PermissionType type) {
+  refreshAppearance();
   origin_ = origin;
   canonicalOrigin_ = canonicalOriginFromUrl(origin);
 
@@ -222,43 +317,43 @@ void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, QWebEnginePermi
   QString featureDesc;
 
   switch (type) {
-    case QWebEnginePermission::PermissionType::Geolocation:
+    case SitePermission::PermissionType::Geolocation:
       iconId = BrowserIcon::Location;
       featureDesc = I18n::text(QStringLiteral("permission.geolocation"));
       break;
-    case QWebEnginePermission::PermissionType::MediaVideoCapture:
+    case SitePermission::PermissionType::MediaVideoCapture:
       iconId = BrowserIcon::Camera;
       featureDesc = I18n::text(QStringLiteral("permission.camera"));
       break;
-    case QWebEnginePermission::PermissionType::MediaAudioCapture:
+    case SitePermission::PermissionType::MediaAudioCapture:
       iconId = BrowserIcon::Microphone;
       featureDesc = I18n::text(QStringLiteral("permission.microphone"));
       break;
-    case QWebEnginePermission::PermissionType::MediaAudioVideoCapture:
+    case SitePermission::PermissionType::MediaAudioVideoCapture:
       iconId = BrowserIcon::Camera;
       featureDesc = I18n::text(QStringLiteral("permission.camera_microphone"));
       break;
-    case QWebEnginePermission::PermissionType::DesktopVideoCapture:
+    case SitePermission::PermissionType::DesktopVideoCapture:
       iconId = BrowserIcon::Video;
       featureDesc = I18n::text(QStringLiteral("permission.screen"));
       break;
-    case QWebEnginePermission::PermissionType::DesktopAudioVideoCapture:
+    case SitePermission::PermissionType::DesktopAudioVideoCapture:
       iconId = BrowserIcon::Video;
       featureDesc = I18n::text(QStringLiteral("permission.screen_audio"));
       break;
-    case QWebEnginePermission::PermissionType::Notifications:
+    case SitePermission::PermissionType::Notifications:
       iconId = BrowserIcon::Notification;
       featureDesc = I18n::text(QStringLiteral("permission.notifications"));
       break;
-    case QWebEnginePermission::PermissionType::ClipboardReadWrite:
+    case SitePermission::PermissionType::ClipboardReadWrite:
       iconId = BrowserIcon::Clipboard;
       featureDesc = I18n::text(QStringLiteral("permission.clipboard"));
       break;
-    case QWebEnginePermission::PermissionType::LocalFontsAccess:
+    case SitePermission::PermissionType::LocalFontsAccess:
       iconId = BrowserIcon::Fonts;
       featureDesc = I18n::text(QStringLiteral("permission.fonts"));
       break;
-    case QWebEnginePermission::PermissionType::MouseLock:
+    case SitePermission::PermissionType::MouseLock:
       iconId = BrowserIcon::Mouse;
       featureDesc = I18n::text(QStringLiteral("permission.mouselock"));
       break;
@@ -274,9 +369,9 @@ void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, QWebEnginePermi
   allowThisVisitBtn_->setFocus();
   adjustSize();
 }
-#endif
 
 void SitePermissionPromptBubble::setupPromptLegacy(const QUrl &origin, const QString &featureText, BrowserIcon icon) {
+  refreshAppearance();
   origin_ = origin;
   canonicalOrigin_ = canonicalOriginFromUrl(origin);
 

@@ -1,4 +1,5 @@
 #include <QCache>
+#include "core/proxy_policy.h"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QImageReader>
@@ -13,14 +14,11 @@
 #include <QFileInfo>
 #include <QStringList>
 #include <QUrlQuery>
-#include <QWebEngineUrlRequestJob>
-#include <QWebEngineUrlScheme>
-#include <QWebEngineUrlSchemeHandler>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QPointer>
-#include <QWebEngineProfile>
 #include <QHash>
 #include <QUuid>
 
@@ -99,6 +97,10 @@ void releaseNewTabFaviconProfile(const dalinira::core::IBrowserProfileDataProvid
 void cacheNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
                         const QUrl &page, const QIcon &icon) {
   if (!profileData || icon.isNull()) return;
+  // DaliNira's own icon is a tab placeholder, never a site's favicon: storing
+  // it would show the DaliNira icon for that site from then on.
+  const QIcon appIcon = QGuiApplication::windowIcon();
+  if (!appIcon.isNull() && icon.cacheKey() == appIcon.cacheKey()) return;
   const QString exact = faviconKey(page);
   const QString origin = faviconOriginKey(page);
   const QString host = faviconHostKey(page);
@@ -495,6 +497,7 @@ void requestNewTabShortcutFavicon(const dalinira::core::IBrowserProfileDataProvi
   // Fetch only the configured site's favicon, without credentials, cookies,
   // redirects or a third-party favicon service. Keep page remote-access rules intact.
   auto *network = new QNetworkAccessManager(owner);
+  dalinira::network::applyProxyPolicy(network);
   QNetworkRequest request(target);
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
@@ -602,248 +605,4 @@ QJsonArray collectNewTabBookmarks(const dalinira::core::IBrowserProfileDataProvi
                                   int limit,
                                   const QString &engine) {
   return collectNewTabQuickAccess(profileData, limit, engine);
-}
-
-namespace {
-
-class NewTabSchemeHandler final : public QWebEngineUrlSchemeHandler {
- public:
-  NewTabSchemeHandler(const QString &assetsDirectory, const QString &managedBackgroundPath,
-                      const QString &managedThumbnailPath,
-                      dalinira::core::IBrowserProfileDataProvider *profileData, QObject *parent,
-                      QWebEngineProfile *webProfile)
-      : QWebEngineUrlSchemeHandler(parent), assetsDirectory_(assetsDirectory),
-        managedBackgroundPath_(managedBackgroundPath), managedThumbnailPath_(managedThumbnailPath),
-        profileData_(profileData), webProfile_(webProfile),
-        managedBackgroundCapability_(QUuid::createUuid().toString(QUuid::WithoutBraces)) {
-    retainNewTabFaviconProfile(profileData_);
-    faviconCapability_ = faviconCapabilities.value(profileData_);
-  }
-
-  ~NewTabSchemeHandler() override {
-    releaseNewTabFaviconProfile(profileData_);
-  }
-
-  void requestStarted(QWebEngineUrlRequestJob *job) override {
-    const QUrl url = job->requestUrl();
-    if (url.host() == QLatin1String("bypass-strictblock")) {
-      if (!isAuthorizedStrictBlockBypass(url, job->initiator())) {
-        job->fail(QWebEngineUrlRequestJob::RequestDenied);
-        return;
-      }
-      const QUrlQuery query(url);
-      const QString domain = query.queryItemValue(QStringLiteral("domain"), QUrl::FullyDecoded);
-      const QUrl target = validatedStrictBlockTarget(domain, query.queryItemValue(QStringLiteral("target"), QUrl::FullyDecoded));
-      const QString redirectHtml = I18n::localizeHtml(QStringLiteral(
-          "<!doctype html><html lang=\"{{i18n-lang}}\" dir=\"ltr\"><head><meta http-equiv=\"refresh\" content=\"0;url=%1\"></head>"
-          "<body style=\"background:#0c1017;color:#fff;font-family:sans-serif;display:grid;place-items:center;height:100vh;\">"
-          "<p>{{i18n:blockpage.temporary_allow_redirect}}</p></body></html>"
-      )).arg(target.toString(QUrl::FullyEncoded).toHtmlEscaped());
-      auto *buffer = new QBuffer(job);
-      buffer->setData(redirectHtml.toUtf8());
-      buffer->open(QIODevice::ReadOnly);
-      job->reply("text/html; charset=utf-8", buffer);
-      return;
-    }
-    if (url.host() == QLatin1String("navigate")) {
-      job->fail(QWebEngineUrlRequestJob::RequestDenied);
-      return;
-    }
-    if (url.host() == QLatin1String("blocked")) {
-      auto *buffer = new QBuffer(job);
-      buffer->setData(adultBlockedWarningHtml().toUtf8());
-      buffer->open(QIODevice::ReadOnly);
-      job->reply("text/html; charset=utf-8", buffer);
-      return;
-    }
-    if (url.host() != QLatin1String("newtab") && url.host() != QLatin1String("incognito")) { job->fail(QWebEngineUrlRequestJob::UrlNotFound); return; }
-    const QString requested = url.path();
-    if (requested == QLatin1String("/favicon")) {
-      QUrl page;
-      if (!webProfile_ || !authorizeNewTabFaviconUrl(profileData_, url, &page)) {
-        job->fail(QWebEngineUrlRequestJob::RequestDenied);
-        return;
-      }
-      const QString cacheKey = page.toString(QUrl::FullyEncoded);
-      const QIcon sharedIcon = cachedNewTabFavicon(profileData_, page);
-      if (!sharedIcon.isNull()) {
-        auto *buffer = new QBuffer(job);
-        buffer->open(QIODevice::ReadWrite);
-        if (sharedIcon.pixmap(64, 64).save(buffer, "PNG") && buffer->size() > 0) {
-          buffer->seek(0);
-          job->reply("image/png", buffer);
-          return;
-        }
-        delete buffer;
-      }
-      if (const auto *cached = faviconCache_.object(cacheKey)) {
-        if (cached->isEmpty()) { job->fail(QWebEngineUrlRequestJob::UrlNotFound); return; }
-        auto *buffer = new QBuffer(job); buffer->setData(*cached); buffer->open(QIODevice::ReadOnly);
-        job->reply("image/png", buffer); return;
-      }
-      if (pendingFavicons_ >= 16) { job->fail(QWebEngineUrlRequestJob::RequestFailed); return; }
-      ++pendingFavicons_;
-      const QPointer<NewTabSchemeHandler> handler(this);
-      const QPointer<QWebEngineUrlRequestJob> guardedJob(job);
-      QUrl rootPage = page;
-      rootPage.setPath(QLatin1String("/"));
-      rootPage.setQuery(QString());
-      rootPage.setFragment(QString());
-      rootPage.setUserInfo(QString());
-      auto sendIcon = [guardedJob, handler, cacheKey, page](const QIcon &icon, const QUrl &iconUrl) -> bool {
-        if (!handler || !guardedJob) return false;
-        if (icon.isNull()) return false;
-        if (!iconUrl.isEmpty()) {
-          const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(iconUrl);
-          if (!safe.isValid() || (safe.scheme() != QLatin1String("http") && safe.scheme() != QLatin1String("https"))) {
-            return false;
-          }
-        }
-        auto *buffer = new QBuffer(guardedJob);
-        buffer->open(QIODevice::ReadWrite);
-        if (!icon.pixmap(64, 64).save(buffer, "PNG") || buffer->size() == 0) {
-          delete buffer;
-          return false;
-        }
-        handler->faviconCache_.insert(cacheKey, new QByteArray(buffer->data()));
-        cacheNewTabFavicon(handler->profileData_, page, icon);
-        buffer->seek(0);
-        guardedJob->reply("image/png", buffer);
-        return true;
-      };
-
-      webProfile_->requestIconForPageURL(page, 64,
-          [guardedJob, handler, cacheKey, rootPage, page, sendIcon](const QIcon &icon, const QUrl &iconUrl, const QUrl &) {
-        if (!handler) return;
-        if (sendIcon(icon, iconUrl)) {
-          --handler->pendingFavicons_;
-          return;
-        }
-        if (page != rootPage && handler->webProfile_) {
-          handler->webProfile_->requestIconForPageURL(rootPage, 64,
-              [guardedJob, handler, cacheKey, page, sendIcon](const QIcon &rootIcon, const QUrl &rootIconUrl, const QUrl &) {
-            if (!handler) return;
-            --handler->pendingFavicons_;
-            if (!guardedJob) return;
-            if (sendIcon(rootIcon, rootIconUrl)) return;
-            const QIcon platform = platformPresetFavicon(page);
-            if (!platform.isNull() && sendIcon(platform, QUrl())) return;
-            guardedJob->fail(QWebEngineUrlRequestJob::UrlNotFound);
-          });
-          return;
-        }
-        --handler->pendingFavicons_;
-        if (!guardedJob) return;
-        const QIcon platform = platformPresetFavicon(page);
-        if (!platform.isNull() && sendIcon(platform, QUrl())) return;
-        guardedJob->fail(QWebEngineUrlRequestJob::UrlNotFound);
-      });
-      return;
-    }
-    if (requested.isEmpty() || requested == QLatin1String("/")) {
-      const QUrlQuery query(url);
-      if (query.hasQueryItem(QStringLiteral("strictblock"))) {
-        const QString domain = query.queryItemValue(QStringLiteral("domain"), QUrl::FullyDecoded);
-        const QString targetUrl = query.queryItemValue(QStringLiteral("url"), QUrl::FullyDecoded);
-        if (!validatedStrictBlockTarget(domain, targetUrl).isValid()) {
-          job->fail(QWebEngineUrlRequestJob::RequestDenied);
-          return;
-        }
-        auto *buffer = new QBuffer(job);
-        buffer->setData(strictBlockWarningHtml(domain, targetUrl).toUtf8());
-        buffer->open(QIODevice::ReadOnly);
-        job->reply("text/html; charset=utf-8", buffer);
-        return;
-      }
-      QString engine = profileData_ ? profileData_->searchEngine() : QStringLiteral("DuckDuckGo");
-
-      const bool isIncognitoSession = (webProfile_ && webProfile_->isOffTheRecord())
-                                      || url.host() == QLatin1String("incognito")
-                                      || query.hasQueryItem(QStringLiteral("incognito"));
-      if (isIncognitoSession) {
-        auto *buffer = new QBuffer(job);
-        buffer->setData(incognitoNewTabHtml(engine).toUtf8());
-        buffer->open(QIODevice::ReadOnly);
-        job->reply("text/html; charset=utf-8", buffer);
-        return;
-      }
-
-      const QJsonArray frequentSitesArray = collectNewTabFrequentSites(profileData_, 6, QStringLiteral("chromium"));
-      const QJsonArray bookmarksArray = collectNewTabBookmarks(profileData_, 6, QStringLiteral("chromium"));
-      QSettings settings;
-      const bool legacyCards = settings.value(QStringLiteral("browser/cards"), false).toBool();
-      const bool showDownloadsCard = settings.value(QStringLiteral("browser/showDownloadsCard"), legacyCards).toBool();
-      const bool showBlockedCard = settings.value(QStringLiteral("browser/showBlockedCard"), legacyCards).toBool();
-      const QString blockedCounterMode = settings.value(QStringLiteral("browser/blockedCounterMode"), QStringLiteral("session")).toString();
-
-      auto *buffer = new QBuffer(job);
-      buffer->setData(newTabHtml(engine, frequentSitesArray, bookmarksArray,
-                                 profileData_ ? profileData_->totalBlockedCount() : 0,
-                                 profileData_ ? profileData_->recentDownloadCount() : 0,
-                                 profileData_ ? profileData_->sessionBlockedCount() : 0,
-                                 showDownloadsCard,
-                                 showBlockedCard,
-                                 blockedCounterMode,
-                                 managedBackgroundCapability_).toUtf8());
-      buffer->open(QIODevice::ReadOnly);
-      job->reply("text/html; charset=utf-8", buffer);
-      return;
-    }
-    // Static assets come from the allow-list shared with the WebKit engine;
-    // no path from an URL is ever joined directly into the filesystem path.
-    NewTabStaticAsset staticAsset;
-    if (newTabStaticAsset(requested, &staticAsset)) {
-      const QByteArray data = readNewTabStaticAsset(staticAsset, assetsDirectory_);
-      if (data.isEmpty()) { job->fail(QWebEngineUrlRequestJob::UrlNotFound); return; }
-      auto *buffer = new QBuffer(job);
-      buffer->setData(data);
-      buffer->open(QIODevice::ReadOnly);
-      job->reply(staticAsset.mimeType, buffer);
-      return;
-    }
-    const bool managedImage = requested == QLatin1String("/managed-background");
-    const bool managedThumbnail = requested == QLatin1String("/managed-background-thumbnail");
-    if (!managedImage && !managedThumbnail) { job->fail(QWebEngineUrlRequestJob::UrlNotFound); return; }
-    if (QUrlQuery(url).queryItemValue(QStringLiteral("cap")) != managedBackgroundCapability_) {
-      job->fail(QWebEngineUrlRequestJob::RequestDenied);
-      return;
-    }
-    QFile file(managedImage ? managedBackgroundPath_ : managedThumbnailPath_);
-    if (!file.open(QIODevice::ReadOnly)) { job->fail(QWebEngineUrlRequestJob::UrlNotFound); return; }
-    auto *buffer = new QBuffer(job);
-    buffer->setData(file.readAll());
-    buffer->open(QIODevice::ReadOnly);
-    job->reply(managedImage ? QByteArrayLiteral("image/png") : QByteArrayLiteral("image/jpeg"), buffer);
-  }
-
- private:
-  QString assetsDirectory_;
-  QString managedBackgroundPath_;
-  QString managedThumbnailPath_;
-  dalinira::core::IBrowserProfileDataProvider *profileData_ = nullptr;
-  QPointer<QWebEngineProfile> webProfile_;
-  QString faviconCapability_;
-  QString managedBackgroundCapability_;
-  QCache<QString, QByteArray> faviconCache_{64};
-  int pendingFavicons_ = 0;
-};
-
-}  // namespace
-
-void registerDaliNiraUrlSchemes() {
-  QWebEngineUrlScheme scheme("dalinira");
-  scheme.setSyntax(QWebEngineUrlScheme::Syntax::Host);
-  // LocalAccessAllowed is required for relative packaged assets on this
-  // scheme. Profile-wide LocalContentCanAccessFileUrls remains disabled, and
-  // the handler itself serves only an explicit path allow-list.
-  scheme.setFlags(QWebEngineUrlScheme::SecureScheme | QWebEngineUrlScheme::LocalScheme
-      | QWebEngineUrlScheme::LocalAccessAllowed);
-  QWebEngineUrlScheme::registerScheme(scheme);
-}
-
-QWebEngineUrlSchemeHandler *createNewTabSchemeHandler(const QString &assetsDirectory, const QString &managedBackgroundPath,
-                                                      const QString &managedThumbnailPath,
-                                                      dalinira::core::IBrowserProfileDataProvider *profileData,
-                                                      QObject *parent, QWebEngineProfile *webProfile) {
-  return new NewTabSchemeHandler(assetsDirectory, managedBackgroundPath, managedThumbnailPath, profileData, parent, webProfile);
 }

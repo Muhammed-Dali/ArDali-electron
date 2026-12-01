@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- DaliNira Gecko Host display window. Every displayed host window is this
+     document: a stack of remote content browsers, presented by the embedder
+     (X11 embedding today; any presentation backend later). It runs no session
+     logic; the never-displayed controller (host.xhtml) owns the browsers,
+     IPC and policy. All visible tabs and navigation controls belong to Qt. -->
+
+<?csp default-src chrome: resource:; script-src chrome:; style-src chrome: resource: 'unsafe-inline'; object-src 'none'; ?>
+
+<window
+  id="dng-display-window"
+  windowtype="dalinira:geckohost"
+  title="DaliNira Gecko Host"
+  width="1280"
+  height="800"
+  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+>
+  <script type="application/javascript" src="chrome://dng/content/display.js" />
+  <stack id="browser-stack" flex="1" />
+</window>

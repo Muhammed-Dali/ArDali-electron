@@ -4,8 +4,6 @@
 #include "engine/engine_view.h"
 
 #include <QSet>
-#include <QWebEnginePage>
-#include <QWebEngineView>
 #include <QWidget>
 
 #include <algorithm>
@@ -19,35 +17,6 @@ TabManager::TabManager(QObject *parent)
 }
 
 TabManager::~TabManager() = default;
-
-TabManager::TabId TabManager::registerTab(QWebEngineView *view, QObject *ownerWindow, bool detached, const QString &title) {
-  if (!view || !view->page() || !ownerWindow) return {};
-  if (const TabId known = idFor(view); !known.isNull()) return known;
-
-  int nextOrder = 0;
-  for (const TabRecord &record : records_) {
-    if (record.ownerWindow == ownerWindow) nextOrder = std::max(nextOrder, record.order + 1);
-  }
-  TabRecord record;
-  record.id = QUuid::createUuid();
-  record.kind = TabKind::Web;
-  record.content = view;
-  record.view = view;
-  record.page = view->page();
-  record.lifecycle = dalinira::createWebEnginePageLifecycleAdapter(view->page(), this);
-  record.ownerWindow = ownerWindow;
-  record.title = title;
-  record.url = view->url();
-  record.detached = detached;
-  record.capabilities = {true, true, true, true};
-  record.order = nextOrder;
-  records_.insert(record.id, record);
-  viewIndex_.insert(view, record.id);
-  contentIndex_.insert(view, record.id);
-  connect(view, &QObject::destroyed, this, [this, id = record.id] { remove(id); });
-  emit tabRegistered(record.id, TabKind::Web);
-  return record.id;
-}
 
 TabManager::TabId TabManager::registerEngineTab(QWidget *content, QObject *ownerWindow, bool detached,
                                                 const QString &title, const QUrl &url) {
@@ -105,8 +74,7 @@ TabManager::TabId TabManager::registerInternalTab(QWidget *content, QObject *own
 
 bool TabManager::transfer(TabId id, QObject *ownerWindow, bool detached) {
   auto it = records_.find(id);
-  // Any registered tab moves: Chromium pages, engine (WebKit) pages and
-  // internal pages alike.
+  // Any registered tab moves: engine pages and internal pages alike.
   if (it == records_.end() || !ownerWindow || !it->content) return false;
   if (detached && !it->capabilities.detachable) return false;
   for (auto other = records_.begin(); other != records_.end(); ++other) {
@@ -141,7 +109,6 @@ bool TabManager::remove(TabId id) {
   auto it = records_.find(id);
   if (it == records_.end()) return false;
   const TabId removedId = id;
-  viewIndex_.remove(it->view);
   contentIndex_.remove(it->content);
   QPointer<dalinira::TabLifecycleAdapter> lifecycle = it->lifecycle;
   records_.erase(it);
@@ -208,18 +175,6 @@ bool TabManager::reorder(QObject *ownerWindow, const QVector<TabId> &orderedIds)
   return true;
 }
 
-TabManager::TabId TabManager::idFor(const QWebEngineView *view) const {
-  return viewIndex_.value(view, {});
-}
-
-TabManager::TabId TabManager::idForPage(const QWebEnginePage *page) const {
-  if (!page) return {};
-  for (const TabRecord &record : records_) {
-    if (record.page == page) return record.id;
-  }
-  return {};
-}
-
 TabManager::TabId TabManager::idForContent(const QWidget *content) const {
   return contentIndex_.value(content, {});
 }
@@ -253,7 +208,6 @@ QVector<TabManager::TabRecord> TabManager::recordsFor(QObject *ownerWindow) cons
 
 bool TabManager::validate(QString *reason) const {
   QSet<const QWidget *> contents;
-  QSet<const QWebEnginePage *> pages;
   QHash<const QObject *, int> activeByOwner;
   for (const TabRecord &record : records_) {
     if (!record.content || !record.ownerWindow) {
@@ -265,30 +219,15 @@ bool TabManager::validate(QString *reason) const {
       return false;
     }
     contents.insert(record.content);
-    // Chromium tabs carry their QWebEngineView/QWebEnginePage; other engines'
-    // tabs are the engine view itself and have only a lifecycle adapter.
-    const bool engineTab = record.kind == TabKind::Web && !record.view && !record.page;
-    if (engineTab && !record.lifecycle) {
+    // A web tab is the engine view itself, with its lifecycle adapter.
+    if (record.kind == TabKind::Web && !record.lifecycle) {
       if (reason) *reason = "engine tab has no lifecycle";
       return false;
     }
-    if (record.kind == TabKind::Web && !engineTab && (!record.view || !record.page || record.view != record.content)) {
-      if (reason) *reason = "web tab has missing or mismatched view/page";
-      return false;
-    }
-    if (record.kind == TabKind::Internal && (record.view || record.page || record.internalId.isEmpty())) {
+    if (record.kind == TabKind::Internal && record.internalId.isEmpty()) {
       if (reason) *reason = "internal tab has web state or missing identity";
       return false;
     }
-    if (record.kind == TabKind::Web && !engineTab && record.view->page() != record.page) {
-      if (reason) *reason = "tab record page does not match the live view page";
-      return false;
-    }
-    if (record.page && pages.contains(record.page)) {
-      if (reason) *reason = "one live page belongs to more than one tab record";
-      return false;
-    }
-    if (record.page) pages.insert(record.page);
     if (record.active) ++activeByOwner[record.ownerWindow];
   }
   for (auto it = activeByOwner.cbegin(); it != activeByOwner.cend(); ++it) {

@@ -1,8 +1,12 @@
+#include "core/browser_ui_metrics.h"
 #include "pulse_toolbar_button.h"
+#include "core/proxy_policy.h"
 #include "big_listen_button.h"
 #include "browser_icons.h"
 
 #include <QDateTime>
+#include <QGuiApplication>
+#include <QPalette>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -53,6 +57,7 @@ void loadCoverImage(QLabel *label, const QString &coverUrl, const QString &searc
   };
 
   auto *nam = new QNetworkAccessManager(label);
+  dalinira::network::applyProxyPolicy(nam);
 
   auto fallbackToItunes = [nam, applyPixmap, label, searchQuery]() {
     const QString q = searchQuery.trimmed();
@@ -625,15 +630,15 @@ PulseToolbarButton::PulseToolbarButton(SongRecognitionService *service,
   setObjectName(QStringLiteral("pulse-toolbar-button"));
   setIcon(QIcon(QStringLiteral(":/side-widget-icons/pulse.svg")));
   setIconSize(QSize(20, 20));
-  setFixedSize(30, 30);
+  setFixedSize(dalinira::ui::BrowserChromeMetrics::navigationButtonSize,
+               dalinira::ui::BrowserChromeMetrics::navigationButtonSize);
   setCursor(Qt::PointingHandCursor);
   setToolTip(QStringLiteral("DaliNira Pulse"));
   setAccessibleName(QStringLiteral("DaliNira Pulse"));
 
-  setStyleSheet(QStringLiteral(
-      "QToolButton#pulse-toolbar-button { background: transparent; border: 0; border-radius: 15px; padding: 2px; }"
-      "QToolButton#pulse-toolbar-button:hover { background: #383a3d; }"
-  ));
+  // Hover/pressed shape and colours come from the toolbar's shared style
+  // (rounded square, BrowserChromeMetrics::hoverRadius), in the toolbar and in
+  // the side panel alike.
 
   animTimer_ = new QTimer(this);
   animTimer_->setInterval(50);
@@ -700,7 +705,18 @@ void PulseToolbarButton::onAnimTick() {
   update();
 }
 
+// The brand periwinkle (#8DA4FF) is faint on the light toolbar; the light theme
+// uses a darker shade of the same hue (about 5:1 against white).
+void PulseToolbarButton::applyThemedIcon() {
+  const bool light = QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  if (int(light) == iconLight_) return;
+  iconLight_ = light;
+  setIcon(light ? BrowserIcons::tintedIcon(BrowserIcon::Pulse, QColor(0x3f, 0x5b, 0xd9), QColor(0x2d, 0x46, 0xb8), QColor(0xa3, 0xaf, 0xbb))
+                : QIcon(QStringLiteral(":/side-widget-icons/pulse.svg")));
+}
+
 void PulseToolbarButton::paintEvent(QPaintEvent *event) {
+  applyThemedIcon();
   QToolButton::paintEvent(event);
 
   if (service_ && service_->isListening()) {

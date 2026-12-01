@@ -18,6 +18,7 @@ class TabGroupPopup : public QWidget {
   ~TabGroupPopup() override = default;
 
   void showForGroup(const QUuid &groupId, const QPoint &globalPosBelowChip);
+  void refreshAppearance();
 
  signals:
   void newTabInGroupRequested(const QUuid &groupId);
@@ -40,6 +41,7 @@ class TabGroupPopup : public QWidget {
   QLineEdit *nameEdit_ = nullptr;
   QWidget *colorPaletteRow_ = nullptr;
   QVector<QPushButton *> colorButtons_;
+  QColor currentGroupColor_;
 };
 
 }  // namespace dalinira::desktop_tabs

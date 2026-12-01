@@ -197,7 +197,7 @@ int main(int argc, char **argv) {
 
     app.processEvents();
 
-    // Simulated WebEngine pointers to assert identity preservation
+    // Simulated engine view pointers to assert identity preservation
     void *dummyView = reinterpret_cast<void *>(0xDEADBEEF01ULL);
     void *dummyPage = reinterpret_cast<void *>(0xDEADBEEF02ULL);
     DummyTabRecord tabRecord{102, QStringLiteral("Tab 2"), dummyView, dummyPage};
@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
       const int insertIdx = std::clamp(targetIdx, 0, toStrip->count());
       toStrip->insertTab(insertIdx, id, title);
 
-      // Verify simulated WebEngine view and page identity preservation
+      // Verify simulated engine view and page identity preservation
       assert(tabRecord.id == id);
       assert(tabRecord.viewPtr == dummyView);
       assert(tabRecord.pagePtr == dummyPage);

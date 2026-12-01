@@ -6,14 +6,10 @@
 #include <QUrl>
 #include <functional>
 
-class QWebEngineUrlSchemeHandler;
-class QWebEngineProfile;
-
 namespace dalinira::core {
 class IBrowserProfileDataProvider;
 }
 
-void registerDaliNiraUrlSchemes();
 void retainNewTabFaviconProfile(const dalinira::core::IBrowserProfileDataProvider *profileData);
 void releaseNewTabFaviconProfile(const dalinira::core::IBrowserProfileDataProvider *profileData);
 void cacheNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
@@ -37,8 +33,3 @@ QJsonArray collectNewTabBookmarks(const dalinira::core::IBrowserProfileDataProvi
 QJsonArray collectNewTabQuickAccess(const dalinira::core::IBrowserProfileDataProvider *profileData,
                                     int limit = 6,
                                     const QString &engine = QString{});
-QWebEngineUrlSchemeHandler *createNewTabSchemeHandler(const QString &assetsDirectory, const QString &managedBackgroundPath,
-                                                      const QString &managedThumbnailPath,
-                                                      dalinira::core::IBrowserProfileDataProvider *profileData = nullptr,
-                                                      QObject *parent = nullptr,
-                                                      QWebEngineProfile *webProfile = nullptr);

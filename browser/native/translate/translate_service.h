@@ -71,12 +71,16 @@ class TranslateService : public QObject {
 
   void loadPreferences(QSettings &prefs);
   void savePreferences(QSettings &prefs);
+  // Saves to the settings file loadPreferences() read: the one source the
+  // preferences are loaded from at the next start.
+  void savePreferences();
 
  signals:
   void translationFailed(const QString &error);
   void providerChanged(const QString &newProviderId);
 
  private:
+  QString preferencesFile_;
   void instantiateProvider();
 
   QNetworkAccessManager *network_ = nullptr;

@@ -1,20 +1,24 @@
 #include "settings_page.h"
 #include "settings_ui_helpers.h"
 #include "browser_profile_service.h"
-#include "dalinira_blocker_service.h"
-#include "dalinira_blocker_settings.h"
+#include "core/font_visibility_support.h"
+#include "core/privacy_defaults.h"
+#include "core/site_protection_service.h"
+#include "core/site_protection_settings.h"
+#include "core/tracker_stats_store.h"
+#include "engine/engine_backend.h"
+#include "engine/gecko/gecko_backend.h"
 #include "glow_toggle_switch.h"
 #include "i18n/i18n.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
-#include <QClipboard>
 #include <QComboBox>
-#include <QDesktopServices>
+#include <QDateTime>
 #include <QDialog>
 #include <QFrame>
 #include <QHBoxLayout>
-#include <QHeaderView>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -22,21 +26,85 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSettings>
+#include <QSignalBlocker>
 #include <QStackedWidget>
-#include <QStandardPaths>
-#include <QStyle>
-#include <QTreeWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 
 using namespace dalinira::settings_ui;
 
-class DynamicStackedWidget final : public QStackedWidget {
+namespace {
+
+QString formatByteSize(qint64 bytes) {
+  if (bytes < 0) return I18n::text(QStringLiteral("settings.privacy.storage_unavailable_value"));
+  constexpr double kKB = 1024.0;
+  constexpr double kMB = 1024.0 * 1024.0;
+  constexpr double kGB = 1024.0 * 1024.0 * 1024.0;
+  if (bytes >= static_cast<qint64>(kGB)) {
+    return I18n::text(QStringLiteral("units.gigabytes")).arg(QString::number(bytes / kGB, 'f', 2));
+  }
+  if (bytes >= static_cast<qint64>(kMB)) {
+    return I18n::text(QStringLiteral("units.megabytes")).arg(QString::number(bytes / kMB, 'f', 1));
+  }
+  if (bytes >= static_cast<qint64>(kKB)) {
+    return I18n::text(QStringLiteral("units.kilobytes")).arg(QString::number(bytes / kKB, 'f', 1));
+  }
+  return I18n::text(QStringLiteral("settings.privacy.units_bytes")).arg(bytes);
+}
+
+QString themedDialogCss() {
+  const QPalette pal = QApplication::palette();
+  const bool light = pal.color(QPalette::Window).lightness() >= 128;
+  const QColor accent = pal.color(QPalette::Highlight).isValid()
+      ? pal.color(QPalette::Highlight)
+      : (light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7")));
+  const QColor accentFg = pal.color(QPalette::HighlightedText).isValid()
+      ? pal.color(QPalette::HighlightedText)
+      : (light ? QColor(Qt::white) : QColor(QStringLiteral("#0b1620")));
+  return QStringLiteral(R"CSS(
+    QDialog { background: %1; color: %2; border: 1px solid %4; border-radius: 12px; }
+    QLabel { color: %2; font-size: 13px; }
+    QCheckBox { color: %2; font-size: 13px; spacing: 8px; }
+    QComboBox, QLineEdit { min-height: 34px; background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 10px; font-size: 13px; }
+    QComboBox:focus, QLineEdit:focus { border: 2px solid %5; padding: 0 9px; }
+    QPushButton { min-height: 32px; background: %6; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 16px; font-weight: 550; }
+    QPushButton:hover { background: %7; }
+    QPushButton:disabled { opacity: 0.55; }
+    QPushButton#primary { background: %5; color: %8; border: 1px solid %5; }
+    QPushButton#danger { background: #8f232c; color: #ffffff; border: 1px solid #b5343f; }
+    QPushButton#danger:hover { background: #a82c36; }
+  )CSS").arg(light ? QStringLiteral("#ffffff") : QStringLiteral("#151d26"),
+             light ? QStringLiteral("#17212b") : QStringLiteral("#edf5fc"),
+             light ? QStringLiteral("#f4f7fa") : QStringLiteral("#111820"),
+             light ? QStringLiteral("#c7d1dc") : QStringLiteral("#3a4958"),
+             accent.name(QColor::HexRgb),
+             light ? QStringLiteral("#edf2f7") : QStringLiteral("#232b36"),
+             light ? QStringLiteral("#e1e8f0") : QStringLiteral("#2c3644"),
+             accentFg.name(QColor::HexRgb));
+}
+
+// DaliNira's standard confirmation (as the shortcuts page's reset): the safe
+// choice (Cancel) is the default and the Escape button; nothing changes
+// unless the user picks `acceptKey`.
+bool confirmWithCancelDefault(QWidget *parent, const QString &objectName, const QString &title, const QString &text,
+                              const QString &acceptKey) {
+  QMessageBox box(QMessageBox::Question, title, text, QMessageBox::NoButton, parent);
+  box.setObjectName(objectName);
+  QPushButton *accept = box.addButton(I18n::text(acceptKey), QMessageBox::AcceptRole);
+  accept->setObjectName(objectName + QStringLiteral("-accept"));
+  QPushButton *cancel = box.addButton(I18n::text(QStringLiteral("common.cancel")), QMessageBox::RejectRole);
+  cancel->setObjectName(objectName + QStringLiteral("-cancel"));
+  box.setDefaultButton(cancel);
+  box.setEscapeButton(cancel);
+  box.exec();
+  return box.clickedButton() == accept;
+}
+
+class PrivacyDynamicStackedWidget final : public QStackedWidget {
  public:
-  explicit DynamicStackedWidget(QWidget *parent = nullptr) : QStackedWidget(parent) {
+  explicit PrivacyDynamicStackedWidget(QWidget *parent = nullptr) : QStackedWidget(parent) {
     connect(this, &QStackedWidget::currentChanged, this, [this](int) {
       updateGeometry();
       adjustSize();
@@ -52,9 +120,13 @@ class DynamicStackedWidget final : public QStackedWidget {
   }
 };
 
+}  // namespace
+
 class PrivacyDetailSubpage final : public QWidget {
  public:
-  PrivacyDetailSubpage(BrowserProfileService *profileService, std::function<void()> onBack, QWidget *parent = nullptr)
+  PrivacyDetailSubpage(BrowserProfileService *profileService,
+                       std::function<void()> onBack,
+                       QWidget *parent = nullptr)
       : QWidget(parent), profileService_(profileService), onBack_(std::move(onBack)) {
     setObjectName(QStringLiteral("settings-privacy-subpage"));
     auto *outer = new QHBoxLayout(this);
@@ -68,7 +140,7 @@ class PrivacyDetailSubpage final : public QWidget {
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(16);
 
-    // 1. Header: Back button + Title + Help button + Search Filter
+    // Header: Back + Title + Help + Filter
     auto *header = new QWidget(column);
     auto *headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(0, 0, 0, 4);
@@ -89,7 +161,6 @@ class PrivacyDetailSubpage final : public QWidget {
 
     titleLabel_ = new QLabel(header);
     titleLabel_->setObjectName(QStringLiteral("settings-subpage-title"));
-    titleLabel_->setStyleSheet(QStringLiteral("font-size: 22px; font-weight: 700; color: #f3f7fc;"));
     headerLayout->addWidget(titleLabel_, 0, Qt::AlignVCenter);
 
     helpBtn_ = new QPushButton(header);
@@ -119,306 +190,95 @@ class PrivacyDetailSubpage final : public QWidget {
 
     layout->addWidget(header);
 
-    // 2. Microphone device selector (only shown when configured for microphone)
-    deviceContainer_ = new QWidget(column);
-    auto *devLayout = new QHBoxLayout(deviceContainer_);
-    devLayout->setContentsMargins(0, 0, 0, 2);
-    devLayout->setSpacing(12);
-    auto *devLabel = new QLabel(I18n::text(QStringLiteral("settings.site.microphone_device_label")), deviceContainer_);
-    devLabel->setStyleSheet(QStringLiteral("color: #edf5fc; font-size: 13px; font-weight: 600;"));
-    devLayout->addWidget(devLabel);
-    deviceCombo_ = new QComboBox(deviceContainer_);
-    deviceCombo_->setMinimumWidth(320);
-    deviceCombo_->addItem(I18n::text(QStringLiteral("settings.site.microphone_device_system_default")), QStringLiteral("default"));
-    deviceCombo_->addItem(I18n::text(QStringLiteral("settings.site.microphone_device_analog")), QStringLiteral("analog"));
-    deviceCombo_->addItem(I18n::text(QStringLiteral("settings.site.microphone_device_external")), QStringLiteral("external"));
-    devLayout->addWidget(deviceCombo_);
-    devLayout->addStretch(1);
-    deviceContainer_->setVisible(false);
-    layout->addWidget(deviceContainer_);
-
-    connect(deviceCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-      if (idx >= 0 && profileService_ && hasDeviceSelector_) {
-        profileService_->setPreferredAudioInputDevice(deviceCombo_->itemText(idx));
-      }
-    });
-
-    // 3. Intro description
     introLabel_ = new QLabel(column);
     introLabel_->setObjectName(QStringLiteral("settings-subpage-intro"));
-    introLabel_->setStyleSheet(QStringLiteral("color: #98a8b9; font-size: 13px; line-height: 1.4; margin-bottom: 4px;"));
     introLabel_->setWordWrap(true);
     layout->addWidget(introLabel_);
 
-    // 4. Varsayılan davranış Card
+    // 1. Default behavior card (used by siteData and insecureContent)
     defaultCard_ = makeCard(column, I18n::text(QStringLiteral("settings.site.default_behavior_card")));
-
-    auto *defaultIntro = new QLabel(I18n::text(QStringLiteral("settings.site.default_behavior_intro")), defaultCard_);
-    defaultIntro->setStyleSheet(QStringLiteral("color: #7f91a3; font-size: 12px; padding: 0 18px 8px;"));
-    cardLayout(defaultCard_)->addWidget(defaultIntro);
-
     defaultBtnGroup_ = new QButtonGroup(defaultCard_);
 
-    // Option 1: Allow / Ask
     allowFrame_ = new ClickableFrame(defaultCard_);
     allowFrame_->setObjectName(QStringLiteral("settings-row"));
     allowFrame_->setCursor(Qt::PointingHandCursor);
-    auto *allowLayout = new QVBoxLayout(allowFrame_);
+    auto *allowLayout = new QHBoxLayout(allowFrame_);
     allowLayout->setContentsMargins(18, 12, 18, 12);
-    allowLayout->setSpacing(8);
-
-    auto *allowTopRow = new QWidget(allowFrame_);
-    auto *allowTopLayout = new QHBoxLayout(allowTopRow);
-    allowTopLayout->setContentsMargins(0, 0, 0, 0);
-    allowTopLayout->setSpacing(12);
-
-    radioAllow_ = new QRadioButton(allowTopRow);
-    radioAllow_->setCursor(Qt::PointingHandCursor);
+    allowLayout->setSpacing(12);
+    radioAllow_ = new QRadioButton(allowFrame_);
     defaultBtnGroup_->addButton(radioAllow_, 0);
-    allowTopLayout->addWidget(radioAllow_, 0, Qt::AlignVCenter);
-
-    allowIconLabel_ = new QLabel(allowTopRow);
+    allowLayout->addWidget(radioAllow_, 0, Qt::AlignVCenter);
+    allowIconLabel_ = new QLabel(allowFrame_);
     allowIconLabel_->setFixedSize(20, 20);
-    allowTopLayout->addWidget(allowIconLabel_, 0, Qt::AlignVCenter);
-
-    allowTitleLabel_ = new QLabel(allowTopRow);
+    allowLayout->addWidget(allowIconLabel_, 0, Qt::AlignVCenter);
+    allowTitleLabel_ = new QLabel(allowFrame_);
     allowTitleLabel_->setObjectName(QStringLiteral("settings-row-title"));
-    allowTopLayout->addWidget(allowTitleLabel_, 1, Qt::AlignVCenter);
-
-    allowLayout->addWidget(allowTopRow);
-
-    // Sub-radios for display mode (only for location and notifications)
-    displayModeContainer_ = new QWidget(allowFrame_);
-    auto *dmLayout = new QVBoxLayout(displayModeContainer_);
-    dmLayout->setContentsMargins(36, 4, 0, 4);
-    dmLayout->setSpacing(8);
-
-    auto *dmHeading = new QLabel(I18n::text(QStringLiteral("settings.site.request_display_heading")), displayModeContainer_);
-    dmHeading->setStyleSheet(QStringLiteral("color: #d1dde8; font-size: 13px; font-weight: 600; margin-top: 2px;"));
-    dmLayout->addWidget(dmHeading);
-
-    dmGroup_ = new QButtonGroup(displayModeContainer_);
-
-    radioCollapseAll_ = new QRadioButton(I18n::text(QStringLiteral("settings.site.request_collapse_all")), displayModeContainer_);
-    radioCollapseAll_->setCursor(Qt::PointingHandCursor);
-    dmGroup_->addButton(radioCollapseAll_, 0);
-    dmLayout->addWidget(radioCollapseAll_);
-
-    radioQuiet_ = new QRadioButton(I18n::text(QStringLiteral("settings.site.request_collapse_unwanted")), displayModeContainer_);
-    radioQuiet_->setCursor(Qt::PointingHandCursor);
-    dmGroup_->addButton(radioQuiet_, 1);
-    dmLayout->addWidget(radioQuiet_);
-
-    radioExpandAll_ = new QRadioButton(I18n::text(QStringLiteral("settings.site.request_expand_all")), displayModeContainer_);
-    radioExpandAll_->setCursor(Qt::PointingHandCursor);
-    dmGroup_->addButton(radioExpandAll_, 2);
-    dmLayout->addWidget(radioExpandAll_);
-
-    allowLayout->addWidget(displayModeContainer_);
-
-    allowFrame_->clicked = [this] {
-      radioAllow_->setChecked(true);
-      onDefaultPolicyChanged(0);
-    };
+    allowTitleLabel_->setWordWrap(true);
+    allowLayout->addWidget(allowTitleLabel_, 1, Qt::AlignVCenter);
+    allowFrame_->clicked = [this] { radioAllow_->setChecked(true); onDefaultPolicyChanged(0); };
     addRow(defaultCard_, allowFrame_);
 
-    // Option 2 (Middle): For siteData ("Tüm pencereleri kapattığınızda verileri sil")
     middleFrame_ = new ClickableFrame(defaultCard_);
     middleFrame_->setObjectName(QStringLiteral("settings-row"));
     middleFrame_->setCursor(Qt::PointingHandCursor);
     auto *middleLayout = new QHBoxLayout(middleFrame_);
     middleLayout->setContentsMargins(18, 12, 18, 12);
     middleLayout->setSpacing(12);
-
     radioMiddle_ = new QRadioButton(middleFrame_);
-    radioMiddle_->setCursor(Qt::PointingHandCursor);
     defaultBtnGroup_->addButton(radioMiddle_, 2);
     middleLayout->addWidget(radioMiddle_, 0, Qt::AlignVCenter);
-
     middleIconLabel_ = new QLabel(middleFrame_);
     middleIconLabel_->setFixedSize(20, 20);
     middleLayout->addWidget(middleIconLabel_, 0, Qt::AlignVCenter);
-
     auto *middleTextCol = new QWidget(middleFrame_);
     auto *middleTextLayout = new QVBoxLayout(middleTextCol);
     middleTextLayout->setContentsMargins(0, 0, 0, 0);
     middleTextLayout->setSpacing(3);
-
     middleTitleLabel_ = new QLabel(middleTextCol);
     middleTitleLabel_->setObjectName(QStringLiteral("settings-row-title"));
-    middleTextLayout->addWidget(middleTitleLabel_);
-
+    middleTitleLabel_->setWordWrap(true);
     middleSubLabel_ = new QLabel(middleTextCol);
     middleSubLabel_->setObjectName(QStringLiteral("settings-row-description"));
+    middleSubLabel_->setWordWrap(true);
+    middleTextLayout->addWidget(middleTitleLabel_);
     middleTextLayout->addWidget(middleSubLabel_);
-
     middleLayout->addWidget(middleTextCol, 1, Qt::AlignVCenter);
-
-    middleFrame_->clicked = [this] {
-      radioMiddle_->setChecked(true);
-      onDefaultPolicyChanged(2);
-    };
+    middleFrame_->clicked = [this] { radioMiddle_->setChecked(true); onDefaultPolicyChanged(2); };
     addRow(defaultCard_, middleFrame_);
-    middleFrame_->setVisible(false);
 
-    // Option 3: Deny / Block / Alternative
     denyFrame_ = new ClickableFrame(defaultCard_);
     denyFrame_->setObjectName(QStringLiteral("settings-row"));
     denyFrame_->setCursor(Qt::PointingHandCursor);
     auto *denyLayout = new QHBoxLayout(denyFrame_);
     denyLayout->setContentsMargins(18, 12, 18, 12);
     denyLayout->setSpacing(12);
-
     radioDeny_ = new QRadioButton(denyFrame_);
-    radioDeny_->setCursor(Qt::PointingHandCursor);
     defaultBtnGroup_->addButton(radioDeny_, 1);
     denyLayout->addWidget(radioDeny_, 0, Qt::AlignVCenter);
-
     denyIconLabel_ = new QLabel(denyFrame_);
     denyIconLabel_->setFixedSize(20, 20);
     denyLayout->addWidget(denyIconLabel_, 0, Qt::AlignVCenter);
-
     auto *denyTextCol = new QWidget(denyFrame_);
     auto *denyTextLayout = new QVBoxLayout(denyTextCol);
     denyTextLayout->setContentsMargins(0, 0, 0, 0);
     denyTextLayout->setSpacing(3);
-
     denyTitleLabel_ = new QLabel(denyTextCol);
     denyTitleLabel_->setObjectName(QStringLiteral("settings-row-title"));
-    denyTextLayout->addWidget(denyTitleLabel_);
-
+    denyTitleLabel_->setWordWrap(true);
     denySubLabel_ = new QLabel(denyTextCol);
     denySubLabel_->setObjectName(QStringLiteral("settings-row-description"));
+    denySubLabel_->setWordWrap(true);
+    denyTextLayout->addWidget(denyTitleLabel_);
     denyTextLayout->addWidget(denySubLabel_);
-
     denyLayout->addWidget(denyTextCol, 1, Qt::AlignVCenter);
-
-    denyFrame_->clicked = [this] {
-      radioDeny_->setChecked(true);
-      onDefaultPolicyChanged(1);
-    };
+    denyFrame_->clicked = [this] { radioDeny_->setChecked(true); onDefaultPolicyChanged(1); };
     addRow(defaultCard_, denyFrame_);
 
+    connect(defaultBtnGroup_, &QButtonGroup::idClicked, this, [this](int id) { onDefaultPolicyChanged(id); });
     layout->addWidget(defaultCard_);
 
-    connect(defaultBtnGroup_, &QButtonGroup::idClicked, this, [this](int id) {
-      onDefaultPolicyChanged(id);
-    });
-
-    connect(dmGroup_, &QButtonGroup::idClicked, this, [this](int id) {
-      if (radioDeny_->isChecked()) return;
-      QString mode = QStringLiteral("quiet");
-      QString policy = QStringLiteral("quiet");
-      if (id == 0) {
-        mode = QStringLiteral("collapse_all");
-        policy = QStringLiteral("quiet");
-      } else if (id == 2) {
-        mode = QStringLiteral("expand_all");
-        policy = QStringLiteral("prompt");
-      }
-      profileService_->setRequestDisplayMode(permissionKey_, mode);
-      profileService_->setPermissionDefaultPolicy(permissionKey_, policy);
-    });
-
-    // Zoom Card (only for zoomLevels)
-    zoomCard_ = makeCard(column, I18n::text(QStringLiteral("settings.site.default_zoom_card")));
-    auto *zoomRowWidget = new QWidget(zoomCard_);
-    auto *zoomRowLayout = new QHBoxLayout(zoomRowWidget);
-    zoomRowLayout->setContentsMargins(18, 12, 18, 12);
-    zoomRowLayout->setSpacing(12);
-    auto *zoomLbl = new QLabel(I18n::text(QStringLiteral("settings.site.default_zoom_label")), zoomRowWidget);
-    zoomLbl->setStyleSheet(QStringLiteral("color: #e7edf5; font-size: 14px; font-weight: 500;"));
-    zoomRowLayout->addWidget(zoomLbl, 1);
-    zoomCombo_ = new QComboBox(zoomRowWidget);
-    zoomCombo_->setMinimumWidth(160);
-    zoomCombo_->addItems({QStringLiteral("%25"), QStringLiteral("%33"), QStringLiteral("%50"),
-                          QStringLiteral("%67"), QStringLiteral("%75"), QStringLiteral("%80"),
-                          QStringLiteral("%90"), I18n::text(QStringLiteral("settings.site.zoom_100_default")),
-                          QStringLiteral("%110"), QStringLiteral("%125"), QStringLiteral("%150"),
-                          QStringLiteral("%175"), QStringLiteral("%200"), QStringLiteral("%250"),
-                          QStringLiteral("%300"), QStringLiteral("%400"), QStringLiteral("%500")});
-    zoomRowLayout->addWidget(zoomCombo_);
-    addRow(zoomCard_, zoomRowWidget);
-    zoomCard_->setVisible(false);
-    layout->addWidget(zoomCard_);
-
-    connect(zoomCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-      if (permissionKey_ == QLatin1String("zoomLevels")) {
-        const QString text = zoomCombo_->itemText(idx);
-        QSettings().setValue(QStringLiteral("appearance/defaultZoom"), text);
-      }
-    });
-
-    // 5. Özelleştirilmiş Davranışlar Card (default for permissions & content)
-    customCard_ = makeCard(column, I18n::text(QStringLiteral("settings.site.customized_behaviors_card")));
-
-    auto *customIntro = new QLabel(I18n::text(QStringLiteral("settings.site.customized_behaviors_intro")), customCard_);
-    customIntro->setStyleSheet(QStringLiteral("color: #7f91a3; font-size: 12px; padding: 0 18px 8px;"));
-    cardLayout(customCard_)->addWidget(customIntro);
-
-    // Denied group
-    auto *deniedSection = new QWidget(customCard_);
-    auto *deniedSecLayout = new QVBoxLayout(deniedSection);
-    deniedSecLayout->setContentsMargins(0, 0, 0, 0);
-    deniedSecLayout->setSpacing(0);
-
-    auto *deniedHeader = new QWidget(deniedSection);
-    auto *deniedHLayout = new QHBoxLayout(deniedHeader);
-    deniedHLayout->setContentsMargins(18, 12, 18, 8);
-    deniedHLayout->setSpacing(12);
-
-    deniedTitleLabel_ = new QLabel(deniedHeader);
-    deniedTitleLabel_->setStyleSheet(QStringLiteral("color: #e7edf5; font-size: 14px; font-weight: 600;"));
-    deniedHLayout->addWidget(deniedTitleLabel_, 1);
-
-    auto *addDeniedBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), deniedHeader);
-    addDeniedBtn->setObjectName(QStringLiteral("settings-add-btn"));
-    connect(addDeniedBtn, &QPushButton::clicked, this, [this] { showAddSiteDialog(false); });
-    deniedHLayout->addWidget(addDeniedBtn);
-    deniedSecLayout->addWidget(deniedHeader);
-
-    deniedListWidget_ = new QWidget(deniedSection);
-    deniedListLayout_ = new QVBoxLayout(deniedListWidget_);
-    deniedListLayout_->setContentsMargins(0, 0, 0, 0);
-    deniedListLayout_->setSpacing(0);
-    deniedSecLayout->addWidget(deniedListWidget_);
-
-    addRow(customCard_, deniedSection);
-
-    // Allowed group
-    auto *allowedSection = new QWidget(customCard_);
-    auto *allowedSecLayout = new QVBoxLayout(allowedSection);
-    allowedSecLayout->setContentsMargins(0, 0, 0, 0);
-    allowedSecLayout->setSpacing(0);
-
-    auto *allowedHeader = new QWidget(allowedSection);
-    auto *allowedHLayout = new QHBoxLayout(allowedHeader);
-    allowedHLayout->setContentsMargins(18, 12, 18, 8);
-    allowedHLayout->setSpacing(12);
-
-    allowedTitleLabel_ = new QLabel(allowedHeader);
-    allowedTitleLabel_->setStyleSheet(QStringLiteral("color: #e7edf5; font-size: 14px; font-weight: 600;"));
-    allowedHLayout->addWidget(allowedTitleLabel_, 1);
-
-    auto *addAllowedBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), allowedHeader);
-    addAllowedBtn->setObjectName(QStringLiteral("settings-add-btn"));
-    connect(addAllowedBtn, &QPushButton::clicked, this, [this] { showAddSiteDialog(true); });
-    allowedHLayout->addWidget(addAllowedBtn);
-    allowedSecLayout->addWidget(allowedHeader);
-
-    allowedListWidget_ = new QWidget(allowedSection);
-    allowedListLayout_ = new QVBoxLayout(allowedListWidget_);
-    allowedListLayout_->setContentsMargins(0, 0, 0, 0);
-    allowedListLayout_->setSpacing(0);
-    allowedSecLayout->addWidget(allowedListWidget_);
-
-    addRow(customCard_, allowedSection);
-
-    layout->addWidget(customCard_);
-
-    // 6. Üçüncü taraf çerezleri Card (only shown for thirdPartyCookies)
+    // 2. Third-party cookies allowed sites card
     cookiesCard_ = makeCard(column, I18n::text(QStringLiteral("settings.site.customized_behaviors_card")));
-
     auto *cookiesSection = new QWidget(cookiesCard_);
     auto *cookiesSecLayout = new QVBoxLayout(cookiesSection);
     cookiesSecLayout->setContentsMargins(0, 0, 0, 0);
@@ -428,27 +288,18 @@ class PrivacyDetailSubpage final : public QWidget {
     auto *cookiesHLayout = new QHBoxLayout(cookiesHeader);
     cookiesHLayout->setContentsMargins(18, 12, 18, 8);
     cookiesHLayout->setSpacing(12);
-
     auto *cookiesTitleLabel = new QLabel(I18n::text(QStringLiteral("settings.site.third_party_cookies_allowed_sites")), cookiesHeader);
-    cookiesTitleLabel->setStyleSheet(QStringLiteral("color: #e7edf5; font-size: 14px; font-weight: 600;"));
+    cookiesTitleLabel->setObjectName(QStringLiteral("settings-subpage-group-title"));
     cookiesHLayout->addWidget(cookiesTitleLabel, 1);
-
     auto *addCookiesBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), cookiesHeader);
     addCookiesBtn->setObjectName(QStringLiteral("settings-add-btn"));
+    addCookiesBtn->setCursor(Qt::PointingHandCursor);
     connect(addCookiesBtn, &QPushButton::clicked, this, [this] { showAddSiteDialog(true); });
     cookiesHLayout->addWidget(addCookiesBtn);
     cookiesSecLayout->addWidget(cookiesHeader);
 
     auto *noticeBox = new QFrame(cookiesSection);
     noticeBox->setObjectName(QStringLiteral("settings-cookies-notice"));
-    noticeBox->setStyleSheet(QStringLiteral(R"CSS(
-      QFrame#settings-cookies-notice {
-        background: rgba(45, 80, 115, 0.25);
-        border: 1px solid rgba(88, 166, 255, 0.25);
-        border-radius: 8px;
-        margin: 4px 18px 12px 18px;
-      }
-    )CSS"));
     auto *noticeLayout = new QHBoxLayout(noticeBox);
     noticeLayout->setContentsMargins(14, 10, 14, 10);
     noticeLayout->setSpacing(10);
@@ -457,7 +308,7 @@ class PrivacyDetailSubpage final : public QWidget {
     noticeIcon->setFixedSize(18, 18);
     noticeLayout->addWidget(noticeIcon, 0, Qt::AlignVCenter);
     auto *noticeLabel = new QLabel(I18n::text(QStringLiteral("settings.site.cookie_shields_notice")), noticeBox);
-    noticeLabel->setStyleSheet(QStringLiteral("color: #9ac2ef; font-size: 13px; background: transparent; border: none;"));
+    noticeLabel->setObjectName(QStringLiteral("settings-cookies-notice-label"));
     noticeLabel->setWordWrap(true);
     noticeLayout->addWidget(noticeLabel, 1, Qt::AlignVCenter);
     cookiesSecLayout->addWidget(noticeBox);
@@ -467,215 +318,167 @@ class PrivacyDetailSubpage final : public QWidget {
     cookiesListLayout_->setContentsMargins(0, 0, 0, 0);
     cookiesListLayout_->setSpacing(0);
     cookiesSecLayout->addWidget(cookiesListWidget_);
-
     addRow(cookiesCard_, cookiesSection);
     cookiesCard_->setVisible(false);
     layout->addWidget(cookiesCard_);
 
-    layout->addStretch(1);
+    // 3. Protection Report card (real Gecko ETP blocking statistics + active protections)
+    reportCard_ = makeCard(column, I18n::text(QStringLiteral("settings.privacy.report_title")));
+    reportBody_ = new QWidget(reportCard_);
+    reportLayout_ = new QVBoxLayout(reportBody_);
+    reportLayout_->setContentsMargins(0, 0, 0, 0);
+    reportLayout_->setSpacing(0);
+    addRow(reportCard_, reportBody_);
+    reportCard_->setVisible(false);
+    layout->addWidget(reportCard_);
 
+    // 4. Manage Site Data card (real Gecko QuotaManager + Cookies + Cache per-site manager)
+    manageSitesCard_ = makeCard(column, I18n::text(QStringLiteral("settings.privacy.manage_site_data_title")));
+    auto *manageBody = new QWidget(manageSitesCard_);
+    auto *manageLayout = new QVBoxLayout(manageBody);
+    manageLayout->setContentsMargins(18, 14, 18, 16);
+    manageLayout->setSpacing(12);
+
+    auto *manageTopRow = new QHBoxLayout;
+    manageTopRow->setSpacing(10);
+    manageSummaryLabel_ = new QLabel(I18n::text(QStringLiteral("settings.privacy.storage_usage_prompt")), manageBody);
+    manageSummaryLabel_->setObjectName(QStringLiteral("settings-row-description"));
+    manageSummaryLabel_->setWordWrap(true);
+    manageTopRow->addWidget(manageSummaryLabel_, 1);
+    manageRefreshBtn_ = new QPushButton(I18n::text(QStringLiteral("settings.privacy.refresh_storage_btn")), manageBody);
+    manageRefreshBtn_->setObjectName(QStringLiteral("settings-pill-btn"));
+    manageRefreshBtn_->setCursor(Qt::PointingHandCursor);
+    connect(manageRefreshBtn_, &QPushButton::clicked, this, [this] { refreshSiteDataUsage(); });
+    manageTopRow->addWidget(manageRefreshBtn_);
+    manageLayout->addLayout(manageTopRow);
+
+    manageSitesList_ = new QListWidget(manageBody);
+    manageSitesList_->setObjectName(QStringLiteral("settings-data-list"));
+    manageSitesList_->setMinimumHeight(180);
+    manageSitesList_->setMaximumHeight(280);
+    manageLayout->addWidget(manageSitesList_);
+
+    manageScopeLabel_ = new QLabel(manageBody);
+    manageScopeLabel_->setObjectName(QStringLiteral("settings-row-description"));
+    manageScopeLabel_->setWordWrap(true);
+    manageScopeLabel_->hide();
+    manageLayout->addWidget(manageScopeLabel_);
+
+    auto *scopeChecksRow = new QHBoxLayout;
+    scopeChecksRow->setSpacing(14);
+    siteClearCookiesCb_ = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_cookies")), manageBody);
+    siteClearDataCb_ = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_site_data")), manageBody);
+    siteClearCacheCb_ = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_cache")), manageBody);
+    siteClearCookiesCb_->setChecked(false);
+    siteClearDataCb_->setChecked(false);
+    siteClearCacheCb_->setChecked(false);
+    scopeChecksRow->addWidget(siteClearCookiesCb_);
+    scopeChecksRow->addWidget(siteClearDataCb_);
+    scopeChecksRow->addWidget(siteClearCacheCb_);
+    scopeChecksRow->addStretch(1);
+    manageLayout->addLayout(scopeChecksRow);
+
+    auto *manageActionRow = new QHBoxLayout;
+    manageActionRow->setSpacing(10);
+    manageClearSiteBtn_ = new QPushButton(I18n::text(QStringLiteral("settings.privacy.clear_selected_site_btn")), manageBody);
+    manageClearSiteBtn_->setProperty("danger", true);
+    manageClearSiteBtn_->setCursor(Qt::PointingHandCursor);
+    manageClearSiteBtn_->setEnabled(false);
+    manageActionRow->addWidget(manageClearSiteBtn_);
+    manageStatusLabel_ = new QLabel(manageBody);
+    manageStatusLabel_->setObjectName(QStringLiteral("settings-row-description"));
+    manageStatusLabel_->setWordWrap(true);
+    manageActionRow->addWidget(manageStatusLabel_, 1);
+    manageLayout->addLayout(manageActionRow);
+
+    auto *manageScopeNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.storage_scope_note")), manageBody);
+    manageScopeNote->setObjectName(QStringLiteral("settings-subpage-note"));
+    manageScopeNote->setWordWrap(true);
+    manageLayout->addWidget(manageScopeNote);
+
+    const auto updateManageClearBtn = [this] {
+      const QListWidgetItem *sel = manageSitesList_ ? manageSitesList_->currentItem() : nullptr;
+      const QString site = sel ? sel->data(Qt::UserRole).toString() : QString();
+      const bool anyChecked = (siteClearCookiesCb_ && siteClearCookiesCb_->isChecked()) ||
+                              (siteClearDataCb_ && siteClearDataCb_->isChecked()) ||
+                              (siteClearCacheCb_ && siteClearCacheCb_->isChecked());
+      if (manageScopeLabel_) {
+        manageScopeLabel_->setVisible(!site.isEmpty());
+        if (!site.isEmpty()) {
+          manageScopeLabel_->setText(I18n::text(QStringLiteral("settings.privacy.site_clear_scope_hint")).arg(site));
+        }
+      }
+      if (manageClearSiteBtn_) {
+        manageClearSiteBtn_->setEnabled(!siteClearInFlight_ && !site.isEmpty() && anyChecked &&
+                                        profileService_ && profileService_->supportsProfileWideDataClearing());
+      }
+    };
+    connect(manageSitesList_, &QListWidget::currentItemChanged, this, [updateManageClearBtn] { updateManageClearBtn(); });
+    connect(siteClearCookiesCb_, &QCheckBox::toggled, this, [updateManageClearBtn] { updateManageClearBtn(); });
+    connect(siteClearDataCb_, &QCheckBox::toggled, this, [updateManageClearBtn] { updateManageClearBtn(); });
+    connect(siteClearCacheCb_, &QCheckBox::toggled, this, [updateManageClearBtn] { updateManageClearBtn(); });
+    connect(manageClearSiteBtn_, &QPushButton::clicked, this, [this, updateManageClearBtn] {
+      if (!profileService_ || siteClearInFlight_) return;
+      const QListWidgetItem *sel = manageSitesList_->currentItem();
+      const QString site = sel ? sel->data(Qt::UserRole).toString() : QString();
+      const bool cCookies = siteClearCookiesCb_->isChecked();
+      const bool cData = siteClearDataCb_->isChecked();
+      const bool cCache = siteClearCacheCb_->isChecked();
+      if (site.isEmpty() || (!cCookies && !cData && !cCache)) return;
+      QStringList scopes;
+      if (cCookies) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_cookies"));
+      if (cData) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_site_data"));
+      if (cCache) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_cache"));
+      if (QMessageBox::question(
+              this,
+              I18n::text(QStringLiteral("settings.privacy.manage_site_data_title")),
+              I18n::text(QStringLiteral("settings.privacy.clear_site_confirm"))
+                  .arg(site, scopes.join(QStringLiteral(", ")))) != QMessageBox::Yes) {
+        return;
+      }
+      siteClearInFlight_ = true;
+      manageStatusLabel_->setText(I18n::text(QStringLiteral("settings.privacy.clear_in_progress")));
+      updateManageClearBtn();
+      QPointer<PrivacyDetailSubpage> guard(this);
+      profileService_->clearSiteDataScoped(
+          site, cCookies, cData, cCache,
+          [guard, updateManageClearBtn](bool ok, const QJsonObject &, const QString &err) {
+            if (!guard) return;
+            guard->siteClearInFlight_ = false;
+            guard->manageStatusLabel_->setText(
+                ok ? I18n::text(QStringLiteral("settings.privacy.clear_done_ok"))
+                   : I18n::text(QStringLiteral("settings.privacy.clear_done_partial")).arg(err));
+            updateManageClearBtn();
+            guard->refreshSiteDataUsage();
+          });
+    });
+
+    addRow(manageSitesCard_, manageBody);
+    manageSitesCard_->setVisible(false);
+    layout->addWidget(manageSitesCard_);
+
+    layout->addStretch(1);
     outer->addWidget(column, 2);
     outer->addStretch(1);
   }
 
-  void configure(const QString &permissionKey) {
-    permissionKey_ = permissionKey;
+  void configure(const QString &key) {
+    key_ = key;
     if (filterEdit_) {
       const QSignalBlocker blocker(filterEdit_);
       filterEdit_->clear();
     }
 
-    if (permissionKey == QLatin1String("geolocation")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.location")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.location_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Location).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::LocationSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.location_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.location_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.location_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.location_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.location_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = true;
-    } else if (permissionKey == QLatin1String("camera")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.camera")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.camera_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Camera).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::CameraSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.camera_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.camera_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.camera_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.camera_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.camera_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("microphone")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Microphone).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::MicrophoneSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.microphone_allowed_list")));
-      hasDeviceSelector_ = true;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("notifications")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Notification).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::NotificationSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.notifications_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = true;
-    } else if (permissionKey == QLatin1String("clipboard")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Clipboard).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Clipboard).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.clipboard_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("localFonts")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Fonts).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Fonts).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.local_fonts_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("mouseLock")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Mouse).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Mouse).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.pointer_lock_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("screenShare")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Window).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Window).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing_allow")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.screen_sharing_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("javascript")) {
-      titleLabel_->setText(QStringLiteral("JavaScript"));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.javascript_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Javascript).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::JavascriptSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.javascript_allow_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.javascript_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.javascript_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.javascript_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.javascript_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("images")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.images")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.images_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Image).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::ImageSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.images_allow_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.images_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.images_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.images_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.images_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("popups")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.popups")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.popups_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Popup).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::PopupSlash).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.popups_allow_send")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.popups_deny_recommended")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.popups_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.popups_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.popups_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("thirdPartyCookies")) {
+    const bool isCookies = (key == QLatin1String("thirdPartyCookies"));
+    const bool isSiteData = (key == QLatin1String("siteData"));
+    const bool isInsecure = (key == QLatin1String("insecureContent"));
+    const bool isReport = (key == QLatin1String("protectionReport"));
+    const bool isManageSites = (key == QLatin1String("manageSiteData"));
+
+    if (isCookies) {
       titleLabel_->setText(I18n::text(QStringLiteral("settings.site.third_party_cookies")));
       introLabel_->setText(I18n::text(QStringLiteral("settings.site.third_party_cookies_intro")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("sound")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.sound")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.sound_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Audio).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Audio).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.sound_allow_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.sound_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.sound_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.sound_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.sound_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("zoomLevels")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.zoom_levels")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.zoom_levels_intro")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.zoom_custom_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.zoom_standard_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("pdf")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.pdf_documents")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.pdf_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Pdf).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Download).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.pdf_open_in_browser")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.pdf_download")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.pdf_download_desc")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("protectedContent")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::ProtectedContent).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::ProtectedContent).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_allow_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("insecureContent")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::InsecureContent).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::InsecureContent).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_block_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_allow_all")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_allow_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_blocked_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("siteData")) {
+    } else if (isSiteData) {
       titleLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data")));
       introLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data_intro")));
       allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::SiteData).pixmap(18, 18));
@@ -686,173 +489,291 @@ class PrivacyDetailSubpage final : public QWidget {
       middleSubLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data_clear_on_exit_desc")));
       denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data_block_not_recommended")));
       denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data_block_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.on_device_data_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("jsOptimize")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::JsOptimize).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::JsOptimize).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_allow_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_deny")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_deny_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
-    } else if (permissionKey == QLatin1String("autoFullscreen")) {
-      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen")));
-      introLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen_intro")));
-      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Fullscreen).pixmap(18, 18));
-      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Fullscreen).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen_block_recommended")));
-      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen_allow")));
-      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen_allow_desc")));
-      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen_denied_list")));
-      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.auto_fullscreen_allowed_list")));
-      hasDeviceSelector_ = false;
-      hasDisplayMode_ = false;
+    } else if (isInsecure) {
+      titleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content")));
+      introLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_intro")));
+      allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::InsecureContent).pixmap(18, 18));
+      denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::InsecureContent).pixmap(18, 18));
+      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_block_recommended")));
+      denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_allow_all")));
+      denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.insecure_content_allow_desc")));
+    } else if (isReport) {
+      titleLabel_->setText(I18n::text(QStringLiteral("settings.privacy.report_title")));
+      introLabel_->setText(I18n::text(QStringLiteral("settings.privacy.report_intro")));
+    } else if (isManageSites) {
+      titleLabel_->setText(I18n::text(QStringLiteral("settings.privacy.manage_site_data_title")));
+      introLabel_->setText(I18n::text(QStringLiteral("settings.privacy.manage_site_data_intro")));
     }
 
-    const bool isCookies = (permissionKey == QLatin1String("thirdPartyCookies"));
-    const bool isZoom = (permissionKey == QLatin1String("zoomLevels"));
-    const bool isPdf = (permissionKey == QLatin1String("pdf"));
-    const bool isSiteData = (permissionKey == QLatin1String("siteData"));
-
-    if (helpBtn_) helpBtn_->setVisible(isCookies);
-    if (defaultCard_) defaultCard_->setVisible(!isCookies && !isZoom);
-    if (middleFrame_) middleFrame_->setVisible(isSiteData);
-    if (zoomCard_) zoomCard_->setVisible(isZoom);
-    if (customCard_) customCard_->setVisible(!isCookies && !isPdf);
-    if (cookiesCard_) cookiesCard_->setVisible(isCookies);
-    if (deviceContainer_) deviceContainer_->setVisible(!isCookies && hasDeviceSelector_);
-    if (displayModeContainer_) displayModeContainer_->setVisible(!isCookies && hasDisplayMode_);
+    helpBtn_->setVisible(isCookies);
+    filterEdit_->setVisible(isCookies || isManageSites);
+    defaultCard_->setVisible(isSiteData || isInsecure);
+    middleFrame_->setVisible(isSiteData);
+    cookiesCard_->setVisible(isCookies);
+    reportCard_->setVisible(isReport);
+    manageSitesCard_->setVisible(isManageSites);
 
     refresh();
   }
 
   void refresh() {
-    if (!profileService_ || permissionKey_.isEmpty()) return;
+    if (!profileService_ || key_.isEmpty()) return;
 
-    if (permissionKey_ == QLatin1String("thirdPartyCookies")) {
-      populateSiteList(cookiesListLayout_, profileService_->allowedOrigins(permissionKey_), true);
-      if (filterEdit_ && !filterEdit_->text().isEmpty()) {
-        filterSites(filterEdit_->text());
-      }
-      return;
-    }
-
-    if (permissionKey_ == QLatin1String("zoomLevels")) {
-      const QString saved = QSettings().value(QStringLiteral("appearance/defaultZoom"), I18n::text(QStringLiteral("settings.site.zoom_100_default"))).toString();
-      const QSignalBlocker blocker(zoomCombo_);
-      int idx = zoomCombo_->findText(saved);
-      if (idx >= 0) zoomCombo_->setCurrentIndex(idx);
-      populateSiteList(deniedListLayout_, profileService_->deniedOrigins(permissionKey_), false);
-      populateSiteList(allowedListLayout_, profileService_->allowedOrigins(permissionKey_), true);
+    if (key_ == QLatin1String("thirdPartyCookies")) {
+      populateSiteList(cookiesListLayout_, profileService_->allowedOrigins(key_));
       if (filterEdit_ && !filterEdit_->text().isEmpty()) filterSites(filterEdit_->text());
       return;
     }
 
-    if (permissionKey_ == QLatin1String("siteData")) {
+    if (key_ == QLatin1String("siteData")) {
       const QString pol = profileService_->siteDataPolicy();
       const QSignalBlocker blocker(defaultBtnGroup_);
-      if (pol == QStringLiteral("delete_on_exit")) {
-        radioMiddle_->setChecked(true);
-      } else if (pol == QStringLiteral("block")) {
-        radioDeny_->setChecked(true);
-      } else {
-        radioAllow_->setChecked(true);
-      }
-      populateSiteList(deniedListLayout_, profileService_->deniedOrigins(permissionKey_), false);
-      populateSiteList(allowedListLayout_, profileService_->allowedOrigins(permissionKey_), true);
-      if (filterEdit_ && !filterEdit_->text().isEmpty()) filterSites(filterEdit_->text());
+      if (pol == QLatin1String("delete_on_exit")) radioMiddle_->setChecked(true);
+      else if (pol == QLatin1String("block")) radioDeny_->setChecked(true);
+      else radioAllow_->setChecked(true);
       return;
     }
 
-    bool isDeny = false;
-    if (permissionKey_ == QLatin1String("javascript")) {
-      isDeny = !profileService_->isJavascriptEnabled();
-    } else if (permissionKey_ == QLatin1String("images")) {
-      isDeny = !profileService_->isAutoLoadImagesEnabled();
-    } else if (permissionKey_ == QLatin1String("popups")) {
-      isDeny = !profileService_->arePopupsAllowed();
-    } else if (permissionKey_ == QLatin1String("sound")) {
-      isDeny = !profileService_->isSoundAllowed();
-    } else if (permissionKey_ == QLatin1String("pdf")) {
-      isDeny = !profileService_->openPdfInBrowser();
-    } else if (permissionKey_ == QLatin1String("protectedContent")) {
-      isDeny = !profileService_->isProtectedContentEnabled();
-    } else if (permissionKey_ == QLatin1String("insecureContent")) {
-      isDeny = (profileService_->insecureContentPolicy() == QStringLiteral("allow"));
-    } else if (permissionKey_ == QLatin1String("jsOptimize")) {
-      isDeny = !profileService_->isJsOptimizationEnabled();
-    } else if (permissionKey_ == QLatin1String("autoFullscreen")) {
-      isDeny = profileService_->isAutoFullscreenAllowed();
-    } else {
-      const QString policy = profileService_->permissionDefaultPolicy(permissionKey_);
-      isDeny = (policy == QLatin1String("deny"));
-    }
-
-    {
+    if (key_ == QLatin1String("insecureContent")) {
+      const bool allowInsecure = (profileService_->insecureContentPolicy() == QLatin1String("allow"));
       const QSignalBlocker blocker(defaultBtnGroup_);
-      radioAllow_->setChecked(!isDeny);
-      radioDeny_->setChecked(isDeny);
+      radioAllow_->setChecked(!allowInsecure);
+      radioDeny_->setChecked(allowInsecure);
+      return;
     }
 
-    if (hasDisplayMode_) {
-      displayModeContainer_->setVisible(!isDeny);
-      const QString mode = profileService_->requestDisplayMode(permissionKey_);
-      const QSignalBlocker blocker(dmGroup_);
-      if (mode == QLatin1String("collapse_all")) {
-        radioCollapseAll_->setChecked(true);
-      } else if (mode == QLatin1String("expand_all")) {
-        radioExpandAll_->setChecked(true);
-      } else {
-        radioQuiet_->setChecked(true);
+    if (key_ == QLatin1String("manageSiteData")) {
+      refreshSiteDataUsage();
+      return;
+    }
+
+    if (key_ == QLatin1String("protectionReport")) {
+      while (QLayoutItem *item = reportLayout_->takeAt(0)) {
+        if (item->widget()) delete item->widget();
+        delete item;
       }
-    }
+      auto *policy = profileService_->siteProtection() ? profileService_->siteProtection()->settings() : nullptr;
+      const bool masterOn = policy && policy->protectionEnabled();
+      const auto addReportRow = [this](const QString &name, const QString &status, BrowserIcon iconId) {
+        auto *val = new QLabel(status, reportBody_);
+        val->setObjectName(QStringLiteral("settings-protection-pill"));
+        reportLayout_->addWidget(settingRow(reportBody_, name, QString{}, val, iconId, true));
+      };
 
-    if (hasDeviceSelector_ && deviceCombo_) {
-      const QString dev = profileService_->preferredAudioInputDevice();
-      const QSignalBlocker blocker(deviceCombo_);
-      int idx = deviceCombo_->findText(dev);
-      if (idx >= 0) {
-        deviceCombo_->setCurrentIndex(idx);
-      } else if (!dev.isEmpty()) {
-        deviceCombo_->addItem(dev);
-        deviceCombo_->setCurrentIndex(deviceCombo_->count() - 1);
+      // Real Gecko ETP blocking statistics
+      auto *statsHeading = new QLabel(I18n::text(QStringLiteral("settings.privacy.report_stats_section")), reportBody_);
+      statsHeading->setObjectName(QStringLiteral("settings-section-caption"));
+      reportLayout_->addWidget(statsHeading);
+
+      TrackerStatsStore *stats = profileService_->trackerStats();
+      const TrackerStatsStore::Summary summary = stats ? stats->summary() : TrackerStatsStore::Summary{};
+      if (profileService_->isPrivate()) {
+        auto *privNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.stats_private_note")), reportBody_);
+        privNote->setObjectName(QStringLiteral("settings-subpage-note"));
+        privNote->setWordWrap(true);
+        reportLayout_->addWidget(privNote);
+      } else if (!summary.hasAnyData()) {
+        auto *emptyStats = new QLabel(I18n::text(QStringLiteral("settings.privacy.stats_empty")), reportBody_);
+        emptyStats->setObjectName(QStringLiteral("settings-subpage-note"));
+        emptyStats->setWordWrap(true);
+        reportLayout_->addWidget(emptyStats);
       } else {
-        deviceCombo_->setCurrentIndex(0);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.report_today")), QString::number(summary.today), BrowserIcon::Privacy);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.report_last_7_days")), QString::number(summary.last7Days), BrowserIcon::Privacy);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.report_last_30_days")), QString::number(summary.last30Days), BrowserIcon::Privacy);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.report_all_time")), QString::number(summary.totalAllTime), BrowserIcon::Privacy);
+
+        auto *catHeading = new QLabel(I18n::text(QStringLiteral("settings.privacy.report_categories_heading")), reportBody_);
+        catHeading->setObjectName(QStringLiteral("settings-section-caption"));
+        reportLayout_->addWidget(catHeading);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.cat_trackers")), QString::number(summary.last30DaysByCategory.trackers), BrowserIcon::Privacy);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.cat_tracking_cookies")), QString::number(summary.last30DaysByCategory.trackingCookies), BrowserIcon::Cookie);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.cat_social_trackers")), QString::number(summary.last30DaysByCategory.socialTrackers), BrowserIcon::Privacy);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.cat_cryptominers")), QString::number(summary.last30DaysByCategory.cryptominers), BrowserIcon::Privacy);
+        addReportRow(I18n::text(QStringLiteral("settings.privacy.cat_fingerprinters")), QString::number(summary.last30DaysByCategory.fingerprinters), BrowserIcon::Privacy);
+
+        if (!summary.topSites30Days.isEmpty()) {
+          auto *sitesHeading = new QLabel(I18n::text(QStringLiteral("settings.privacy.report_top_sites")), reportBody_);
+          sitesHeading->setObjectName(QStringLiteral("settings-section-caption"));
+          reportLayout_->addWidget(sitesHeading);
+          const int showCount = std::min<int>(10, summary.topSites30Days.size());
+          for (int i = 0; i < showCount; ++i) {
+            const auto &entry = summary.topSites30Days.at(i);
+            addReportRow(entry.site, QString::number(entry.count), BrowserIcon::Website);
+          }
+        }
       }
-    }
 
-    populateSiteList(deniedListLayout_, profileService_->deniedOrigins(permissionKey_), false);
-    populateSiteList(allowedListLayout_, profileService_->allowedOrigins(permissionKey_), true);
+      if (!profileService_->isPrivate() && stats) {
+        auto *resetWrap = new QWidget(reportBody_);
+        auto *resetLay = new QHBoxLayout(resetWrap);
+        resetLay->setContentsMargins(18, 10, 18, 10);
+        auto *resetBtn = new QPushButton(I18n::text(QStringLiteral("settings.privacy.reset_stats_btn")), resetWrap);
+        resetBtn->setObjectName(QStringLiteral("settings-privacy-reset-stats-btn"));
+        resetBtn->setProperty("danger", true);
+        resetBtn->setCursor(Qt::PointingHandCursor);
+        resetBtn->setEnabled(summary.hasAnyData());
+        connect(resetBtn, &QPushButton::clicked, this, [this, stats] {
+          if (QMessageBox::question(
+                  this,
+                  I18n::text(QStringLiteral("settings.privacy.reset_stats_btn")),
+                  I18n::text(QStringLiteral("settings.privacy.reset_stats_confirm"))) == QMessageBox::Yes) {
+            stats->reset();
+            refresh();
+          }
+        });
+        resetLay->addWidget(resetBtn);
+        resetLay->addStretch(1);
+        reportLayout_->addWidget(resetWrap);
+      }
 
-    if (filterEdit_ && !filterEdit_->text().isEmpty()) {
-      filterSites(filterEdit_->text());
+      auto *sourceNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.stats_source_note")), reportBody_);
+      sourceNote->setObjectName(QStringLiteral("settings-subpage-note"));
+      sourceNote->setWordWrap(true);
+      reportLayout_->addWidget(sourceNote);
+
+      const QString activeTxt = I18n::text(QStringLiteral("settings.privacy.state_active"));
+      const QString offTxt = I18n::text(QStringLiteral("settings.privacy.state_off"));
+      const QString etpMode = profileService_->etpMode();
+      const QString etpLabel = etpMode == QLatin1String("strict")
+          ? I18n::text(QStringLiteral("settings.privacy.etp_mode_strict"))
+          : (etpMode == QLatin1String("custom")
+                 ? I18n::text(QStringLiteral("settings.privacy.etp_mode_custom"))
+                 : I18n::text(QStringLiteral("settings.privacy.etp_mode_standard")));
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.report_etp_mode")), etpLabel, BrowserIcon::Privacy);
+      const QString cookiePol = profileService_->cookiePolicy();
+      const QString cookieLabel = cookiePol == QLatin1String("partition_foreign")
+          ? I18n::text(QStringLiteral("settings.privacy.cookies_total_protection"))
+          : (cookiePol == QLatin1String("reject_trackers")
+                 ? I18n::text(QStringLiteral("settings.privacy.cookies_block_trackers"))
+                 : (cookiePol == QLatin1String("block_all")
+                        ? I18n::text(QStringLiteral("settings.privacy.cookies_block_all"))
+                        : (cookiePol == QLatin1String("allow_all")
+                               ? I18n::text(QStringLiteral("settings.privacy.cookies_allow_all"))
+                               : I18n::text(QStringLiteral("settings.privacy.cookies_block_third_party")))));
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.report_cookie_policy")), cookieLabel, BrowserIcon::Cookie);
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.gpc_title")),
+                   profileService_->isGlobalPrivacyControlEnabled() ? activeTxt : offTxt, BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("lang_password.site_protection")), masterOn ? activeTxt : offTxt, BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("shield.upgrade_https")), (masterOn && policy->httpsByDefault()) ? activeTxt : offTxt, BrowserIcon::Privacy);
+      const QString httpsOnly = profileService_->httpsOnlyMode();
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.https_only_title")),
+                   httpsOnly == QLatin1String("all")
+                       ? I18n::text(QStringLiteral("settings.privacy.https_only_all"))
+                       : (httpsOnly == QLatin1String("pbm_only")
+                              ? I18n::text(QStringLiteral("settings.privacy.https_only_pbm"))
+                              : offTxt),
+                   BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("lang_password.fingerprinting")), (masterOn && policy->fingerprintProtection()) ? activeTxt : offTxt, BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.strict_rfp_title")),
+                   profileService_->isStrictResistFingerprintingEnabled() ? activeTxt : offTxt, BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("lang_password.tracking_parameters")),
+                   (masterOn && profileService_->stripsTrackingParameters()) ? activeTxt : offTxt, BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.adult_content_protection")),
+                   profileService_->isAdultContentProtectionEnabled() ? activeTxt : offTxt, BrowserIcon::Privacy);
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.secure_dns_card")),
+                   profileService_->secureDnsMode() == QLatin1String("system")
+                       ? I18n::text(QStringLiteral("settings.privacy.dns_system_default"))
+                       : (profileService_->secureDnsMode() == QLatin1String("secure")
+                              ? I18n::text(QStringLiteral("settings.privacy.dns_always_secure"))
+                              : I18n::text(QStringLiteral("settings.privacy.dns_automatic"))),
+                   BrowserIcon::Settings);
+      int totalEx = 0, trackEx = 0, httpsEx = 0, fpEx = 0, fullEx = 0;
+      if (policy) {
+        const auto all = policy->sitePolicies();
+        totalEx = all.size();
+        for (const auto &p : all) {
+          if (p.whitelisted) ++fullEx;
+          if (!p.trackerProtection) ++trackEx;
+          if (p.exemptHttps) ++httpsEx;
+          if (p.exemptFingerprinting) ++fpEx;
+        }
+      }
+      addReportRow(I18n::text(QStringLiteral("settings.privacy.exceptions_card")),
+                   I18n::text(QStringLiteral("settings.privacy.report_exceptions_breakdown"))
+                       .arg(totalEx).arg(trackEx).arg(httpsEx).arg(fpEx).arg(fullEx),
+                   BrowserIcon::Website);
+      auto *ublockNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.ublock_separation_note")), reportBody_);
+      ublockNote->setObjectName(QStringLiteral("settings-subpage-note"));
+      ublockNote->setWordWrap(true);
+      reportLayout_->addWidget(ublockNote);
     }
   }
 
  private:
+  void refreshSiteDataUsage() {
+    if (!profileService_ || !manageSummaryLabel_ || !manageSitesList_) return;
+    if (manageRefreshBtn_) manageRefreshBtn_->setEnabled(false);
+    manageSummaryLabel_->setText(I18n::text(QStringLiteral("settings.privacy.storage_usage_loading")));
+    QPointer<PrivacyDetailSubpage> guard(this);
+    profileService_->querySiteDataUsage([guard](bool ok, const QJsonObject &data, const QString &error) {
+      if (!guard) return;
+      if (guard->manageRefreshBtn_) guard->manageRefreshBtn_->setEnabled(true);
+      guard->manageSitesList_->clear();
+      if (guard->manageScopeLabel_) guard->manageScopeLabel_->hide();
+      if (guard->manageClearSiteBtn_) guard->manageClearSiteBtn_->setEnabled(false);
+      if (!ok) {
+        guard->manageSummaryLabel_->setText(
+            I18n::text(QStringLiteral("settings.privacy.storage_usage_failed")).arg(error));
+        return;
+      }
+      const bool quotaOk = data.value(QStringLiteral("quotaAvailable")).toBool();
+      const bool cacheOk = data.value(QStringLiteral("cacheAvailable")).toBool();
+      const qint64 siteBytes = quotaOk ? data.value(QStringLiteral("totalSiteBytes")).toInteger(0) : -1;
+      const qint64 cacheBytes = cacheOk ? data.value(QStringLiteral("cacheBytes")).toInteger(-1) : -1;
+      const int totalCookies = data.value(QStringLiteral("totalCookies")).toInt(0);
+      const int totalSites = data.value(QStringLiteral("totalSitesCount")).toInt(0);
+      guard->manageSummaryLabel_->setText(
+          I18n::text(QStringLiteral("settings.privacy.storage_usage_summary"))
+              .arg(formatByteSize(siteBytes))
+              .arg(totalSites)
+              .arg(totalCookies)
+              .arg(formatByteSize(cacheBytes)));
+      const QJsonArray sites = data.value(QStringLiteral("sites")).toArray();
+      for (const QJsonValue &val : sites) {
+        const QJsonObject obj = val.toObject();
+        const QString host = obj.value(QStringLiteral("site")).toString();
+        if (host.isEmpty()) continue;
+        const qint64 bytes = quotaOk ? obj.value(QStringLiteral("bytes")).toInteger(0) : -1;
+        const int cookies = obj.value(QStringLiteral("cookies")).toInt(0);
+        auto *item = new QListWidgetItem(
+            BrowserIcons::icon(BrowserIcon::Website),
+            QStringLiteral("%1\n%2")
+                .arg(host, I18n::text(QStringLiteral("settings.privacy.site_entry_meta"))
+                               .arg(formatByteSize(bytes))
+                               .arg(cookies)),
+            guard->manageSitesList_);
+        item->setData(Qt::UserRole, host);
+        item->setSizeHint(QSize(0, 50));
+      }
+      if (!guard->manageSitesList_->count()) {
+        auto *empty = new QListWidgetItem(I18n::text(QStringLiteral("settings.site.no_sites_added")),
+                                          guard->manageSitesList_);
+        empty->setFlags(Qt::NoItemFlags);
+      }
+      if (guard->filterEdit_ && !guard->filterEdit_->text().isEmpty()) {
+        guard->filterSites(guard->filterEdit_->text());
+      }
+    });
+  }
+
   void filterSites(const QString &query) {
     const QString term = query.trimmed().toCaseFolded();
-    auto filterLayout = [term](QVBoxLayout *layout) {
-      if (!layout) return;
-      for (int i = 0; i < layout->count(); ++i) {
-        auto *w = layout->itemAt(i)->widget();
-        if (!w) continue;
-        const QString origin = w->property("originText").toString();
-        if (!origin.isEmpty()) {
-          w->setVisible(term.isEmpty() || origin.toCaseFolded().contains(term));
-        }
+    if (key_ == QLatin1String("manageSiteData") && manageSitesList_) {
+      for (int i = 0; i < manageSitesList_->count(); ++i) {
+        auto *item = manageSitesList_->item(i);
+        const QString host = item->data(Qt::UserRole).toString();
+        if (!host.isEmpty()) item->setHidden(!term.isEmpty() && !host.toCaseFolded().contains(term));
       }
-    };
-    filterLayout(deniedListLayout_);
-    filterLayout(allowedListLayout_);
-    filterLayout(cookiesListLayout_);
+      return;
+    }
+    if (!cookiesListLayout_) return;
+    for (int i = 0; i < cookiesListLayout_->count(); ++i) {
+      auto *w = cookiesListLayout_->itemAt(i)->widget();
+      if (!w) continue;
+      const QString origin = w->property("originText").toString();
+      if (!origin.isEmpty()) w->setVisible(term.isEmpty() || origin.toCaseFolded().contains(term));
+    }
   }
 
   void showAddSiteDialog(bool allow) {
@@ -860,43 +781,45 @@ class PrivacyDetailSubpage final : public QWidget {
     dialog.setWindowTitle(I18n::text(QStringLiteral("settings.site.add_site_title")));
     dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
     dialog.setMinimumWidth(440);
+    const QPalette pal = QApplication::palette();
+    const bool light = pal.color(QPalette::Window).lightness() >= 128;
+    const QColor accent = pal.color(QPalette::Highlight).isValid()
+        ? pal.color(QPalette::Highlight)
+        : (light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7")));
+    const QColor accentFg = pal.color(QPalette::HighlightedText).isValid()
+        ? pal.color(QPalette::HighlightedText)
+        : (light ? QColor(Qt::white) : QColor(QStringLiteral("#0b1620")));
     dialog.setStyleSheet(QStringLiteral(R"CSS(
-      QDialog { background: #151d26; color: #edf5fc; border: 1px solid #2e3b49; border-radius: 12px; }
-      QLabel { color: #edf5fc; font-size: 13px; }
-      QLineEdit { min-height: 34px; background: #111820; color: #e6edf5; border: 1px solid #3a4958; border-radius: 7px; padding: 0 10px; font-size: 13px; }
-      QLineEdit:focus { border: 2px solid #58a6c7; padding: 0 9px; }
-      QPushButton { min-height: 32px; background: #243546; color: #edf5fc; border: 1px solid #3c5164; border-radius: 7px; padding: 0 16px; font-weight: 550; }
-      QPushButton:hover { background: #2d4358; border-color: #4b667e; }
-      QPushButton#primary { background: #32759e; border-color: #4595c2; }
-      QPushButton#primary:hover { background: #3c8bb9; }
-    )CSS"));
+      QDialog { background: %1; color: %2; border: 1px solid %4; border-radius: 12px; }
+      QLabel { color: %2; font-size: 13px; }
+      QLineEdit { min-height: 34px; background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 10px; font-size: 13px; }
+      QLineEdit:focus { border: 2px solid %5; padding: 0 9px; }
+      QPushButton { min-height: 32px; background: %6; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 16px; font-weight: 550; }
+      QPushButton:hover { background: %7; }
+      QPushButton#primary { background: %5; color: %8; border: 1px solid %5; }
+    )CSS").arg(light ? QStringLiteral("#ffffff") : QStringLiteral("#151d26"),
+               light ? QStringLiteral("#17212b") : QStringLiteral("#edf5fc"),
+               light ? QStringLiteral("#f4f7fa") : QStringLiteral("#111820"),
+               light ? QStringLiteral("#c7d1dc") : QStringLiteral("#3a4958"),
+               accent.name(QColor::HexRgb),
+               light ? QStringLiteral("#edf2f7") : QStringLiteral("#232b36"),
+               light ? QStringLiteral("#e1e8f0") : QStringLiteral("#2c3644"),
+               accentFg.name(QColor::HexRgb)));
 
     auto *layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(20, 20, 20, 20);
     layout->setSpacing(14);
 
-    const bool isCookies = (permissionKey_ == QLatin1String("thirdPartyCookies"));
-    QString titleText;
-    if (isCookies) {
-      titleText = I18n::text(QStringLiteral("settings.site.add_third_party_cookie_site"));
-    } else {
-      titleText = allow ? I18n::text(QStringLiteral("settings.site.add_allowed_site")) : I18n::text(QStringLiteral("settings.site.add_blocked_site"));
-    }
-
-    auto *titleLbl = new QLabel(titleText, &dialog);
-    titleLbl->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 650; color: #f2f7fc;"));
+    auto *titleLbl = new QLabel(I18n::text(QStringLiteral("settings.site.add_third_party_cookie_site")), &dialog);
+    titleLbl->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 650;"));
     layout->addWidget(titleLbl);
 
-    QString descText = isCookies
-        ? I18n::text(QStringLiteral("settings.site.add_site_prompt_wildcard"))
-        : I18n::text(QStringLiteral("settings.site.add_site_prompt"));
-
-    auto *descLbl = new QLabel(descText, &dialog);
-    descLbl->setStyleSheet(QStringLiteral("color: #8fa0b3; font-size: 13px;"));
+    auto *descLbl = new QLabel(I18n::text(QStringLiteral("settings.site.add_site_prompt_wildcard")), &dialog);
+    descLbl->setWordWrap(true);
     layout->addWidget(descLbl);
 
     auto *edit = new QLineEdit(&dialog);
-    edit->setPlaceholderText(isCookies ? I18n::text(QStringLiteral("settings.site.cookie_pattern_placeholder")) : QStringLiteral("https://www.example.com"));
+    edit->setPlaceholderText(I18n::text(QStringLiteral("settings.site.cookie_pattern_placeholder")));
     layout->addWidget(edit);
 
     auto *btnLayout = new QHBoxLayout;
@@ -911,40 +834,26 @@ class PrivacyDetailSubpage final : public QWidget {
     connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
     connect(addBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
 
-    if (dialog.exec() == QDialog::Accepted) {
-      QString urlStr = edit->text().trimmed();
-      if (!urlStr.isEmpty()) {
-        if (urlStr.startsWith(QLatin1String("[*.]"))) {
-          profileService_->addSitePermissionRule(permissionKey_, urlStr, allow);
-          refresh();
-        } else {
-          if (!urlStr.startsWith(QLatin1String("http://")) && !urlStr.startsWith(QLatin1String("https://"))) {
-            urlStr = QStringLiteral("https://") + urlStr;
-          }
-          QUrl url(urlStr);
-          if (url.isValid() && !url.host().isEmpty()) {
-            const QString origin = url.scheme() + QStringLiteral("://") + url.authority();
-            profileService_->addSitePermissionRule(permissionKey_, origin, allow);
-            refresh();
-          }
-        }
+    if (dialog.exec() == QDialog::Accepted && profileService_) {
+      const QString raw = edit->text().trimmed();
+      if (!raw.isEmpty()) {
+        profileService_->addSitePermissionRule(key_, raw, allow);
+        refresh();
       }
     }
   }
 
-  void populateSiteList(QVBoxLayout *layout, const QStringList &origins, bool isAllowed) {
+  void populateSiteList(QVBoxLayout *layout, const QStringList &origins) {
     while (QLayoutItem *item = layout->takeAt(0)) {
       if (item->widget()) delete item->widget();
       delete item;
     }
-
     if (origins.isEmpty()) {
       auto *emptyLabel = new QLabel(I18n::text(QStringLiteral("settings.site.no_sites_added")), layout->parentWidget());
-      emptyLabel->setStyleSheet(QStringLiteral("color: #728496; font-size: 13px; font-style: italic; padding: 10px 18px;"));
+      emptyLabel->setObjectName(QStringLiteral("settings-site-empty"));
       layout->addWidget(emptyLabel);
       return;
     }
-
     for (const QString &origin : origins) {
       auto *row = new QWidget(layout->parentWidget());
       row->setObjectName(QStringLiteral("settings-site-row"));
@@ -954,12 +863,12 @@ class PrivacyDetailSubpage final : public QWidget {
       rowLayout->setSpacing(12);
 
       auto *iconLbl = new QLabel(row);
-      iconLbl->setPixmap(BrowserIcons::icon(BrowserIcon::Privacy).pixmap(16, 16));
+      iconLbl->setPixmap(BrowserIcons::icon(BrowserIcon::Cookie).pixmap(16, 16));
       iconLbl->setFixedSize(16, 16);
       rowLayout->addWidget(iconLbl);
 
       auto *originLbl = new QLabel(origin, row);
-      originLbl->setStyleSheet(QStringLiteral("color: #edf5fc; font-size: 13px; font-weight: 500;"));
+      originLbl->setObjectName(QStringLiteral("settings-site-origin"));
       originLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
       rowLayout->addWidget(originLbl, 1);
 
@@ -970,9 +879,8 @@ class PrivacyDetailSubpage final : public QWidget {
       delBtn->setIcon(BrowserIcons::icon(BrowserIcon::Trash));
       delBtn->setIconSize(QSize(14, 14));
       delBtn->setToolTip(I18n::text(QStringLiteral("common.remove")));
-      delBtn->setAccessibleName(I18n::text(QStringLiteral("common.remove_item")).arg(origin));
       connect(delBtn, &QPushButton::clicked, this, [this, origin] {
-        profileService_->removeSitePermissionRule(permissionKey_, origin);
+        if (profileService_) profileService_->removeSitePermissionRule(key_, origin);
         refresh();
       });
       rowLayout->addWidget(delBtn);
@@ -982,153 +890,119 @@ class PrivacyDetailSubpage final : public QWidget {
   }
 
   void onDefaultPolicyChanged(int optionId) {
-    if (!profileService_ || permissionKey_.isEmpty()) return;
-
-    if (permissionKey_ == QLatin1String("javascript")) {
-      profileService_->setJavascriptEnabled(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("images")) {
-      profileService_->setAutoLoadImagesEnabled(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("popups")) {
-      profileService_->setPopupsAllowed(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("sound")) {
-      profileService_->setSoundAllowed(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("pdf")) {
-      profileService_->setOpenPdfInBrowser(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("protectedContent")) {
-      profileService_->setProtectedContentEnabled(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("insecureContent")) {
-      profileService_->setInsecureContentPolicy(optionId == 0 ? QStringLiteral("block") : QStringLiteral("allow"));
-      return;
-    }
-    if (permissionKey_ == QLatin1String("siteData")) {
+    if (!profileService_ || key_.isEmpty()) return;
+    if (key_ == QLatin1String("siteData")) {
       if (optionId == 0) profileService_->setSiteDataPolicy(QStringLiteral("allow"));
       else if (optionId == 2) profileService_->setSiteDataPolicy(QStringLiteral("delete_on_exit"));
       else if (optionId == 1) profileService_->setSiteDataPolicy(QStringLiteral("block"));
-      return;
-    }
-    if (permissionKey_ == QLatin1String("jsOptimize")) {
-      profileService_->setJsOptimizationEnabled(optionId == 0);
-      return;
-    }
-    if (permissionKey_ == QLatin1String("autoFullscreen")) {
-      profileService_->setAutoFullscreenAllowed(optionId == 1);
-      return;
-    }
-
-    const bool isDeny = (optionId == 1);
-    if (isDeny) {
-      if (hasDisplayMode_) displayModeContainer_->setVisible(false);
-      profileService_->setPermissionDefaultPolicy(permissionKey_, QStringLiteral("deny"));
-    } else {
-      if (hasDisplayMode_) {
-        displayModeContainer_->setVisible(true);
-        const QString mode = profileService_->requestDisplayMode(permissionKey_);
-        if (mode == QLatin1String("expand_all")) {
-          profileService_->setPermissionDefaultPolicy(permissionKey_, QStringLiteral("prompt"));
-        } else {
-          profileService_->setPermissionDefaultPolicy(permissionKey_, QStringLiteral("quiet"));
-        }
-      } else {
-        profileService_->setPermissionDefaultPolicy(permissionKey_, QStringLiteral("prompt"));
-      }
+    } else if (key_ == QLatin1String("insecureContent")) {
+      profileService_->setInsecureContentPolicy(optionId == 0 ? QStringLiteral("block") : QStringLiteral("allow"));
     }
   }
 
   BrowserProfileService *profileService_ = nullptr;
   std::function<void()> onBack_;
-  QString permissionKey_;
+  QString key_;
 
   QLabel *titleLabel_ = nullptr;
   QPushButton *helpBtn_ = nullptr;
   QLineEdit *filterEdit_ = nullptr;
-
   QLabel *introLabel_ = nullptr;
-  QWidget *deviceContainer_ = nullptr;
-  QComboBox *deviceCombo_ = nullptr;
 
   QFrame *defaultCard_ = nullptr;
+  QButtonGroup *defaultBtnGroup_ = nullptr;
   ClickableFrame *allowFrame_ = nullptr;
   QRadioButton *radioAllow_ = nullptr;
   QLabel *allowIconLabel_ = nullptr;
   QLabel *allowTitleLabel_ = nullptr;
-
-  QWidget *displayModeContainer_ = nullptr;
-  QButtonGroup *dmGroup_ = nullptr;
-  QRadioButton *radioCollapseAll_ = nullptr;
-  QRadioButton *radioQuiet_ = nullptr;
-  QRadioButton *radioExpandAll_ = nullptr;
-
   ClickableFrame *middleFrame_ = nullptr;
   QRadioButton *radioMiddle_ = nullptr;
   QLabel *middleIconLabel_ = nullptr;
   QLabel *middleTitleLabel_ = nullptr;
   QLabel *middleSubLabel_ = nullptr;
-
   ClickableFrame *denyFrame_ = nullptr;
   QRadioButton *radioDeny_ = nullptr;
   QLabel *denyIconLabel_ = nullptr;
   QLabel *denyTitleLabel_ = nullptr;
   QLabel *denySubLabel_ = nullptr;
 
-  QButtonGroup *defaultBtnGroup_ = nullptr;
-
-  QFrame *zoomCard_ = nullptr;
-  QComboBox *zoomCombo_ = nullptr;
-
-  QFrame *customCard_ = nullptr;
-  QLabel *deniedTitleLabel_ = nullptr;
-  QLabel *allowedTitleLabel_ = nullptr;
-  QWidget *deniedListWidget_ = nullptr;
-  QWidget *allowedListWidget_ = nullptr;
-  QVBoxLayout *deniedListLayout_ = nullptr;
-  QVBoxLayout *allowedListLayout_ = nullptr;
-
   QFrame *cookiesCard_ = nullptr;
   QWidget *cookiesListWidget_ = nullptr;
   QVBoxLayout *cookiesListLayout_ = nullptr;
 
-  bool hasDeviceSelector_ = false;
-  bool hasDisplayMode_ = false;
+  QFrame *reportCard_ = nullptr;
+  QWidget *reportBody_ = nullptr;
+  QVBoxLayout *reportLayout_ = nullptr;
+
+  QFrame *manageSitesCard_ = nullptr;
+  QLabel *manageSummaryLabel_ = nullptr;
+  QPushButton *manageRefreshBtn_ = nullptr;
+  QListWidget *manageSitesList_ = nullptr;
+  QLabel *manageScopeLabel_ = nullptr;
+  QCheckBox *siteClearCookiesCb_ = nullptr;
+  QCheckBox *siteClearDataCb_ = nullptr;
+  QCheckBox *siteClearCacheCb_ = nullptr;
+  QPushButton *manageClearSiteBtn_ = nullptr;
+  QLabel *manageStatusLabel_ = nullptr;
+  bool siteClearInFlight_ = false;
 };
 
 QWidget *SettingsPage::createPrivacySection() {
-  privacyStack_ = new DynamicStackedWidget;
+  privacyStack_ = new PrivacyDynamicStackedWidget;
   privacyStack_->setObjectName(QStringLiteral("settings-privacy-stack"));
 
-  privacySubpage_ = new PrivacyDetailSubpage(profileService_, [this] {
-    if (privacyStack_) {
-      privacyStack_->setCurrentIndex(0);
-      privacyStack_->updateGeometry();
-      QWidget *p = privacyStack_->parentWidget();
-      while (p) {
-        if (auto *scroll = qobject_cast<QScrollArea *>(p)) {
-          scroll->verticalScrollBar()->setValue(0);
-          break;
+  privacySubpage_ = new PrivacyDetailSubpage(
+      profileService_,
+      [this] {
+        if (privacyStack_) {
+          privacyStack_->setCurrentIndex(0);
+          privacyStack_->updateGeometry();
+          QWidget *p = privacyStack_->parentWidget();
+          while (p) {
+            if (auto *scroll = qobject_cast<QScrollArea *>(p)) {
+              scroll->verticalScrollBar()->setValue(0);
+              break;
+            }
+            p = p->parentWidget();
+          }
         }
-        p = p->parentWidget();
-      }
-    }
-    if (updatePrivacySubtitles_) updatePrivacySubtitles_();
-  }, privacyStack_);
+        if (updatePrivacySubtitles_) updatePrivacySubtitles_();
+        if (refreshPrivacy_) refreshPrivacy_();
+      },
+      privacyStack_);
 
-  Section section = makeSection(I18n::text(QStringLiteral("settings.category.privacy")), I18n::text(QStringLiteral("settings.privacy.description")));
+  Section section = makeSection(I18n::text(QStringLiteral("settings.category.privacy")),
+                                I18n::text(QStringLiteral("settings.description.privacy")));
 
-  // =========================================================================
-  // 1. İZİNLER KARTI
-  // =========================================================================
-  auto *permissionsCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.permissions_card")));
+  // Page header: the section heading with "Restore defaults" at its top right.
+  QPushButton *restoreDefaultsBtn = nullptr;
+  QLabel *restoreDefaultsNotice = nullptr;
+  if (auto *heading = section.layout->count() > 0 ? qobject_cast<QLabel *>(section.layout->itemAt(0)->widget()) : nullptr) {
+    auto *headerRow = new QWidget(section.page);
+    auto *headerRowLayout = new QHBoxLayout(headerRow);
+    headerRowLayout->setContentsMargins(0, 0, 0, 0);
+    headerRowLayout->setSpacing(12);
+    section.layout->removeWidget(heading);
+    heading->setParent(headerRow);
+    headerRowLayout->addWidget(heading, 1);
+    restoreDefaultsBtn = new QPushButton(I18n::text(QStringLiteral("settings.privacy.restore_defaults_button")), headerRow);
+    restoreDefaultsBtn->setObjectName(QStringLiteral("settings-pill-btn"));
+    restoreDefaultsBtn->setProperty("dalinira-role", QStringLiteral("privacy-restore-defaults"));
+    restoreDefaultsBtn->setIcon(BrowserIcons::icon(BrowserIcon::Reset));
+    restoreDefaultsBtn->setIconSize(QSize(15, 15));
+    restoreDefaultsBtn->setCursor(Qt::PointingHandCursor);
+    restoreDefaultsBtn->setAccessibleName(restoreDefaultsBtn->text());
+    headerRowLayout->addWidget(restoreDefaultsBtn, 0, Qt::AlignTop | Qt::AlignRight);
+    section.layout->insertWidget(0, headerRow);
+
+    // After a reset: what happened, and whether the Gecko host needs a restart.
+    restoreDefaultsNotice = new QLabel(section.page);
+    restoreDefaultsNotice->setObjectName(QStringLiteral("settings-subpage-note"));
+    restoreDefaultsNotice->setProperty("dalinira-role", QStringLiteral("privacy-restore-defaults-notice"));
+    restoreDefaultsNotice->setWordWrap(true);
+    restoreDefaultsNotice->hide();
+    section.layout->insertWidget(1, restoreDefaultsNotice);
+  }
 
   auto openSubpage = [this](const QString &key) {
     if (privacySubpage_ && privacyStack_) {
@@ -1146,484 +1020,1330 @@ QWidget *SettingsPage::createPrivacySection() {
     }
   };
 
-  // Konum
-  const auto getGeoSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("geolocation")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.location_deny"))
-        : I18n::text(QStringLiteral("settings.site.location_allow"));
-  };
-  InteractiveSettingRowResult geoRow = makeInteractiveSettingRow(
-      permissionsCard, BrowserIcon::Location, I18n::text(QStringLiteral("settings.site.location")), getGeoSub(),
-      [openSubpage] { openSubpage(QStringLiteral("geolocation")); });
-  addRow(permissionsCard, geoRow.frame);
-
-  // Kamera
-  const auto getCamSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("camera")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.camera_deny"))
-        : I18n::text(QStringLiteral("settings.site.camera_allow"));
-  };
-  InteractiveSettingRowResult camRow = makeInteractiveSettingRow(
-      permissionsCard, BrowserIcon::Camera, I18n::text(QStringLiteral("settings.site.camera")), getCamSub(),
-      [openSubpage] { openSubpage(QStringLiteral("camera")); });
-  addRow(permissionsCard, camRow.frame);
-
-  // Mikrofon
-  const auto getMicSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("microphone")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.microphone_deny"))
-        : I18n::text(QStringLiteral("settings.site.microphone_allow"));
-  };
-  InteractiveSettingRowResult micRow = makeInteractiveSettingRow(
-      permissionsCard, BrowserIcon::Microphone, I18n::text(QStringLiteral("settings.site.microphone")), getMicSub(),
-      [openSubpage] { openSubpage(QStringLiteral("microphone")); });
-  addRow(permissionsCard, micRow.frame);
-
-  // Bildirimler
-  const auto getNotifSub = [this] {
-    const auto pol = profileService_->permissionDefaultPolicy(QStringLiteral("notifications"));
-    if (pol == QStringLiteral("deny")) return I18n::text(QStringLiteral("settings.site.notifications_deny"));
-    return I18n::text(QStringLiteral("settings.site.notifications_allow"));
-  };
-  InteractiveSettingRowResult notifRow = makeInteractiveSettingRow(
-      permissionsCard, BrowserIcon::Notification, I18n::text(QStringLiteral("settings.site.notifications")), getNotifSub(),
-      [openSubpage] { openSubpage(QStringLiteral("notifications")); });
-  addRow(permissionsCard, notifRow.frame);
-
-  // Ek izinler (Akordeon)
-  auto extraPerms = makeCollapsibleSectionRow(permissionsCard, I18n::text(QStringLiteral("settings.privacy.additional_permissions")));
-  addRow(permissionsCard, extraPerms.headerRow);
-
-  const auto getClipSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("clipboard")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.clipboard_deny"))
-        : I18n::text(QStringLiteral("settings.site.clipboard_allow"));
-  };
-  const auto getFontsSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("localFonts")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.local_fonts_deny"))
-        : I18n::text(QStringLiteral("settings.site.local_fonts_allow"));
-  };
-  const auto getMouseSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("mouseLock")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.pointer_lock_deny"))
-        : I18n::text(QStringLiteral("settings.site.pointer_lock_allow"));
-  };
-  const auto getScreenSub = [this] {
-    return profileService_->permissionDefaultPolicy(QStringLiteral("screenShare")) == QStringLiteral("deny")
-        ? I18n::text(QStringLiteral("settings.site.screen_sharing_deny"))
-        : I18n::text(QStringLiteral("settings.site.screen_sharing_allow"));
-  };
-
-  // Ek izin 1: Pano
-  InteractiveSettingRowResult clipRow = makeInteractiveSettingRow(
-      extraPerms.childContainer, BrowserIcon::Clipboard, I18n::text(QStringLiteral("settings.site.clipboard")), getClipSub(),
-      [openSubpage] { openSubpage(QStringLiteral("clipboard")); });
-  extraPerms.childContainer->layout()->addWidget(clipRow.frame);
-
-  // Ek izin 2: Yerel yazı tipleri
-  InteractiveSettingRowResult fontsRow = makeInteractiveSettingRow(
-      extraPerms.childContainer, BrowserIcon::Fonts, I18n::text(QStringLiteral("settings.site.local_fonts")), getFontsSub(),
-      [openSubpage] { openSubpage(QStringLiteral("localFonts")); });
-  extraPerms.childContainer->layout()->addWidget(fontsRow.frame);
-
-  // Ek izin 3: Fare kilidi
-  InteractiveSettingRowResult mouseRow = makeInteractiveSettingRow(
-      extraPerms.childContainer, BrowserIcon::Mouse, I18n::text(QStringLiteral("settings.site.pointer_lock")), getMouseSub(),
-      [openSubpage] { openSubpage(QStringLiteral("mouseLock")); });
-  extraPerms.childContainer->layout()->addWidget(mouseRow.frame);
-
-  // Ek izin 4: Ekran paylaşımı
-  InteractiveSettingRowResult screenRow = makeInteractiveSettingRow(
-      extraPerms.childContainer, BrowserIcon::Window, I18n::text(QStringLiteral("settings.site.screen_sharing")), getScreenSub(),
-      [openSubpage] { openSubpage(QStringLiteral("screenShare")); });
-  extraPerms.childContainer->layout()->addWidget(screenRow.frame);
-
-  addRow(permissionsCard, extraPerms.childContainer);
-  section.layout->addWidget(permissionsCard);
+  auto *policy = profileService_->siteProtection() ? profileService_->siteProtection()->settings() : nullptr;
+  const bool privateWindow = profileService_->isPrivate();
 
   // =========================================================================
-  // 2. İÇERİK KARTI
+  // KART 1 — DALİNİRA SİZİ KORUYOR (Sade Modern Koruma Kartı)
   // =========================================================================
-  auto *contentCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.content_card")));
+  auto *heroBody = new QFrame(section.page);
+  heroBody->setObjectName(QStringLiteral("settings-protection-hero"));
+  auto *heroLayout = new QVBoxLayout(heroBody);
+  heroLayout->setContentsMargins(22, 20, 22, 20);
+  heroLayout->setSpacing(18);
 
-  const auto getCookieSub = [this] {
-    const auto pol = profileService_->cookiePolicy();
-    if (pol == QStringLiteral("block_all")) return I18n::text(QStringLiteral("settings.privacy.cookies_block_all"));
-    if (pol == QStringLiteral("allow_all")) return I18n::text(QStringLiteral("settings.privacy.cookies_allow_all"));
-    return I18n::text(QStringLiteral("settings.privacy.cookies_block_third_party"));
+  auto *heroTop = new QHBoxLayout;
+  heroTop->setSpacing(14);
+
+  auto *shieldWrap = new QFrame(heroBody);
+  shieldWrap->setObjectName(QStringLiteral("settings-protection-icon-wrap"));
+  shieldWrap->setFixedSize(46, 46);
+  auto *shieldWrapLayout = new QHBoxLayout(shieldWrap);
+  shieldWrapLayout->setContentsMargins(0, 0, 0, 0);
+  auto *shieldIcon = new QLabel(shieldWrap);
+  shieldIcon->setPixmap(BrowserIcons::icon(BrowserIcon::Privacy).pixmap(28, 28));
+  shieldIcon->setAlignment(Qt::AlignCenter);
+  shieldWrapLayout->addWidget(shieldIcon);
+  heroTop->addWidget(shieldWrap, 0, Qt::AlignVCenter);
+
+  auto *heroTextCol = new QVBoxLayout;
+  heroTextCol->setSpacing(3);
+  auto *heroTitle = new QLabel(I18n::text(QStringLiteral("settings.privacy.hero_title")), heroBody);
+  heroTitle->setObjectName(QStringLiteral("settings-protection-title"));
+  auto *heroStatusLine = new QLabel(heroBody);
+  heroStatusLine->setObjectName(QStringLiteral("settings-protection-status-active"));
+  heroTextCol->addWidget(heroTitle);
+  heroTextCol->addWidget(heroStatusLine);
+  heroTop->addLayout(heroTextCol, 1);
+
+  auto *reportBtn = new QPushButton(I18n::text(QStringLiteral("settings.privacy.open_report")), heroBody);
+  reportBtn->setObjectName(QStringLiteral("settings-pill-btn"));
+  reportBtn->setCursor(Qt::PointingHandCursor);
+  connect(reportBtn, &QPushButton::clicked, this, [openSubpage] {
+    openSubpage(QStringLiteral("protectionReport"));
+  });
+  heroTop->addWidget(reportBtn, 0, Qt::AlignVCenter);
+  heroLayout->addLayout(heroTop);
+
+  auto *counterBlock = new QVBoxLayout;
+  counterBlock->setSpacing(4);
+  auto *heroCounterNumber = new QLabel(heroBody);
+  heroCounterNumber->setObjectName(QStringLiteral("settings-protection-counter-number"));
+  auto *heroCounterLabel = new QLabel(I18n::text(QStringLiteral("settings.privacy.counter_30d_label")), heroBody);
+  heroCounterLabel->setObjectName(QStringLiteral("settings-protection-counter-label"));
+  heroCounterLabel->setWordWrap(true);
+  auto *heroCounterNote = new QLabel(heroBody);
+  heroCounterNote->setObjectName(QStringLiteral("settings-protection-counter-note"));
+  heroCounterNote->setWordWrap(true);
+  counterBlock->addWidget(heroCounterNumber);
+  counterBlock->addWidget(heroCounterLabel);
+  counterBlock->addWidget(heroCounterNote);
+  heroLayout->addLayout(counterBlock);
+
+  section.layout->addWidget(heroBody);
+
+  // =========================================================================
+  // KART 2 — GELİŞMİŞ İZLEME KORUMASI (Firefox Nightly–aligned ETP Modes)
+  // =========================================================================
+  auto *etpCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.etp_card")));
+
+  auto *siteProtectionSwitch = new GlowToggleSwitch(etpCard);
+  siteProtectionSwitch->setObjectName(QStringLiteral("settings-privacy-site-protection"));
+  siteProtectionSwitch->setAccessibleName(I18n::text(QStringLiteral("lang_password.site_protection")));
+  siteProtectionSwitch->setChecked(policy ? policy->protectionEnabled() : dalinira::privacy::kDefaultSiteProtectionEnabled);
+  addRow(etpCard, settingRow(
+      etpCard,
+      I18n::text(QStringLiteral("lang_password.site_protection")),
+      I18n::text(QStringLiteral("settings.privacy.site_protection_desc")),
+      siteProtectionSwitch,
+      BrowserIcon::Privacy,
+      true));
+  if (policy) {
+    connect(siteProtectionSwitch, &QCheckBox::toggled, policy, &SiteProtectionSettings::setProtectionEnabled);
+  }
+
+  // Selectable ETP mode cards: Standard / Strict / Custom
+  auto *etpModesWrap = new QWidget(etpCard);
+  auto *etpModesLayout = new QVBoxLayout(etpModesWrap);
+  etpModesLayout->setContentsMargins(18, 12, 18, 10);
+  etpModesLayout->setSpacing(10);
+
+  auto *etpModeGroup = new QButtonGroup(etpModesWrap);
+  struct EtpModeCard {
+    ClickableFrame *frame = nullptr;
+    QRadioButton *radio = nullptr;
   };
-  const auto getJsSub = [this] {
-    return profileService_->isJavascriptEnabled()
-        ? I18n::text(QStringLiteral("settings.privacy.javascript_allowed"))
-        : I18n::text(QStringLiteral("settings.site.javascript_deny"));
-  };
-  const auto getImgSub = [this] {
-    return profileService_->isAutoLoadImagesEnabled()
-        ? I18n::text(QStringLiteral("settings.privacy.images_allowed"))
-        : I18n::text(QStringLiteral("settings.site.images_deny"));
-  };
-  const auto getPopupSub = [this] {
-    return !profileService_->arePopupsAllowed()
-        ? I18n::text(QStringLiteral("settings.privacy.popups_blocked"))
-        : I18n::text(QStringLiteral("settings.privacy.popups_allowed"));
+  const auto makeEtpCard = [etpModesWrap, etpModeGroup](int id,
+                                                        const QString &titleKey,
+                                                        const QString &descKey,
+                                                        const QString &badgeKey = {}) -> EtpModeCard {
+    auto *card = new ClickableFrame(etpModesWrap);
+    card->setObjectName(QStringLiteral("settings-mode-card"));
+    card->setCursor(Qt::PointingHandCursor);
+    auto *lay = new QHBoxLayout(card);
+    lay->setContentsMargins(14, 12, 14, 12);
+    lay->setSpacing(12);
+    auto *radio = new QRadioButton(card);
+    etpModeGroup->addButton(radio, id);
+    lay->addWidget(radio, 0, Qt::AlignTop);
+    auto *col = new QVBoxLayout;
+    col->setSpacing(4);
+    auto *titleRow = new QHBoxLayout;
+    titleRow->setSpacing(8);
+    auto *title = new QLabel(I18n::text(titleKey), card);
+    title->setObjectName(QStringLiteral("settings-mode-title"));
+    titleRow->addWidget(title);
+    if (!badgeKey.isEmpty()) {
+      auto *badge = new QLabel(I18n::text(badgeKey), card);
+      badge->setObjectName(QStringLiteral("settings-mode-badge"));
+      titleRow->addWidget(badge);
+    }
+    titleRow->addStretch(1);
+    col->addLayout(titleRow);
+    auto *desc = new QLabel(I18n::text(descKey), card);
+    desc->setObjectName(QStringLiteral("settings-mode-desc"));
+    desc->setWordWrap(true);
+    col->addWidget(desc);
+    lay->addLayout(col, 1);
+    card->clicked = [radio] { radio->click(); };
+    return {card, radio};
   };
 
-  // 1. Üçüncü taraf çerezleri
-  InteractiveSettingRowResult cookieRow = makeInteractiveSettingRow(
-      contentCard, BrowserIcon::Cookie, I18n::text(QStringLiteral("settings.site.third_party_cookies")), getCookieSub(),
+  const EtpModeCard standardCard = makeEtpCard(
+      0,
+      QStringLiteral("settings.privacy.etp_mode_standard"),
+      QStringLiteral("settings.privacy.etp_mode_standard_desc"),
+      QStringLiteral("settings.privacy.etp_mode_standard_badge"));
+  standardCard.radio->setObjectName(QStringLiteral("settings-privacy-etp-standard"));
+  etpModesLayout->addWidget(standardCard.frame);
+
+  const EtpModeCard strictCard = makeEtpCard(
+      1,
+      QStringLiteral("settings.privacy.etp_mode_strict"),
+      QStringLiteral("settings.privacy.etp_mode_strict_desc"));
+  strictCard.radio->setObjectName(QStringLiteral("settings-privacy-etp-strict"));
+  etpModesLayout->addWidget(strictCard.frame);
+
+  auto *strictWarning = new QLabel(I18n::text(QStringLiteral("settings.privacy.etp_strict_warning")), etpModesWrap);
+  strictWarning->setObjectName(QStringLiteral("settings-warning-banner"));
+  strictWarning->setWordWrap(true);
+  etpModesLayout->addWidget(strictWarning);
+
+  const EtpModeCard customCard = makeEtpCard(
+      2,
+      QStringLiteral("settings.privacy.etp_mode_custom"),
+      QStringLiteral("settings.privacy.etp_mode_custom_desc"));
+  customCard.radio->setObjectName(QStringLiteral("settings-privacy-etp-custom"));
+  etpModesLayout->addWidget(customCard.frame);
+
+  // Custom ETP granular controls panel (visible when "custom" mode is selected)
+  auto *customEtpPanel = new QFrame(etpModesWrap);
+  customEtpPanel->setObjectName(QStringLiteral("settings-mode-card"));
+  auto *customEtpLayout = new QVBoxLayout(customEtpPanel);
+  customEtpLayout->setContentsMargins(0, 4, 0, 4);
+  customEtpLayout->setSpacing(0);
+
+  auto *customTrackersCombo = new QComboBox(customEtpPanel);
+  customTrackersCombo->setObjectName(QStringLiteral("settings-privacy-custom-trackers"));
+  customTrackersCombo->addItem(I18n::text(QStringLiteral("settings.privacy.etp_scope_all")), QStringLiteral("all"));
+  customTrackersCombo->addItem(I18n::text(QStringLiteral("settings.privacy.etp_scope_pbm")), QStringLiteral("pbm_only"));
+  customTrackersCombo->addItem(I18n::text(QStringLiteral("settings.privacy.etp_scope_off")), QStringLiteral("off"));
+  connect(customTrackersCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this, customTrackersCombo](int idx) {
+            if (idx >= 0) profileService_->setEtpCustomTrackers(customTrackersCombo->itemData(idx).toString());
+          });
+  customEtpLayout->addWidget(settingRow(
+      customEtpPanel,
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_trackers")),
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_trackers_desc")),
+      customTrackersCombo,
+      BrowserIcon::Privacy,
+      true));
+
+  auto *customCookiesCombo = new QComboBox(customEtpPanel);
+  customCookiesCombo->setObjectName(QStringLiteral("settings-privacy-custom-cookies"));
+  customCookiesCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_total_protection")), QStringLiteral("partition_foreign"));
+  customCookiesCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_block_third_party")), QStringLiteral("third_party"));
+  customCookiesCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_block_trackers")), QStringLiteral("reject_trackers"));
+  customCookiesCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_block_all")), QStringLiteral("block_all"));
+  customCookiesCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_allow_all")), QStringLiteral("allow_all"));
+  connect(customCookiesCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this, customCookiesCombo](int idx) {
+            if (idx >= 0) profileService_->setCookiePolicy(customCookiesCombo->itemData(idx).toString());
+          });
+  customEtpLayout->addWidget(settingRow(
+      customEtpPanel,
+      I18n::text(QStringLiteral("settings.content.block_cookies")),
+      I18n::text(QStringLiteral("settings.content.cookie_settings_desc")),
+      customCookiesCombo,
+      BrowserIcon::Cookie,
+      true));
+
+  auto *customCryptominersSwitch = new GlowToggleSwitch(customEtpPanel);
+  customCryptominersSwitch->setObjectName(QStringLiteral("settings-privacy-custom-cryptominers"));
+  customCryptominersSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.etp_custom_cryptominers")));
+  connect(customCryptominersSwitch, &QCheckBox::toggled, profileService_,
+          &BrowserProfileService::setEtpCustomCryptominers);
+  customEtpLayout->addWidget(settingRow(
+      customEtpPanel,
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_cryptominers")),
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_cryptominers_desc")),
+      customCryptominersSwitch,
+      BrowserIcon::Privacy,
+      true));
+
+  auto *customKnownFpSwitch = new GlowToggleSwitch(customEtpPanel);
+  customKnownFpSwitch->setObjectName(QStringLiteral("settings-privacy-custom-known-fp"));
+  customKnownFpSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.etp_custom_known_fp")));
+  connect(customKnownFpSwitch, &QCheckBox::toggled, profileService_,
+          &BrowserProfileService::setEtpCustomKnownFingerprinters);
+  customEtpLayout->addWidget(settingRow(
+      customEtpPanel,
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_known_fp")),
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_known_fp_desc")),
+      customKnownFpSwitch,
+      BrowserIcon::Privacy,
+      true));
+
+  auto *customSuspectedFpCombo = new QComboBox(customEtpPanel);
+  customSuspectedFpCombo->setObjectName(QStringLiteral("settings-privacy-custom-suspected-fp"));
+  customSuspectedFpCombo->addItem(I18n::text(QStringLiteral("settings.privacy.etp_scope_all")), QStringLiteral("all"));
+  customSuspectedFpCombo->addItem(I18n::text(QStringLiteral("settings.privacy.etp_scope_pbm")), QStringLiteral("pbm_only"));
+  customSuspectedFpCombo->addItem(I18n::text(QStringLiteral("settings.privacy.etp_scope_off")), QStringLiteral("off"));
+  connect(customSuspectedFpCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this, customSuspectedFpCombo](int idx) {
+            if (idx >= 0) profileService_->setEtpCustomSuspectedFingerprinters(customSuspectedFpCombo->itemData(idx).toString());
+          });
+  customEtpLayout->addWidget(settingRow(
+      customEtpPanel,
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_suspected_fp")),
+      I18n::text(QStringLiteral("settings.privacy.etp_custom_suspected_fp_desc")),
+      customSuspectedFpCombo,
+      BrowserIcon::Privacy,
+      true));
+
+  etpModesLayout->addWidget(customEtpPanel);
+  addRow(etpCard, etpModesWrap);
+
+  // Optional standard (bundled) font set under Sıkı (ETP strict with Katı
+  // off). Off by default; under Katı the Katı switch below governs instead.
+  auto *sikiFontsSwitch = new GlowToggleSwitch(etpCard);
+  sikiFontsSwitch->setObjectName(QStringLiteral("settings-privacy-standard-fonts-siki"));
+  sikiFontsSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.standard_fonts_siki_title")));
+  sikiFontsSwitch->setChecked(profileService_->isStandardFontsSikiEnabled());
+  sikiFontsSwitch->setEnabled(profileService_->etpMode() == QLatin1String("strict") &&
+                              !profileService_->isStrictResistFingerprintingEnabled());
+  addRow(etpCard, settingRow(
+      etpCard,
+      I18n::text(QStringLiteral("settings.privacy.standard_fonts_siki_title")),
+      I18n::text(QStringLiteral("settings.privacy.standard_fonts_siki_desc")),
+      sikiFontsSwitch,
+      BrowserIcon::Privacy,
+      true));
+  connect(sikiFontsSwitch, &QCheckBox::toggled, profileService_,
+          &BrowserProfileService::setStandardFontsSikiEnabled);
+  auto *sikiFontsNote = new QLabel(etpCard);
+  sikiFontsNote->setObjectName(QStringLiteral("settings-subpage-note"));
+  sikiFontsNote->setProperty("dalinira-role", QStringLiteral("standard-fonts-siki-note"));
+  sikiFontsNote->setWordWrap(true);
+  sikiFontsNote->hide();
+  cardLayout(etpCard)->addWidget(sikiFontsNote);
+  auto *sikiFontsState = new QLabel(etpCard);
+  sikiFontsState->setObjectName(QStringLiteral("settings-subpage-note"));
+  sikiFontsState->setProperty("dalinira-role", QStringLiteral("standard-fonts-siki-state"));
+  sikiFontsState->setWordWrap(true);
+  sikiFontsState->hide();
+  cardLayout(etpCard)->addWidget(sikiFontsState);
+
+  connect(etpModeGroup, &QButtonGroup::idClicked, this, [this](int id) {
+    if (id == 0) profileService_->setEtpMode(QStringLiteral("standard"));
+    else if (id == 1) profileService_->setEtpMode(QStringLiteral("strict"));
+    else if (id == 2) profileService_->setEtpMode(QStringLiteral("custom"));
+  });
+
+  auto *gpcSwitch = new GlowToggleSwitch(etpCard);
+  gpcSwitch->setObjectName(QStringLiteral("settings-privacy-gpc"));
+  gpcSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.gpc_title")));
+  gpcSwitch->setChecked(profileService_->isGlobalPrivacyControlEnabled());
+  addRow(etpCard, settingRow(
+      etpCard,
+      I18n::text(QStringLiteral("settings.privacy.gpc_title")),
+      I18n::text(QStringLiteral("settings.privacy.gpc_desc")),
+      gpcSwitch,
+      BrowserIcon::Privacy,
+      true));
+  connect(gpcSwitch, &QCheckBox::toggled, profileService_, &BrowserProfileService::setGlobalPrivacyControlEnabled);
+
+  auto *stripTrackingSwitch = new GlowToggleSwitch(etpCard);
+  stripTrackingSwitch->setObjectName(QStringLiteral("settings-privacy-strip-tracking"));
+  stripTrackingSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.strip_tracking_params")));
+  stripTrackingSwitch->setChecked(profileService_->stripsTrackingParameters());
+  addRow(etpCard, settingRow(
+      etpCard,
+      I18n::text(QStringLiteral("settings.privacy.strip_tracking_params")),
+      I18n::text(QStringLiteral("settings.privacy.strip_tracking_params_desc")),
+      stripTrackingSwitch,
+      BrowserIcon::Privacy,
+      true));
+  connect(stripTrackingSwitch, &QCheckBox::toggled, profileService_, &BrowserProfileService::setStripsTrackingParameters);
+
+  GlowToggleSwitch *cookieNoticesSwitch = nullptr;
+  if (!privateWindow) {
+    cookieNoticesSwitch = new GlowToggleSwitch(etpCard);
+    cookieNoticesSwitch->setObjectName(QStringLiteral("settings-privacy-cookie-notices"));
+    cookieNoticesSwitch->setAccessibleName(I18n::text(QStringLiteral("lang_password.cookie_notices")));
+    cookieNoticesSwitch->setChecked(policy ? policy->hidesCookieNotices() : dalinira::privacy::kDefaultHideCookieNotices);
+    addRow(etpCard, settingRow(
+        etpCard,
+        I18n::text(QStringLiteral("lang_password.cookie_notices")),
+        I18n::text(QStringLiteral("settings.privacy.cookie_notices_desc")),
+        cookieNoticesSwitch,
+        BrowserIcon::Cookie,
+        true));
+    if (policy) {
+      connect(cookieNoticesSwitch, &QCheckBox::toggled, policy, &SiteProtectionSettings::setHidesCookieNotices);
+    }
+  }
+
+  auto *autoReloadSwitch = new GlowToggleSwitch(etpCard);
+  autoReloadSwitch->setObjectName(QStringLiteral("settings-privacy-auto-reload"));
+  autoReloadSwitch->setAccessibleName(I18n::text(QStringLiteral("lang_password.auto_reload")));
+  autoReloadSwitch->setChecked(policy ? policy->autoReload() : dalinira::privacy::kDefaultSiteProtectionAutoReload);
+  addRow(etpCard, settingRow(
+      etpCard,
+      I18n::text(QStringLiteral("lang_password.auto_reload")),
+      I18n::text(QStringLiteral("settings.privacy.auto_reload_desc")),
+      autoReloadSwitch,
+      BrowserIcon::Reload,
+      true));
+  if (policy) {
+    connect(autoReloadSwitch, &QCheckBox::toggled, policy, &SiteProtectionSettings::setAutoReload);
+  }
+
+  auto *liveApplyNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.etp_live_apply_note")), etpCard);
+  liveApplyNote->setObjectName(QStringLiteral("settings-subpage-note"));
+  liveApplyNote->setWordWrap(true);
+  cardLayout(etpCard)->addWidget(liveApplyNote);
+
+  auto *ublockNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.ublock_separation_note")), etpCard);
+  ublockNote->setObjectName(QStringLiteral("settings-subpage-note"));
+  ublockNote->setWordWrap(true);
+  cardLayout(etpCard)->addWidget(ublockNote);
+
+  section.layout->addWidget(etpCard);
+
+  // =========================================================================
+  // KART 3 — ÇEREZLER VE GEZİNTİ VERİLERİ (Cookies & Browsing Data)
+  // =========================================================================
+  auto *cookiesDataCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.cookies_data_card")));
+
+  auto *cookiePolicyCombo = new QComboBox(cookiesDataCard);
+  cookiePolicyCombo->setObjectName(QStringLiteral("settings-privacy-cookie-policy"));
+  cookiePolicyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_total_protection")), QStringLiteral("partition_foreign"));
+  cookiePolicyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_block_third_party")), QStringLiteral("third_party"));
+  cookiePolicyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_block_trackers")), QStringLiteral("reject_trackers"));
+  cookiePolicyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_block_all")), QStringLiteral("block_all"));
+  cookiePolicyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.cookies_allow_all")), QStringLiteral("allow_all"));
+  const int cIdx = cookiePolicyCombo->findData(profileService_->cookiePolicy());
+  cookiePolicyCombo->setCurrentIndex(cIdx >= 0 ? cIdx : 1);
+  connect(cookiePolicyCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, cookiePolicyCombo](int idx) {
+    if (idx >= 0) profileService_->setCookiePolicy(cookiePolicyCombo->itemData(idx).toString());
+  });
+  addRow(cookiesDataCard, settingRow(
+      cookiesDataCard,
+      I18n::text(QStringLiteral("settings.content.block_cookies")),
+      I18n::text(QStringLiteral("settings.content.cookie_settings_desc")),
+      cookiePolicyCombo,
+      BrowserIcon::Cookie,
+      true));
+
+  const auto getThirdPartyCookiesSub = [this] {
+    const int count = profileService_->allowedOrigins(QStringLiteral("thirdPartyCookies")).size();
+    return I18n::text(QStringLiteral("settings.privacy.cookie_exceptions_count")).arg(count);
+  };
+  InteractiveSettingRowResult thirdPartyCookiesRow = makeInteractiveSettingRow(
+      cookiesDataCard, BrowserIcon::Cookie, I18n::text(QStringLiteral("settings.site.third_party_cookies")),
+      getThirdPartyCookiesSub(),
       [openSubpage] { openSubpage(QStringLiteral("thirdPartyCookies")); });
-  addRow(contentCard, cookieRow.frame);
+  addRow(cookiesDataCard, thirdPartyCookiesRow.frame);
 
-  // 2. JavaScript
-  InteractiveSettingRowResult jsRow = makeInteractiveSettingRow(
-      contentCard, BrowserIcon::Javascript, QStringLiteral("JavaScript"), getJsSub(),
-      [openSubpage] { openSubpage(QStringLiteral("javascript")); });
-  addRow(contentCard, jsRow.frame);
-
-  // 3. Resimler
-  InteractiveSettingRowResult imgRow = makeInteractiveSettingRow(
-      contentCard, BrowserIcon::Image, I18n::text(QStringLiteral("settings.site.images")), getImgSub(),
-      [openSubpage] { openSubpage(QStringLiteral("images")); });
-  addRow(contentCard, imgRow.frame);
-
-  // 4. Pop-up ve yönlendirmeler
-  InteractiveSettingRowResult popupRow = makeInteractiveSettingRow(
-      contentCard, BrowserIcon::Popup, I18n::text(QStringLiteral("settings.site.popups")), getPopupSub(),
-      [openSubpage] { openSubpage(QStringLiteral("popups")); });
-  addRow(contentCard, popupRow.frame);
-
-  // Ek içerik ayarları (Akordeon)
-  auto extraContent = makeCollapsibleSectionRow(contentCard, I18n::text(QStringLiteral("settings.privacy.additional_content_settings")));
-  addRow(contentCard, extraContent.headerRow);
-
-  // Subtitle getters for extra content
-  const auto getSoundSub = [this] {
-    return profileService_->isSoundAllowed()
-        ? I18n::text(QStringLiteral("settings.privacy.sound_allowed"))
-        : I18n::text(QStringLiteral("settings.site.sound_deny"));
+  const auto getSiteDataSub = [this] {
+    const QString pol = profileService_->siteDataPolicy();
+    if (pol == QLatin1String("delete_on_exit")) return I18n::text(QStringLiteral("settings.site.on_device_data_clear_on_exit"));
+    if (pol == QLatin1String("block")) return I18n::text(QStringLiteral("settings.privacy.on_device_data_blocked"));
+    return I18n::text(QStringLiteral("settings.privacy.on_device_data_allowed"));
   };
-  const auto getPdfSub = [this] {
-    return profileService_->openPdfInBrowser()
-        ? I18n::text(QStringLiteral("settings.site.pdf_open_in_browser"))
-        : I18n::text(QStringLiteral("settings.site.pdf_download"));
+  InteractiveSettingRowResult siteDataRow = makeInteractiveSettingRow(
+      cookiesDataCard, BrowserIcon::SiteData, I18n::text(QStringLiteral("settings.site.on_device_data")),
+      getSiteDataSub(),
+      [openSubpage] { openSubpage(QStringLiteral("siteData")); });
+  addRow(cookiesDataCard, siteDataRow.frame);
+
+  InteractiveSettingRowResult manageSiteDataRow = makeInteractiveSettingRow(
+      cookiesDataCard, BrowserIcon::SiteData,
+      I18n::text(QStringLiteral("settings.privacy.manage_site_data_title")),
+      I18n::text(QStringLiteral("settings.privacy.manage_site_data_desc")),
+      [openSubpage] { openSubpage(QStringLiteral("manageSiteData")); });
+  addRow(cookiesDataCard, manageSiteDataRow.frame);
+
+  // Real on-demand Gecko storage & cache measurement row (never blocks UI thread)
+  auto *refreshStorageBtn = new QPushButton(I18n::text(QStringLiteral("settings.privacy.refresh_storage_btn")), cookiesDataCard);
+  refreshStorageBtn->setObjectName(QStringLiteral("settings-privacy-refresh-storage"));
+  refreshStorageBtn->setCursor(Qt::PointingHandCursor);
+  auto *storageRow = settingRow(
+      cookiesDataCard,
+      I18n::text(QStringLiteral("settings.privacy.storage_usage_title")),
+      I18n::text(QStringLiteral("settings.privacy.storage_usage_prompt")),
+      refreshStorageBtn,
+      BrowserIcon::SiteData,
+      true);
+  QLabel *storageDescLabel = nullptr;
+  for (QLabel *lbl : storageRow->findChildren<QLabel *>()) {
+    if (lbl->objectName() == QLatin1String("settings-row-description")) {
+      storageDescLabel = lbl;
+      break;
+    }
+  }
+  addRow(cookiesDataCard, storageRow);
+
+  const auto runStorageMeasurement = [this, refreshStorageBtn, storageDescLabel] {
+    if (!profileService_ || !storageDescLabel) return;
+    refreshStorageBtn->setEnabled(false);
+    storageDescLabel->setText(I18n::text(QStringLiteral("settings.privacy.storage_usage_loading")));
+    QPointer<SettingsPage> guard(this);
+    QPointer<QPushButton> btnGuard(refreshStorageBtn);
+    QPointer<QLabel> lblGuard(storageDescLabel);
+    profileService_->querySiteDataUsage([guard, btnGuard, lblGuard](bool ok, const QJsonObject &data, const QString &error) {
+      if (!guard || !btnGuard || !lblGuard) return;
+      btnGuard->setEnabled(true);
+      if (!ok) {
+        lblGuard->setText(I18n::text(QStringLiteral("settings.privacy.storage_usage_failed")).arg(error));
+        return;
+      }
+      const bool quotaOk = data.value(QStringLiteral("quotaAvailable")).toBool();
+      const bool cacheOk = data.value(QStringLiteral("cacheAvailable")).toBool();
+      const qint64 siteBytes = quotaOk ? data.value(QStringLiteral("totalSiteBytes")).toInteger(0) : -1;
+      const qint64 cacheBytes = cacheOk ? data.value(QStringLiteral("cacheBytes")).toInteger(-1) : -1;
+      const int totalCookies = data.value(QStringLiteral("totalCookies")).toInt(0);
+      const int totalSites = data.value(QStringLiteral("totalSitesCount")).toInt(0);
+      lblGuard->setText(I18n::text(QStringLiteral("settings.privacy.storage_usage_summary"))
+                            .arg(formatByteSize(siteBytes))
+                            .arg(totalSites)
+                            .arg(totalCookies)
+                            .arg(formatByteSize(cacheBytes)));
+    });
   };
-  const auto getProtectedContentSub = [this] {
-    return profileService_->isProtectedContentEnabled()
-        ? I18n::text(QStringLiteral("settings.privacy.protected_content_allowed"))
-        : I18n::text(QStringLiteral("settings.site.protected_content_deny"));
-  };
+  connect(refreshStorageBtn, &QPushButton::clicked, this, runStorageMeasurement);
+
+  // Unified Firefox-style Clear Browsing Data dialog (safe, explicit confirmation, unchecked by default)
+  auto *clearDataBtn = new QPushButton(I18n::text(QStringLiteral("settings.privacy.clear_data_btn")), cookiesDataCard);
+  clearDataBtn->setObjectName(QStringLiteral("settings-privacy-clear-data-btn"));
+  clearDataBtn->setProperty("danger", true);
+  clearDataBtn->setCursor(Qt::PointingHandCursor);
+  addRow(cookiesDataCard, settingRow(
+      cookiesDataCard,
+      I18n::text(QStringLiteral("settings.privacy.clear_data_title")),
+      I18n::text(QStringLiteral("settings.privacy.clear_data_desc")),
+      clearDataBtn,
+      BrowserIcon::Trash,
+      true));
+
+  connect(clearDataBtn, &QPushButton::clicked, this, [this, runStorageMeasurement] {
+    if (!profileService_) return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(I18n::text(QStringLiteral("settings.privacy.clear_data_title")));
+    dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
+    dialog.setMinimumWidth(480);
+    dialog.setStyleSheet(themedDialogCss());
+
+    auto *lay = new QVBoxLayout(&dialog);
+    lay->setContentsMargins(20, 20, 20, 20);
+    lay->setSpacing(12);
+
+    auto *title = new QLabel(I18n::text(QStringLiteral("settings.privacy.clear_data_title")), &dialog);
+    title->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 650;"));
+    lay->addWidget(title);
+
+    auto *rangeRow = new QHBoxLayout;
+    auto *rangeLbl = new QLabel(I18n::text(QStringLiteral("settings.privacy.clear_time_range")), &dialog);
+    auto *rangeCombo = new QComboBox(&dialog);
+    rangeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.range_hour")), QStringLiteral("hour"));
+    rangeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.range_day")), QStringLiteral("day"));
+    rangeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.range_week")), QStringLiteral("week"));
+    rangeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.range_all")), QStringLiteral("all"));
+    rangeCombo->setCurrentIndex(0);
+    rangeRow->addWidget(rangeLbl, 1);
+    rangeRow->addWidget(rangeCombo);
+    lay->addLayout(rangeRow);
+
+    const bool geckoClearSupported = profileService_->supportsProfileWideDataClearing();
+    // All checkboxes start UNCHECKED by default so the user explicitly chooses what to clear.
+    auto *cookiesCb = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_cookies")), &dialog);
+    auto *siteDataCb = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_site_data")), &dialog);
+    auto *cacheCb = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_cache")), &dialog);
+    auto *historyCb = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_history")), &dialog);
+    auto *permsCb = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_permissions")), &dialog);
+    for (auto *cb : {cookiesCb, siteDataCb, cacheCb}) {
+      cb->setChecked(false);
+      cb->setEnabled(geckoClearSupported);
+      if (!geckoClearSupported) cb->setToolTip(I18n::text(QStringLiteral("settings.privacy.profile_clear_unavailable")));
+    }
+    historyCb->setChecked(false);
+    permsCb->setChecked(false);
+    lay->addWidget(cookiesCb);
+    lay->addWidget(siteDataCb);
+    lay->addWidget(cacheCb);
+    lay->addWidget(historyCb);
+    lay->addWidget(permsCb);
+
+    auto *rangeLimitNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.clear_range_limitation_note")), &dialog);
+    rangeLimitNote->setObjectName(QStringLiteral("settings-warning-banner"));
+    rangeLimitNote->setWordWrap(true);
+    rangeLimitNote->hide();
+    lay->addWidget(rangeLimitNote);
+
+    auto *safeNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.clear_safe_guarantee_note")), &dialog);
+    safeNote->setWordWrap(true);
+    safeNote->setStyleSheet(QStringLiteral("font-size: 12px; opacity: 0.85;"));
+    lay->addWidget(safeNote);
+
+    auto *statusLbl = new QLabel(&dialog);
+    statusLbl->setWordWrap(true);
+    statusLbl->hide();
+    lay->addWidget(statusLbl);
+
+    auto *btns = new QHBoxLayout;
+    btns->addStretch(1);
+    auto *cancelBtn = new QPushButton(I18n::text(QStringLiteral("common.cancel")), &dialog);
+    auto *confirmBtn = new QPushButton(I18n::text(QStringLiteral("common.clear")), &dialog);
+    confirmBtn->setObjectName(QStringLiteral("danger"));
+    confirmBtn->setEnabled(false);
+    btns->addWidget(cancelBtn);
+    btns->addWidget(confirmBtn);
+    lay->addLayout(btns);
+
+    bool inFlight = false;
+    const auto updateState = [&] {
+      const bool any = cookiesCb->isChecked() || siteDataCb->isChecked() || cacheCb->isChecked() ||
+                       historyCb->isChecked() || permsCb->isChecked();
+      const bool partialRange = rangeCombo->currentData().toString() != QLatin1String("all");
+      rangeLimitNote->setVisible(partialRange && (cacheCb->isChecked() || permsCb->isChecked()));
+      confirmBtn->setEnabled(!inFlight && any);
+      cancelBtn->setEnabled(!inFlight);
+    };
+    for (auto *cb : {cookiesCb, siteDataCb, cacheCb, historyCb, permsCb}) {
+      connect(cb, &QCheckBox::toggled, &dialog, updateState);
+    }
+    connect(rangeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, updateState);
+    connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(confirmBtn, &QPushButton::clicked, &dialog, [&] {
+      if (inFlight) return;
+      const bool doCookies = cookiesCb->isChecked();
+      const bool doSiteData = siteDataCb->isChecked();
+      const bool doCache = cacheCb->isChecked();
+      const bool doHistory = historyCb->isChecked();
+      const bool doPerms = permsCb->isChecked();
+      if (!doCookies && !doSiteData && !doCache && !doHistory && !doPerms) return;
+
+      QStringList scopes;
+      if (doCookies) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_cookies"));
+      if (doSiteData) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_site_data"));
+      if (doCache) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_cache"));
+      if (doHistory) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_history"));
+      if (doPerms) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_permissions"));
+
+      const QString rangeKey = rangeCombo->currentData().toString();
+      const QString rangeLabel = rangeCombo->currentText();
+      if (QMessageBox::question(
+              &dialog,
+              I18n::text(QStringLiteral("settings.privacy.clear_data_title")),
+              I18n::text(QStringLiteral("settings.privacy.clear_confirm_prompt"))
+                  .arg(rangeLabel, scopes.join(QStringLiteral(", ")))) != QMessageBox::Yes) {
+        return;
+      }
+
+      inFlight = true;
+      updateState();
+      statusLbl->setText(I18n::text(QStringLiteral("settings.privacy.clear_in_progress")));
+      statusLbl->show();
+
+      const auto finishLocalAndClose = [&, doHistory, doPerms, rangeKey](bool geckoOk, const QString &geckoErr) {
+        if (doHistory) {
+          if (rangeKey == QLatin1String("all")) {
+            profileService_->clearHistory();
+          } else {
+            const qint64 secs = rangeKey == QLatin1String("hour") ? 3600
+                              : rangeKey == QLatin1String("day") ? 86400 : 7 * 86400;
+            profileService_->clearHistorySince(QDateTime::currentDateTimeUtc().addSecs(-secs));
+          }
+        }
+        if (doPerms) {
+          profileService_->resetAllSitePermissions();
+        }
+        inFlight = false;
+        if (geckoOk) {
+          QMessageBox::information(&dialog,
+                                   I18n::text(QStringLiteral("settings.privacy.clear_data_title")),
+                                   I18n::text(QStringLiteral("settings.privacy.clear_done_ok")));
+          dialog.accept();
+          runStorageMeasurement();
+        } else {
+          statusLbl->setText(I18n::text(QStringLiteral("settings.privacy.clear_done_partial")).arg(geckoErr));
+          updateState();
+        }
+      };
+
+      if (doCookies || doSiteData || doCache) {
+        QPointer<QDialog> dlgGuard(&dialog);
+        profileService_->clearBrowsingData(
+            doCookies, doSiteData, doCache, rangeKey,
+            [dlgGuard, finishLocalAndClose](bool ok, const QJsonObject &, const QString &err) {
+              if (!dlgGuard) return;
+              finishLocalAndClose(ok, err);
+            });
+      } else {
+        finishLocalAndClose(true, {});
+      }
+    });
+
+    dialog.exec();
+  });
+
+  auto *clearHistoryBtn = new QPushButton(I18n::text(QStringLiteral("common.clear")), cookiesDataCard);
+  clearHistoryBtn->setProperty("danger", true);
+  clearHistoryBtn->setCursor(Qt::PointingHandCursor);
+  addRow(cookiesDataCard, settingRow(
+      cookiesDataCard,
+      I18n::text(QStringLiteral("settings.privacy.clear_history")),
+      I18n::text(QStringLiteral("settings.privacy.clear_history_desc")),
+      clearHistoryBtn,
+      BrowserIcon::History,
+      true));
+  connect(clearHistoryBtn, &QPushButton::clicked, this, [this] {
+    if (QMessageBox::question(this,
+                              I18n::text(QStringLiteral("settings.privacy.clear_history")),
+                              I18n::text(QStringLiteral("settings.privacy.clear_history_confirm"))) == QMessageBox::Yes) {
+      profileService_->clearHistory();
+    }
+  });
+
+  auto *diskUsageNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.storage_scope_note")), cookiesDataCard);
+  diskUsageNote->setObjectName(QStringLiteral("settings-subpage-note"));
+  diskUsageNote->setWordWrap(true);
+  cardLayout(cookiesDataCard)->addWidget(diskUsageNote);
+
+  section.layout->addWidget(cookiesDataCard);
+
+  // =========================================================================
+  // KART 4 — HTTPS VE BAĞLANTI GÜVENLİĞİ (HTTPS, Mixed Content & Secure DNS)
+  // =========================================================================
+  auto *httpsCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.https_security_card")));
+
+  auto *httpsSwitch = new GlowToggleSwitch(httpsCard);
+  httpsSwitch->setObjectName(QStringLiteral("settings-privacy-https-default"));
+  httpsSwitch->setAccessibleName(I18n::text(QStringLiteral("shield.upgrade_https")));
+  httpsSwitch->setChecked(policy ? policy->httpsByDefault() : dalinira::privacy::kDefaultHttpsByDefault);
+  addRow(httpsCard, settingRow(
+      httpsCard,
+      I18n::text(QStringLiteral("shield.upgrade_https")),
+      I18n::text(QStringLiteral("settings.privacy.https_upgrade_desc")),
+      httpsSwitch,
+      BrowserIcon::Privacy,
+      true));
+  if (policy) {
+    connect(httpsSwitch, &QCheckBox::toggled, policy, &SiteProtectionSettings::setHttpsByDefault);
+  }
+
+  auto *httpsOnlyCombo = new QComboBox(httpsCard);
+  httpsOnlyCombo->setObjectName(QStringLiteral("settings-privacy-https-only"));
+  httpsOnlyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.https_only_off")), QStringLiteral("off"));
+  httpsOnlyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.https_only_pbm")), QStringLiteral("pbm_only"));
+  httpsOnlyCombo->addItem(I18n::text(QStringLiteral("settings.privacy.https_only_all")), QStringLiteral("all"));
+  const int hoIdx = httpsOnlyCombo->findData(profileService_->httpsOnlyMode());
+  httpsOnlyCombo->setCurrentIndex(hoIdx >= 0 ? hoIdx : 0);
+  connect(httpsOnlyCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, httpsOnlyCombo](int idx) {
+    if (idx >= 0) profileService_->setHttpsOnlyMode(httpsOnlyCombo->itemData(idx).toString());
+  });
+  addRow(httpsCard, settingRow(
+      httpsCard,
+      I18n::text(QStringLiteral("settings.privacy.https_only_title")),
+      I18n::text(QStringLiteral("settings.privacy.https_only_desc")),
+      httpsOnlyCombo,
+      BrowserIcon::Privacy,
+      true));
+
   const auto getInsecureContentSub = [this] {
-    return profileService_->insecureContentPolicy() == QStringLiteral("allow")
+    return profileService_->insecureContentPolicy() == QLatin1String("allow")
         ? I18n::text(QStringLiteral("settings.site.insecure_content_allow_all"))
         : I18n::text(QStringLiteral("settings.privacy.insecure_content_blocked"));
   };
-  const auto getSiteDataSub = [this] {
-    const QString pol = profileService_->siteDataPolicy();
-    if (pol == QStringLiteral("delete_on_exit")) return I18n::text(QStringLiteral("settings.site.on_device_data_clear_on_exit"));
-    if (pol == QStringLiteral("block")) return I18n::text(QStringLiteral("settings.privacy.on_device_data_blocked"));
-    return I18n::text(QStringLiteral("settings.privacy.on_device_data_allowed"));
-  };
-  const auto getJsOptimizeSub = [this] {
-    return profileService_->isJsOptimizationEnabled()
-        ? I18n::text(QStringLiteral("settings.privacy.v8_optimizer_allowed"))
-        : I18n::text(QStringLiteral("settings.site.v8_optimizer_deny"));
-  };
-  const auto getAutoFullscreenSub = [this] {
-    return profileService_->isAutoFullscreenAllowed()
-        ? I18n::text(QStringLiteral("settings.site.auto_fullscreen_allow"))
-        : I18n::text(QStringLiteral("settings.privacy.auto_fullscreen_blocked"));
-  };
-
-  // 1. Ses
-  InteractiveSettingRowResult soundRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::Audio, I18n::text(QStringLiteral("settings.site.sound")), getSoundSub(),
-      [openSubpage] { openSubpage(QStringLiteral("sound")); });
-  extraContent.childContainer->layout()->addWidget(soundRow.frame);
-
-  // 2. Yakınlaştırma seviyeleri
-  InteractiveSettingRowResult zoomRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::Zoom, I18n::text(QStringLiteral("settings.site.zoom_levels")),
-      I18n::text(QStringLiteral("settings.privacy.zoom_levels_summary")),
-      [openSubpage] { openSubpage(QStringLiteral("zoomLevels")); });
-  extraContent.childContainer->layout()->addWidget(zoomRow.frame);
-
-  // 3. PDF dokümanları
-  InteractiveSettingRowResult pdfRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::Pdf, I18n::text(QStringLiteral("settings.site.pdf_documents")), getPdfSub(),
-      [openSubpage] { openSubpage(QStringLiteral("pdf")); });
-  extraContent.childContainer->layout()->addWidget(pdfRow.frame);
-
-  // 4. Korumalı içerik kimlikleri
-  InteractiveSettingRowResult protectedContentRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::ProtectedContent, I18n::text(QStringLiteral("settings.site.protected_content")), getProtectedContentSub(),
-      [openSubpage] { openSubpage(QStringLiteral("protectedContent")); });
-  extraContent.childContainer->layout()->addWidget(protectedContentRow.frame);
-
-  // 5. Güvenli olmayan içerik
   InteractiveSettingRowResult insecureContentRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::InsecureContent, I18n::text(QStringLiteral("settings.site.insecure_content")), getInsecureContentSub(),
+      httpsCard, BrowserIcon::InsecureContent, I18n::text(QStringLiteral("settings.site.insecure_content")),
+      getInsecureContentSub(),
       [openSubpage] { openSubpage(QStringLiteral("insecureContent")); });
-  extraContent.childContainer->layout()->addWidget(insecureContentRow.frame);
+  addRow(httpsCard, insecureContentRow.frame);
 
-  // 6. Cihaz üzerindeki site verileri
-  InteractiveSettingRowResult siteDataRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::SiteData, I18n::text(QStringLiteral("settings.site.on_device_data")), getSiteDataSub(),
-      [openSubpage] { openSubpage(QStringLiteral("siteData")); });
-  extraContent.childContainer->layout()->addWidget(siteDataRow.frame);
-
-  // 7. JavaScript optimizasyonu ve güvenlik
-  InteractiveSettingRowResult jsOptimizeRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::JsOptimize, I18n::text(QStringLiteral("settings.site.v8_optimizer")), getJsOptimizeSub(),
-      [openSubpage] { openSubpage(QStringLiteral("jsOptimize")); });
-  extraContent.childContainer->layout()->addWidget(jsOptimizeRow.frame);
-
-  // 8. Otomatik tam ekran
-  InteractiveSettingRowResult autoFullscreenRow = makeInteractiveSettingRow(
-      extraContent.childContainer, BrowserIcon::Fullscreen, I18n::text(QStringLiteral("settings.site.auto_fullscreen")), getAutoFullscreenSub(),
-      [openSubpage] { openSubpage(QStringLiteral("autoFullscreen")); });
-  extraContent.childContainer->layout()->addWidget(autoFullscreenRow.frame);
-
-  addRow(contentCard, extraContent.childContainer);
-  section.layout->addWidget(contentCard);
-
-  updatePrivacySubtitles_ = [geoRow, getGeoSub, camRow, getCamSub, micRow, getMicSub, notifRow, getNotifSub,
-                             clipRow, getClipSub, fontsRow, getFontsSub, mouseRow, getMouseSub, screenRow, getScreenSub,
-                             cookieRow, getCookieSub, jsRow, getJsSub, imgRow, getImgSub, popupRow, getPopupSub,
-                             soundRow, getSoundSub, pdfRow, getPdfSub, protectedContentRow, getProtectedContentSub,
-                             insecureContentRow, getInsecureContentSub, siteDataRow, getSiteDataSub,
-                             jsOptimizeRow, getJsOptimizeSub, autoFullscreenRow, getAutoFullscreenSub] {
-    if (geoRow.subtitleLabel) geoRow.subtitleLabel->setText(getGeoSub());
-    if (camRow.subtitleLabel) camRow.subtitleLabel->setText(getCamSub());
-    if (micRow.subtitleLabel) micRow.subtitleLabel->setText(getMicSub());
-    if (notifRow.subtitleLabel) notifRow.subtitleLabel->setText(getNotifSub());
-    if (clipRow.subtitleLabel) clipRow.subtitleLabel->setText(getClipSub());
-    if (fontsRow.subtitleLabel) fontsRow.subtitleLabel->setText(getFontsSub());
-    if (mouseRow.subtitleLabel) mouseRow.subtitleLabel->setText(getMouseSub());
-    if (screenRow.subtitleLabel) screenRow.subtitleLabel->setText(getScreenSub());
-    if (cookieRow.subtitleLabel) cookieRow.subtitleLabel->setText(getCookieSub());
-    if (jsRow.subtitleLabel) jsRow.subtitleLabel->setText(getJsSub());
-    if (imgRow.subtitleLabel) imgRow.subtitleLabel->setText(getImgSub());
-    if (popupRow.subtitleLabel) popupRow.subtitleLabel->setText(getPopupSub());
-    if (soundRow.subtitleLabel) soundRow.subtitleLabel->setText(getSoundSub());
-    if (pdfRow.subtitleLabel) pdfRow.subtitleLabel->setText(getPdfSub());
-    if (protectedContentRow.subtitleLabel) protectedContentRow.subtitleLabel->setText(getProtectedContentSub());
-    if (insecureContentRow.subtitleLabel) insecureContentRow.subtitleLabel->setText(getInsecureContentSub());
-    if (siteDataRow.subtitleLabel) siteDataRow.subtitleLabel->setText(getSiteDataSub());
-    if (jsOptimizeRow.subtitleLabel) jsOptimizeRow.subtitleLabel->setText(getJsOptimizeSub());
-    if (autoFullscreenRow.subtitleLabel) autoFullscreenRow.subtitleLabel->setText(getAutoFullscreenSub());
-  };
-
-  // =========================================================================
-  // 3. KULLANILMAYAN SİTELERİN İZİNLERİNİ OTOMATİK OLARAK KALDIR
-  // =========================================================================
-  auto *autoRevokeCard = makeCard(section.page);
-  auto *autoRevokeSwitch = new GlowToggleSwitch(autoRevokeCard);
-  autoRevokeSwitch->setChecked(profileService_->autoRevokeUnusedPermissions());
-  autoRevokeSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.auto_revoke")));
-  addRow(autoRevokeCard, settingRow(
-      autoRevokeCard,
-      I18n::text(QStringLiteral("settings.privacy.auto_revoke")),
-      I18n::text(QStringLiteral("settings.privacy.auto_revoke_desc")),
-      autoRevokeSwitch));
-  section.layout->addWidget(autoRevokeCard);
-  connect(autoRevokeSwitch, &QCheckBox::toggled, this, [this](bool checked) {
-    profileService_->setAutoRevokeUnusedPermissions(checked);
-  });
-
-  // =========================================================================
-  // 4. TARAMA VERİLERİ VE İZLEME KORUMASI KARTI
-  // =========================================================================
-  auto *privacyCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.browsing_data_card")));
-  auto *adultSwitch = new GlowToggleSwitch(privacyCard);
-  adultSwitch->setChecked(profileService_->isAdultContentProtectionEnabled());
-  adultSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.adult_content_protection")));
-  addRow(privacyCard, settingRow(
-      privacyCard,
-      I18n::text(QStringLiteral("settings.privacy.adult_content_protection")),
-      I18n::text(QStringLiteral("settings.privacy.adult_content_protection_desc")),
-      adultSwitch,
-      BrowserIcon::Privacy,
-      true));
-  auto *strip = new QCheckBox(privacyCard); strip->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.strip_tracking_params"))); strip->setChecked(profileService_->stripsTrackingParameters());
-  addRow(privacyCard, settingRow(privacyCard, I18n::text(QStringLiteral("settings.privacy.strip_tracking_params")), I18n::text(QStringLiteral("settings.privacy.strip_tracking_params_desc")), strip, BrowserIcon::Privacy, true));
-  auto *cache = new QPushButton(I18n::text(QStringLiteral("common.clear")), privacyCard); cache->setProperty("danger", true); cache->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.clear_http_cache")));
-  addRow(privacyCard, settingRow(privacyCard, I18n::text(QStringLiteral("settings.privacy.http_cache")), I18n::text(QStringLiteral("settings.privacy.http_cache_desc")), cache, BrowserIcon::Trash, true));
-  auto *cookies = new QPushButton(I18n::text(QStringLiteral("common.clear")), privacyCard); cookies->setProperty("danger", true); cookies->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.clear_cookies")));
-  addRow(privacyCard, settingRow(privacyCard, I18n::text(QStringLiteral("settings.privacy.cookies_and_site_data")), I18n::text(QStringLiteral("settings.privacy.cookies_and_site_data_desc")), cookies));
-  section.layout->addWidget(privacyCard);
-
-  connect(adultSwitch, &QCheckBox::toggled, this, [this](bool enabled) { profileService_->setAdultContentProtectionEnabled(enabled); });
-  connect(strip, &QCheckBox::toggled, this, [this](bool enabled) { profileService_->setStripsTrackingParameters(enabled); });
-  connect(cache, &QPushButton::clicked, this, [this] { profileService_->clearHttpCache(); QMessageBox::information(this, I18n::text(QStringLiteral("settings.privacy.cache")), I18n::text(QStringLiteral("settings.privacy.http_cache_clear_requested"))); });
-  connect(cookies, &QPushButton::clicked, this, [this] { if (QMessageBox::question(this, I18n::text(QStringLiteral("settings.privacy.clear_cookies")), I18n::text(QStringLiteral("settings.privacy.clear_cookies_confirm"))) == QMessageBox::Yes) profileService_->clearCookies(); });
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  auto *sitePermsCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.saved_site_permissions_card")));
-  auto *list = new QListWidget(sitePermsCard); list->setObjectName(QStringLiteral("settings-data-list")); list->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.persistent_site_permissions"))); list->setMinimumHeight(180);
-  auto *reset = new QPushButton(I18n::text(QStringLiteral("settings.privacy.reset_selected_permission")), sitePermsCard); reset->setProperty("danger", true);
-  auto *listContainer = new QWidget(sitePermsCard); auto *listLayout = new QVBoxLayout(listContainer); listLayout->setContentsMargins(18, 12, 18, 14); listLayout->setSpacing(10); listLayout->addWidget(list); listLayout->addWidget(reset, 0, Qt::AlignLeft);
-  addRow(sitePermsCard, listContainer);
-  section.layout->addWidget(sitePermsCard);
-  const auto refresh = [this, list] {
-    list->clear();
-    for (const QWebEnginePermission &permission : profileService_->sitePermissions()) {
-      if (!permission.isValid()) continue;
-      auto *item = new QListWidgetItem(
-          BrowserIcons::icon(permissionIcon(permission.permissionType())),
-          QStringLiteral("%1 — %2\n%3").arg(permission.origin().host(), permissionText(permission.permissionType()), permissionState(permission)),
-          list);
-      item->setData(Qt::UserRole, permission.origin());
-      item->setData(Qt::UserRole + 1, static_cast<int>(permission.permissionType()));
-      item->setSizeHint(QSize(0, 54));
-    }
-    if (!list->count()) {
-      auto *item = new QListWidgetItem(I18n::text(QStringLiteral("settings.privacy.no_persistent_permissions")), list);
-      item->setFlags(Qt::NoItemFlags);
-    }
-  };
-  languageRefreshers_.push_back(refresh);
-  refresh();
-  connect(profileService_, &BrowserProfileService::permissionsPolicyChanged, this, refresh);
-  connect(reset, &QPushButton::clicked, this, [this, list, refresh] {
-    auto *item = list->currentItem();
-    if (!item) return;
-    if (profileService_->resetSitePermission(item->data(Qt::UserRole).toUrl(), static_cast<QWebEnginePermission::PermissionType>(item->data(Qt::UserRole + 1).toInt()))) {
-      refresh();
-    }
-  });
-#endif
-
-  // =========================================================================
-  // 5. GÜVENLİ DNS (DNS-OVER-HTTPS)
-  // =========================================================================
-  auto *dnsCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.secure_dns_card")));
-  auto *dnsModeCombo = new QComboBox(dnsCard);
+  // Secure DNS (DNS-over-HTTPS)
+  auto *dnsModeCombo = new QComboBox(httpsCard);
+  dnsModeCombo->setObjectName(QStringLiteral("settings-privacy-dns-mode"));
   dnsModeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.dns_system_default")), QStringLiteral("system"));
   dnsModeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.dns_automatic")), QStringLiteral("fallback"));
   dnsModeCombo->addItem(I18n::text(QStringLiteral("settings.privacy.dns_always_secure")), QStringLiteral("secure"));
-
-  const QString curMode = profileService_->secureDnsMode();
-  int dIdx = dnsModeCombo->findData(curMode);
+  const int dIdx = dnsModeCombo->findData(profileService_->secureDnsMode());
   if (dIdx >= 0) dnsModeCombo->setCurrentIndex(dIdx);
-
-  addRow(dnsCard, settingRow(
-      dnsCard,
+  addRow(httpsCard, settingRow(
+      httpsCard,
       I18n::text(QStringLiteral("settings.privacy.dns_mode")),
       I18n::text(QStringLiteral("settings.privacy.dns_mode_desc")),
       dnsModeCombo,
-      BrowserIcon::Privacy));
+      BrowserIcon::Privacy,
+      true));
 
-  auto *dnsProviderCombo = new QComboBox(dnsCard);
+  auto *dnsProviderCombo = new QComboBox(httpsCard);
   dnsProviderCombo->addItem(QStringLiteral("Cloudflare (1.1.1.1)"), QStringLiteral("https://cloudflare-dns.com/dns-query"));
   dnsProviderCombo->addItem(QStringLiteral("Google Public DNS (8.8.8.8)"), QStringLiteral("https://dns.google/dns-query"));
   dnsProviderCombo->addItem(QStringLiteral("Quad9 (9.9.9.9)"), QStringLiteral("https://dns.quad9.net/dns-query"));
   dnsProviderCombo->addItem(I18n::text(QStringLiteral("settings.privacy.dns_custom_provider")), QStringLiteral("custom"));
 
   const QString curTpl = profileService_->secureDnsTemplate();
-  int pIdx = dnsProviderCombo->findData(curTpl);
-  if (pIdx >= 0) {
-    dnsProviderCombo->setCurrentIndex(pIdx);
-  } else {
-    dnsProviderCombo->setCurrentIndex(3);
-  }
+  const int pIdx = dnsProviderCombo->findData(curTpl);
+  dnsProviderCombo->setCurrentIndex(pIdx >= 0 ? pIdx : 3);
 
-  auto *customDnsEdit = new QLineEdit(dnsCard);
+  auto *customDnsEdit = new QLineEdit(httpsCard);
   customDnsEdit->setPlaceholderText(QStringLiteral("https://example.com/dns-query"));
   customDnsEdit->setText(curTpl);
   customDnsEdit->setVisible(dnsProviderCombo->currentIndex() == 3);
 
-  addRow(dnsCard, settingRow(
-      dnsCard,
+  addRow(httpsCard, settingRow(
+      httpsCard,
       I18n::text(QStringLiteral("settings.privacy.dns_provider")),
       I18n::text(QStringLiteral("settings.privacy.dns_provider_desc")),
       dnsProviderCombo,
-      BrowserIcon::Privacy));
+      BrowserIcon::Privacy,
+      true));
 
-  addRow(dnsCard, settingRow(
-      dnsCard,
+  auto *customDnsRow = settingRow(
+      httpsCard,
       I18n::text(QStringLiteral("settings.privacy.dns_custom_template")),
       I18n::text(QStringLiteral("settings.privacy.dns_custom_template_desc")),
       customDnsEdit,
-      BrowserIcon::Privacy));
+      BrowserIcon::Privacy,
+      true);
+  customDnsRow->setVisible(dnsProviderCombo->currentIndex() == 3);
+  addRow(httpsCard, customDnsRow);
 
   connect(dnsModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, dnsModeCombo] {
     profileService_->setSecureDnsMode(dnsModeCombo->currentData().toString());
   });
-
-  connect(dnsProviderCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, dnsProviderCombo, customDnsEdit] {
+  connect(dnsProviderCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, dnsProviderCombo, customDnsEdit, customDnsRow] {
     const QString data = dnsProviderCombo->currentData().toString();
     if (data == QLatin1String("custom")) {
       customDnsEdit->setVisible(true);
+      customDnsRow->setVisible(true);
       profileService_->setSecureDnsTemplate(customDnsEdit->text().trimmed());
     } else {
       customDnsEdit->setVisible(false);
+      customDnsRow->setVisible(false);
       customDnsEdit->setText(data);
       profileService_->setSecureDnsTemplate(data);
     }
   });
-
   connect(customDnsEdit, &QLineEdit::editingFinished, this, [this, customDnsEdit] {
     if (!customDnsEdit->text().trimmed().isEmpty()) {
       profileService_->setSecureDnsTemplate(customDnsEdit->text().trimmed());
     }
   });
 
-  section.layout->addWidget(dnsCard);
+  section.layout->addWidget(httpsCard);
+
+  // =========================================================================
+  // KART 5 — EK GÜVENLİK KORUMASI (Additional Security Protection)
+  // =========================================================================
+  auto *extraSecCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.extra_security_card")));
+
+  GlowToggleSwitch *fingerprintSwitch = nullptr;
+  if (!privateWindow) {
+    fingerprintSwitch = new GlowToggleSwitch(extraSecCard);
+    fingerprintSwitch->setObjectName(QStringLiteral("settings-privacy-fingerprinting"));
+    fingerprintSwitch->setAccessibleName(I18n::text(QStringLiteral("lang_password.fingerprinting")));
+    fingerprintSwitch->setChecked(policy ? policy->fingerprintProtection() : dalinira::privacy::kDefaultFingerprintProtection);
+    addRow(extraSecCard, settingRow(
+        extraSecCard,
+        I18n::text(QStringLiteral("lang_password.fingerprinting")),
+        I18n::text(QStringLiteral("settings.privacy.fingerprinting_desc")),
+        fingerprintSwitch,
+        BrowserIcon::Privacy,
+        true));
+    if (policy) {
+      connect(fingerprintSwitch, &QCheckBox::toggled, policy, &SiteProtectionSettings::setFingerprintProtection);
+    }
+  }
+
+  auto *strictRfpSwitch = new GlowToggleSwitch(extraSecCard);
+  strictRfpSwitch->setObjectName(QStringLiteral("settings-privacy-strict-rfp"));
+  strictRfpSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.strict_rfp_title")));
+  strictRfpSwitch->setChecked(profileService_->isStrictResistFingerprintingEnabled());
+  addRow(extraSecCard, settingRow(
+      extraSecCard,
+      I18n::text(QStringLiteral("settings.privacy.strict_rfp_title")),
+      I18n::text(QStringLiteral("settings.privacy.strict_rfp_desc")),
+      strictRfpSwitch,
+      BrowserIcon::Privacy,
+      true));
+  connect(strictRfpSwitch, &QCheckBox::toggled, profileService_,
+          &BrowserProfileService::setStrictResistFingerprintingEnabled);
+  {
+    auto *strictRfpNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.strict_rfp_restart_note")), extraSecCard);
+    strictRfpNote->setObjectName(QStringLiteral("settings-subpage-note"));
+    strictRfpNote->setWordWrap(true);
+    cardLayout(extraSecCard)->addWidget(strictRfpNote);
+  }
+
+  // Standard (bundled) font set under Katı. On by default; only meaningful with strict mode on.
+  auto *standardFontsSwitch = new GlowToggleSwitch(extraSecCard);
+  standardFontsSwitch->setObjectName(QStringLiteral("settings-privacy-standard-fonts"));
+  standardFontsSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.standard_fonts_title")));
+  standardFontsSwitch->setChecked(profileService_->isStandardFontsKatiEnabled());
+  standardFontsSwitch->setEnabled(profileService_->isStrictResistFingerprintingEnabled());
+  addRow(extraSecCard, settingRow(
+      extraSecCard,
+      I18n::text(QStringLiteral("settings.privacy.standard_fonts_title")),
+      I18n::text(QStringLiteral("settings.privacy.standard_fonts_desc")),
+      standardFontsSwitch,
+      BrowserIcon::Privacy,
+      true));
+  connect(standardFontsSwitch, &QCheckBox::toggled, profileService_,
+          &BrowserProfileService::setStandardFontsKatiEnabled);
+  auto *standardFontsRequires =
+      new QLabel(I18n::text(QStringLiteral("settings.privacy.standard_fonts_requires_strict")), extraSecCard);
+  standardFontsRequires->setObjectName(QStringLiteral("settings-subpage-note"));
+  standardFontsRequires->setProperty("dalinira-role", QStringLiteral("standard-fonts-requires"));
+  standardFontsRequires->setWordWrap(true);
+  cardLayout(extraSecCard)->addWidget(standardFontsRequires);
+  auto *standardFontsState = new QLabel(extraSecCard);
+  standardFontsState->setObjectName(QStringLiteral("settings-subpage-note"));
+  standardFontsState->setProperty("dalinira-role", QStringLiteral("standard-fonts-state"));
+  standardFontsState->setWordWrap(true);
+  standardFontsState->hide();
+  cardLayout(extraSecCard)->addWidget(standardFontsState);
+  {
+    // Gecko's font-list protection only works on Ubuntu and Fedora.
+    if (!dalinira::core::geckoFontVisibilitySupported()) {
+      auto *fontNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.font_protection_unsupported_note")), extraSecCard);
+      fontNote->setObjectName(QStringLiteral("settings-subpage-note"));
+      fontNote->setWordWrap(true);
+      cardLayout(extraSecCard)->addWidget(fontNote);
+    }
+  }
+
+  auto *adultSwitch = new GlowToggleSwitch(extraSecCard);
+  adultSwitch->setObjectName(QStringLiteral("settings-privacy-adult-protection"));
+  adultSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.privacy.adult_content_protection")));
+  adultSwitch->setChecked(profileService_->isAdultContentProtectionEnabled());
+  addRow(extraSecCard, settingRow(
+      extraSecCard,
+      I18n::text(QStringLiteral("settings.privacy.adult_content_protection")),
+      I18n::text(QStringLiteral("settings.privacy.adult_content_protection_desc")),
+      adultSwitch,
+      BrowserIcon::Privacy,
+      true));
+  connect(adultSwitch, &QCheckBox::toggled, profileService_, &BrowserProfileService::setAdultContentProtectionEnabled);
+
+  auto *harmfulBadge = new QLabel(I18n::text(QStringLiteral("settings.privacy.state_active")), extraSecCard);
+  harmfulBadge->setObjectName(QStringLiteral("settings-protection-badge-active"));
+  addRow(extraSecCard, settingRow(
+      extraSecCard,
+      I18n::text(QStringLiteral("settings.privacy.harmful_content_title")),
+      I18n::text(QStringLiteral("settings.privacy.harmful_content_desc")),
+      harmfulBadge,
+      BrowserIcon::Privacy,
+      true));
+
+  section.layout->addWidget(extraSecCard);
+
+  // =========================================================================
+  // KART 6 — KORUMA İSTİSNALARI (Per-Site Protection Exceptions)
+  // =========================================================================
+  auto *exceptionsCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.exceptions_card")));
+  auto *exceptionsBody = new QWidget(exceptionsCard);
+  auto *exceptionsLayout = new QVBoxLayout(exceptionsBody);
+  exceptionsLayout->setContentsMargins(18, 14, 18, 16);
+  exceptionsLayout->setSpacing(12);
+
+  auto *exceptionsGranularNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.exceptions_granular_note")), exceptionsBody);
+  exceptionsGranularNote->setObjectName(QStringLiteral("settings-row-description"));
+  exceptionsGranularNote->setWordWrap(true);
+  exceptionsLayout->addWidget(exceptionsGranularNote);
+
+  auto *sitePolicyCountLabel = new QLabel(exceptionsBody);
+  sitePolicyCountLabel->setObjectName(QStringLiteral("settings-row-description"));
+  exceptionsLayout->addWidget(sitePolicyCountLabel);
+
+  QComboBox *exceptionFilterCombo = nullptr;
+  QListWidget *sitePoliciesList = nullptr;
+  QLineEdit *siteHostEdit = nullptr;
+  QLabel *siteErrorLabel = nullptr;
+  GlowToggleSwitch *siteExemptTrackingSwitch = nullptr;
+  GlowToggleSwitch *siteExemptHttpsSwitch = nullptr;
+  GlowToggleSwitch *siteExemptFpSwitch = nullptr;
+  GlowToggleSwitch *siteExemptionSwitch = nullptr;
+  GlowToggleSwitch *siteScriptsSwitch = nullptr;
+  GlowToggleSwitch *siteHttpsSwitch = nullptr;
+  GlowToggleSwitch *siteFingerprintSwitch = nullptr;
+  GlowToggleSwitch *siteForgetSwitch = nullptr;
+  QComboBox *siteCookiesCombo = nullptr;
+  QPushButton *saveSiteBtn = nullptr;
+  QPushButton *resetSiteBtn = nullptr;
+
+  if (!privateWindow && policy) {
+    auto *filterRow = new QHBoxLayout;
+    filterRow->setSpacing(10);
+    auto *filterLbl = new QLabel(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_label")), exceptionsBody);
+    exceptionFilterCombo = new QComboBox(exceptionsBody);
+    exceptionFilterCombo->setObjectName(QStringLiteral("settings-privacy-exceptions-filter"));
+    exceptionFilterCombo->addItem(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_all")), QStringLiteral("all"));
+    exceptionFilterCombo->addItem(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_tracking")), QStringLiteral("tracking"));
+    exceptionFilterCombo->addItem(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_https")), QStringLiteral("https"));
+    exceptionFilterCombo->addItem(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_fingerprinting")), QStringLiteral("fingerprinting"));
+    exceptionFilterCombo->addItem(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_cookies")), QStringLiteral("cookies"));
+    exceptionFilterCombo->addItem(I18n::text(QStringLiteral("settings.privacy.exceptions_filter_full")), QStringLiteral("full"));
+    filterRow->addWidget(filterLbl, 1);
+    filterRow->addWidget(exceptionFilterCombo);
+    exceptionsLayout->addLayout(filterRow);
+
+    sitePoliciesList = new QListWidget(exceptionsBody);
+    sitePoliciesList->setObjectName(QStringLiteral("settings-allowlist-list"));
+    sitePoliciesList->setMinimumHeight(110);
+    sitePoliciesList->setMaximumHeight(190);
+    exceptionsLayout->addWidget(sitePoliciesList);
+
+    auto *siteInputRow = new QHBoxLayout;
+    siteInputRow->setSpacing(10);
+    siteHostEdit = new QLineEdit(exceptionsBody);
+    siteHostEdit->setObjectName(QStringLiteral("settings-privacy-site-host"));
+    siteHostEdit->setAccessibleName(I18n::text(QStringLiteral("lang_password.site_policy")));
+    siteHostEdit->setPlaceholderText(QStringLiteral("example.com"));
+    siteHostEdit->setMaxLength(253);
+    siteInputRow->addWidget(siteHostEdit, 1);
+    exceptionsLayout->addLayout(siteInputRow);
+
+    siteErrorLabel = new QLabel(exceptionsBody);
+    siteErrorLabel->setObjectName(QStringLiteral("settings-inline-error"));
+    siteErrorLabel->hide();
+    exceptionsLayout->addWidget(siteErrorLabel);
+
+    const auto addSiteToggle = [exceptionsBody, exceptionsLayout](const QString &labelKey, const QString &objName = {}) {
+      auto *row = new QHBoxLayout;
+      auto *lbl = new QLabel(I18n::text(labelKey), exceptionsBody);
+      lbl->setWordWrap(true);
+      auto *sw = new GlowToggleSwitch(exceptionsBody);
+      if (!objName.isEmpty()) sw->setObjectName(objName);
+      sw->setAccessibleName(lbl->text());
+      row->addWidget(lbl, 1);
+      row->addWidget(sw);
+      exceptionsLayout->addLayout(row);
+      return sw;
+    };
+
+    siteExemptTrackingSwitch = addSiteToggle(QStringLiteral("settings.privacy.exempt_tracking"), QStringLiteral("settings-privacy-exempt-tracking"));
+    siteExemptHttpsSwitch = addSiteToggle(QStringLiteral("settings.privacy.exempt_https"), QStringLiteral("settings-privacy-exempt-https"));
+    siteExemptFpSwitch = addSiteToggle(QStringLiteral("settings.privacy.exempt_fingerprinting"), QStringLiteral("settings-privacy-exempt-fp"));
+    siteExemptionSwitch = addSiteToggle(QStringLiteral("lang_password.site_exemption"), QStringLiteral("settings-privacy-site-exemption"));
+    siteScriptsSwitch = addSiteToggle(QStringLiteral("shield.block_scripts"));
+    siteHttpsSwitch = addSiteToggle(QStringLiteral("shield.upgrade_https"));
+    siteFingerprintSwitch = addSiteToggle(QStringLiteral("shield.block_fingerprinting"));
+    siteForgetSwitch = addSiteToggle(QStringLiteral("lang_password.forget_on_close"));
+
+    auto *siteCookiesRow = new QHBoxLayout;
+    auto *siteCookiesLbl = new QLabel(I18n::text(QStringLiteral("lang_password.site_cookies")), exceptionsBody);
+    siteCookiesCombo = new QComboBox(exceptionsBody);
+    siteCookiesCombo->setObjectName(QStringLiteral("settings-privacy-site-cookies"));
+    siteCookiesCombo->addItem(I18n::text(QStringLiteral("common.default")), QStringLiteral("global"));
+    siteCookiesCombo->addItem(I18n::text(QStringLiteral("settings.content.allow_all_cookies")), QStringLiteral("allow_all"));
+    siteCookiesCombo->addItem(I18n::text(QStringLiteral("settings.content.block_cookies")), QStringLiteral("block_all"));
+    siteCookiesRow->addWidget(siteCookiesLbl, 1);
+    siteCookiesRow->addWidget(siteCookiesCombo);
+    exceptionsLayout->addLayout(siteCookiesRow);
+
+    auto *siteBtns = new QHBoxLayout;
+    siteBtns->setSpacing(10);
+    saveSiteBtn = new QPushButton(I18n::text(QStringLiteral("common.save")), exceptionsBody);
+    saveSiteBtn->setObjectName(QStringLiteral("settings-primary-pill-btn"));
+    saveSiteBtn->setCursor(Qt::PointingHandCursor);
+    resetSiteBtn = new QPushButton(I18n::text(QStringLiteral("common.remove")), exceptionsBody);
+    resetSiteBtn->setProperty("danger", true);
+    resetSiteBtn->setCursor(Qt::PointingHandCursor);
+    siteBtns->addWidget(saveSiteBtn);
+    siteBtns->addWidget(resetSiteBtn);
+    siteBtns->addStretch(1);
+    exceptionsLayout->addLayout(siteBtns);
+
+    const auto updateSiteForm = [policy, siteHostEdit, siteErrorLabel, siteExemptTrackingSwitch, siteExemptHttpsSwitch,
+                                 siteExemptFpSwitch, siteExemptionSwitch, siteScriptsSwitch,
+                                 siteHttpsSwitch, siteFingerprintSwitch, siteForgetSwitch, siteCookiesCombo,
+                                 saveSiteBtn, resetSiteBtn] {
+      const QString raw = siteHostEdit->text().trimmed();
+      const QString host = SiteProtectionSettings::normalizeSiteHost(raw);
+      const bool valid = !host.isEmpty();
+      const bool enabled = valid && policy->protectionEnabled();
+      siteErrorLabel->setVisible(!raw.isEmpty() && !valid);
+      if (!raw.isEmpty() && !valid) {
+        siteErrorLabel->setText(I18n::text(QStringLiteral("settings.privacy.invalid_domain")));
+      }
+      const auto value = policy->sitePolicy(host);
+      for (auto *control : {siteExemptTrackingSwitch, siteExemptHttpsSwitch, siteExemptFpSwitch, siteExemptionSwitch,
+                            siteScriptsSwitch, siteHttpsSwitch, siteFingerprintSwitch, siteForgetSwitch}) {
+        const QSignalBlocker blocker(control);
+        control->setEnabled(enabled);
+      }
+      {
+        const QSignalBlocker b0a(siteExemptTrackingSwitch);
+        const QSignalBlocker b0b(siteExemptHttpsSwitch);
+        const QSignalBlocker b0c(siteExemptFpSwitch);
+        const QSignalBlocker b1(siteExemptionSwitch);
+        const QSignalBlocker b2(siteScriptsSwitch);
+        const QSignalBlocker b3(siteHttpsSwitch);
+        const QSignalBlocker b4(siteFingerprintSwitch);
+        const QSignalBlocker b5(siteForgetSwitch);
+        const QSignalBlocker b6(siteCookiesCombo);
+        siteExemptTrackingSwitch->setChecked(!value.trackerProtection);
+        siteExemptHttpsSwitch->setChecked(value.exemptHttps);
+        siteExemptFpSwitch->setChecked(value.exemptFingerprinting);
+        siteExemptionSwitch->setChecked(value.whitelisted);
+        siteScriptsSwitch->setChecked(value.blockScripts);
+        siteHttpsSwitch->setChecked(value.upgradeHttps);
+        siteFingerprintSwitch->setChecked(value.blockFingerprinting);
+        siteForgetSwitch->setChecked(value.forgetOnClose);
+        siteCookiesCombo->setEnabled(enabled);
+        const int idx = siteCookiesCombo->findData(value.cookiePolicy);
+        siteCookiesCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+      }
+      saveSiteBtn->setEnabled(enabled);
+      resetSiteBtn->setEnabled(valid && policy->sitePolicies().contains(host));
+    };
+
+    connect(siteHostEdit, &QLineEdit::textChanged, this, updateSiteForm);
+    connect(policy, &SiteProtectionSettings::settingsChanged, this, updateSiteForm);
+    connect(exceptionFilterCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+      if (refreshPrivacy_) refreshPrivacy_();
+    });
+    connect(sitePoliciesList, &QListWidget::itemClicked, this, [siteHostEdit](QListWidgetItem *item) {
+      if (!item) return;
+      const QString host = item->data(Qt::UserRole).toString();
+      if (!host.isEmpty()) siteHostEdit->setText(host);
+    });
+    connect(saveSiteBtn, &QPushButton::clicked, this, [policy, siteHostEdit, siteExemptTrackingSwitch, siteExemptHttpsSwitch,
+                                                       siteExemptFpSwitch, siteExemptionSwitch, siteScriptsSwitch,
+                                                       siteHttpsSwitch, siteFingerprintSwitch, siteForgetSwitch,
+                                                       siteCookiesCombo] {
+      const QString host = SiteProtectionSettings::normalizeSiteHost(siteHostEdit->text());
+      if (host.isEmpty() || !policy->protectionEnabled()) return;
+      auto value = policy->sitePolicy(host);
+      value.trackerProtection = !siteExemptTrackingSwitch->isChecked();
+      value.exemptHttps = siteExemptHttpsSwitch->isChecked();
+      value.exemptFingerprinting = siteExemptFpSwitch->isChecked();
+      value.whitelisted = siteExemptionSwitch->isChecked();
+      value.blockScripts = siteScriptsSwitch->isChecked();
+      value.upgradeHttps = siteHttpsSwitch->isChecked();
+      value.blockFingerprinting = siteFingerprintSwitch->isChecked();
+      value.forgetOnClose = siteForgetSwitch->isChecked();
+      if (siteCookiesCombo->currentIndex() >= 0) value.cookiePolicy = siteCookiesCombo->currentData().toString();
+      policy->setSitePolicy(host, value);
+    });
+    connect(resetSiteBtn, &QPushButton::clicked, this, [policy, siteHostEdit] {
+      policy->removeSitePolicy(siteHostEdit->text());
+    });
+    updateSiteForm();
+  } else {
+    sitePolicyCountLabel->setText(I18n::text(QStringLiteral("settings.privacy.private_window_exceptions_note")));
+  }
+
+  addRow(exceptionsCard, exceptionsBody);
+  section.layout->addWidget(exceptionsCard);
   section.layout->addStretch();
 
-  privacyStack_->addWidget(section.page);
-  privacyStack_->addWidget(privacySubpage_);
+  // =========================================================================
+  // Bidirectional Sync & Subtitle Refresh
+  // =========================================================================
+  updatePrivacySubtitles_ = [thirdPartyCookiesRow, getThirdPartyCookiesSub, siteDataRow, getSiteDataSub,
+                             insecureContentRow, getInsecureContentSub] {
+    if (thirdPartyCookiesRow.subtitleLabel) thirdPartyCookiesRow.subtitleLabel->setText(getThirdPartyCookiesSub());
+    if (siteDataRow.subtitleLabel) siteDataRow.subtitleLabel->setText(getSiteDataSub());
+    if (insecureContentRow.subtitleLabel) insecureContentRow.subtitleLabel->setText(getInsecureContentSub());
+  };
 
-  return privacyStack_;
-}
+  refreshPrivacy_ = [this, policy, privateWindow, heroStatusLine, heroCounterNumber, heroCounterLabel, heroCounterNote,
+                     siteProtectionSwitch, etpModeGroup, standardCard, strictCard, customCard, strictWarning,
+                     customEtpPanel, customTrackersCombo, customCookiesCombo, customCryptominersSwitch,
+                     customKnownFpSwitch, customSuspectedFpCombo, gpcSwitch, stripTrackingSwitch, cookieNoticesSwitch,
+                     autoReloadSwitch, cookiePolicyCombo, httpsSwitch, httpsOnlyCombo, dnsModeCombo, fingerprintSwitch,
+                     strictRfpSwitch, standardFontsSwitch, standardFontsRequires, standardFontsState, sikiFontsSwitch, sikiFontsNote,
+                     sikiFontsState, adultSwitch, exceptionFilterCombo, sitePolicyCountLabel, sitePoliciesList] {
+    const bool masterOn = policy ? policy->protectionEnabled() : dalinira::privacy::kDefaultSiteProtectionEnabled;
+    const QString etpMode = profileService_->etpMode();
+    const auto syncCheck = [](QCheckBox *cb, bool checked, bool enabled = true) {
+      if (!cb) return;
+      const QSignalBlocker blocker(cb);
+      cb->setChecked(checked);
+      cb->setEnabled(enabled);
+    };
+    const auto syncCombo = [](QComboBox *cb, const QString &val) {
+      if (!cb) return;
+      const QSignalBlocker blocker(cb);
+      const int idx = cb->findData(val);
+      if (idx >= 0) cb->setCurrentIndex(idx);
+    };
+    const auto setCardSelected = [](ClickableFrame *card, bool selected) {
+      if (!card) return;
+      card->setProperty("selected", selected);
+      card->style()->unpolish(card);
+      card->style()->polish(card);
+    };
 
-QWidget *SettingsPage::createBlockerSection() {
-  Section section = makeSection(QStringLiteral("DaliNira Blocker"), I18n::text(QStringLiteral("settings.blocker.description")));
-  auto *blockerCard = makeCard(section.page, I18n::text(QStringLiteral("settings.blocker.card")));
+    {
+      const QSignalBlocker b(etpModeGroup);
+      if (etpMode == QLatin1String("strict")) strictCard.radio->setChecked(true);
+      else if (etpMode == QLatin1String("custom")) customCard.radio->setChecked(true);
+      else standardCard.radio->setChecked(true);
+    }
+    setCardSelected(standardCard.frame, etpMode == QLatin1String("standard"));
+    setCardSelected(strictCard.frame, etpMode == QLatin1String("strict"));
+    setCardSelected(customCard.frame, etpMode == QLatin1String("custom"));
+    strictWarning->setVisible(etpMode == QLatin1String("strict"));
+    customEtpPanel->setVisible(etpMode == QLatin1String("custom"));
 
-  auto *openBtn = new QPushButton(I18n::text(QStringLiteral("settings.blocker.open_settings")), blockerCard);
-  openBtn->setAccessibleName(I18n::text(QStringLiteral("settings.blocker.open_tab")));
-  addRow(blockerCard, settingRow(blockerCard, I18n::text(QStringLiteral("settings.blocker.filtering_rules")),
-                                 I18n::text(QStringLiteral("settings.blocker.filtering_rules_desc")),
-                                 openBtn, BrowserIcon::Privacy, true));
+    syncCombo(customTrackersCombo, profileService_->etpCustomTrackers());
+    syncCombo(customCookiesCombo, profileService_->cookiePolicy());
+    syncCheck(customCryptominersSwitch, profileService_->etpCustomCryptominers(), true);
+    syncCheck(customKnownFpSwitch, profileService_->etpCustomKnownFingerprinters(), true);
+    syncCombo(customSuspectedFpCombo, profileService_->etpCustomSuspectedFingerprinters());
 
-  if (profileService_ && profileService_->blockerService()) {
-    auto *blockerSvc = profileService_->blockerService();
-    auto *protectionCheck = new QCheckBox(blockerCard);
-    protectionCheck->setObjectName(QStringLiteral("settings-blocker-protection"));
-    protectionCheck->setChecked(blockerSvc->settings()->protectionEnabled());
-    protectionCheck->setAccessibleName(I18n::text(QStringLiteral("settings.blocker.protection")));
-    addRow(blockerCard, settingRow(blockerCard,
-                                   I18n::text(QStringLiteral("settings.blocker.protection")),
-                                   I18n::text(QStringLiteral("settings.blocker.protection_desc")),
-                                   protectionCheck, BrowserIcon::Privacy, true));
+    syncCheck(siteProtectionSwitch, masterOn, true);
+    syncCheck(gpcSwitch, profileService_->isGlobalPrivacyControlEnabled(), true);
+    syncCheck(stripTrackingSwitch, profileService_->stripsTrackingParameters(), masterOn);
+    syncCheck(cookieNoticesSwitch, policy ? policy->hidesCookieNotices() : dalinira::privacy::kDefaultHideCookieNotices, masterOn);
+    syncCheck(autoReloadSwitch, policy ? policy->autoReload() : dalinira::privacy::kDefaultSiteProtectionAutoReload, true);
+    syncCheck(httpsSwitch, policy ? policy->httpsByDefault() : dalinira::privacy::kDefaultHttpsByDefault, masterOn);
+    syncCheck(fingerprintSwitch, policy ? policy->fingerprintProtection() : dalinira::privacy::kDefaultFingerprintProtection, masterOn);
+    syncCheck(strictRfpSwitch, profileService_->isStrictResistFingerprintingEnabled(), true);
+    {
+      namespace privacy = dalinira::privacy;
+      privacy::StandardFontsInputs inputs;
+      inputs.resistFingerprinting = profileService_->isStrictResistFingerprintingEnabled();
+      inputs.etpMode = etpMode;
+      inputs.katiFonts = profileService_->isStandardFontsKatiEnabled();
+      inputs.sikiFonts = profileService_->isStandardFontsSikiEnabled();
+      const privacy::StandardFontsMode fontsMode = privacy::standardFontsMode(inputs);
+      const bool strictOn = inputs.resistFingerprinting;
+      syncCheck(standardFontsSwitch, inputs.katiFonts, strictOn);
+      standardFontsRequires->setVisible(!strictOn);
+      syncCheck(sikiFontsSwitch, inputs.sikiFonts, fontsMode == privacy::StandardFontsMode::Siki);
+      const QString sikiNote =
+          strictOn ? I18n::text(QStringLiteral("settings.privacy.standard_fonts_siki_governed_by_kati"))
+          : fontsMode == privacy::StandardFontsMode::Unsupported
+              ? I18n::text(QStringLiteral("settings.privacy.standard_fonts_siki_requires_strict_etp"))
+              : QString();
+      sikiFontsNote->setText(sikiNote);
+      sikiFontsNote->setVisible(!sikiNote.isEmpty());
+      // Real host state (what the running Gecko host was started with), never
+      // the stored setting. No backend (tests, startup) shows nothing. The
+      // line sits under the switch that governs the next start.
+      QString stateText;
+      using FontsState = dalinira::engine::GeckoHostProcess::StandardFontsState;
+      auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+          dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+      if (gecko) {
+        const bool wanted = privacy::standardFontsWanted(inputs);
+        switch (gecko->standardFonts().state) {
+        case FontsState::Active:
+          stateText = I18n::text(wanted ? QStringLiteral("settings.privacy.standard_fonts_state_active")
+                                        : QStringLiteral("settings.privacy.standard_fonts_state_pending_off"));
+          break;
+        case FontsState::Off:
+        case FontsState::UnavailableUnsupportedMode:
+          if (wanted) stateText = I18n::text(QStringLiteral("settings.privacy.standard_fonts_state_pending_on"));
+          break;
+        case FontsState::UnavailableBundleMissing:
+          if (wanted) stateText = I18n::text(QStringLiteral("settings.privacy.standard_fonts_state_bundle_missing"));
+          break;
+        }
+      }
+      QLabel *stateLabel = strictOn ? standardFontsState : sikiFontsState;
+      QLabel *otherLabel = strictOn ? sikiFontsState : standardFontsState;
+      stateLabel->setText(stateText);
+      stateLabel->setVisible(!stateText.isEmpty());
+      otherLabel->clear();
+      otherLabel->hide();
+    }
+    syncCheck(adultSwitch, profileService_->isAdultContentProtectionEnabled(), true);
 
-    auto *showCountCheck = new QCheckBox(blockerCard);
-    showCountCheck->setChecked(blockerSvc->settings()->showBlockedCountOnToolbar());
-    addRow(blockerCard, settingRow(blockerCard, I18n::text(QStringLiteral("settings.blocker.toolbar_counter")),
-                                   I18n::text(QStringLiteral("settings.blocker.toolbar_counter_desc")),
-                                   showCountCheck, BrowserIcon::Privacy));
+    syncCombo(cookiePolicyCombo, profileService_->cookiePolicy());
+    syncCombo(httpsOnlyCombo, profileService_->httpsOnlyMode());
+    syncCombo(dnsModeCombo, profileService_->secureDnsMode());
 
-    connect(protectionCheck, &QCheckBox::toggled, this, [blockerSvc](bool checked) {
-      blockerSvc->settings()->setProtectionEnabled(checked);
-    });
-    connect(blockerSvc->settings(), &DaliNiraBlockerSettings::protectionEnabledChanged,
-            protectionCheck, [protectionCheck](bool enabled) {
-      const QSignalBlocker blocker(protectionCheck);
-      protectionCheck->setChecked(enabled);
-    });
-    connect(showCountCheck, &QCheckBox::toggled, this, [blockerSvc](bool checked) {
-      blockerSvc->settings()->setShowBlockedCountOnToolbar(checked);
+    // Update Hero protection status card
+    const QString etpModeText = etpMode == QLatin1String("strict")
+        ? I18n::text(QStringLiteral("settings.privacy.etp_mode_strict"))
+        : (etpMode == QLatin1String("custom")
+               ? I18n::text(QStringLiteral("settings.privacy.etp_mode_custom"))
+               : I18n::text(QStringLiteral("settings.privacy.etp_mode_standard")));
+    heroStatusLine->setText(
+        masterOn ? I18n::text(QStringLiteral("settings.privacy.status_active_mode")).arg(etpModeText)
+                 : I18n::text(QStringLiteral("settings.privacy.state_paused")));
+    heroStatusLine->setObjectName(masterOn ? QStringLiteral("settings-protection-status-active")
+                                           : QStringLiteral("settings-protection-status-paused"));
+    heroStatusLine->style()->unpolish(heroStatusLine);
+    heroStatusLine->style()->polish(heroStatusLine);
+
+    if (privateWindow) {
+      heroCounterNumber->setText(QStringLiteral("—"));
+      heroCounterLabel->setText(I18n::text(QStringLiteral("settings.privacy.counter_30d_label")));
+      heroCounterNote->setText(I18n::text(QStringLiteral("settings.privacy.stats_private_note")));
+    } else if (auto *stats = profileService_->trackerStats()) {
+      const auto summary = stats->summary();
+      heroCounterNumber->setText(QString::number(summary.last30Days));
+      heroCounterLabel->setText(I18n::text(QStringLiteral("settings.privacy.counter_30d_label")));
+      heroCounterNote->setText(I18n::text(QStringLiteral("settings.privacy.counter_30d_note")));
+    } else {
+      heroCounterNumber->setText(QStringLiteral("0"));
+      heroCounterLabel->setText(I18n::text(QStringLiteral("settings.privacy.counter_30d_label")));
+      heroCounterNote->setText(I18n::text(QStringLiteral("settings.privacy.counter_30d_note")));
+    }
+
+    if (!privateWindow && policy && sitePoliciesList) {
+      const auto policies = policy->sitePolicies();
+      const QString filter = exceptionFilterCombo ? exceptionFilterCombo->currentData().toString() : QStringLiteral("all");
+      sitePolicyCountLabel->setText(I18n::text(QStringLiteral("lang_password.site_policy_count")).arg(policies.size()));
+      sitePoliciesList->clear();
+      QStringList hosts = policies.keys();
+      hosts.sort();
+      for (const QString &host : hosts) {
+        const auto &p = policies.value(host);
+        if (filter == QLatin1String("tracking") && p.trackerProtection && !p.whitelisted) continue;
+        if (filter == QLatin1String("https") && !p.exemptHttps && !p.whitelisted) continue;
+        if (filter == QLatin1String("fingerprinting") && !p.exemptFingerprinting && !p.whitelisted) continue;
+        if (filter == QLatin1String("cookies") && p.cookiePolicy == QLatin1String("global")) continue;
+        if (filter == QLatin1String("full") && !p.whitelisted) continue;
+
+        QStringList tags;
+        if (p.whitelisted) tags << I18n::text(QStringLiteral("settings.privacy.tag_exempt"));
+        if (!p.trackerProtection) tags << I18n::text(QStringLiteral("settings.privacy.tag_tracking_exempt"));
+        if (p.exemptHttps) tags << I18n::text(QStringLiteral("settings.privacy.tag_https_exempt"));
+        if (p.exemptFingerprinting) tags << I18n::text(QStringLiteral("settings.privacy.tag_fp_exempt"));
+        if (p.blockScripts) tags << I18n::text(QStringLiteral("shield.block_scripts"));
+        if (p.upgradeHttps) tags << QStringLiteral("HTTPS");
+        if (p.blockFingerprinting) tags << I18n::text(QStringLiteral("shield.block_fingerprinting"));
+        if (p.forgetOnClose) tags << I18n::text(QStringLiteral("lang_password.forget_on_close"));
+        if (p.cookiePolicy != QLatin1String("global")) tags << p.cookiePolicy;
+        auto *item = new QListWidgetItem(
+            BrowserIcons::icon(BrowserIcon::Website),
+            QStringLiteral("%1\n%2").arg(host, tags.isEmpty() ? I18n::text(QStringLiteral("common.default")) : tags.join(QStringLiteral(" • "))),
+            sitePoliciesList);
+        item->setData(Qt::UserRole, host);
+        item->setSizeHint(QSize(0, 50));
+      }
+      if (!sitePoliciesList->count()) {
+        auto *empty = new QListWidgetItem(I18n::text(QStringLiteral("settings.site.no_sites_added")), sitePoliciesList);
+        empty->setFlags(Qt::NoItemFlags);
+      }
+    }
+    if (updatePrivacySubtitles_) updatePrivacySubtitles_();
+  };
+
+  if (policy) {
+    connect(policy, &SiteProtectionSettings::settingsChanged, this, [this] { if (refreshPrivacy_) refreshPrivacy_(); });
+  }
+  if (auto *stats = profileService_->trackerStats()) {
+    connect(stats, &TrackerStatsStore::statsChanged, this, [this] { if (refreshPrivacy_) refreshPrivacy_(); });
+  }
+  connect(profileService_, &BrowserProfileService::contentSettingsChanged, this, [this] { if (refreshPrivacy_) refreshPrivacy_(); });
+  connect(profileService_, &BrowserProfileService::trackingProtectionChanged, this, [this] { if (refreshPrivacy_) refreshPrivacy_(); });
+  connect(profileService_, &BrowserProfileService::adultContentProtectionChanged, this, [this] { if (refreshPrivacy_) refreshPrivacy_(); });
+  connect(profileService_, &BrowserProfileService::secureDnsChanged, this, [this] { if (refreshPrivacy_) refreshPrivacy_(); });
+
+  if (restoreDefaultsBtn && restoreDefaultsNotice) {
+    connect(restoreDefaultsBtn, &QPushButton::clicked, this, [this, restoreDefaultsNotice] {
+      if (!profileService_) return;
+      const QString title = I18n::text(QStringLiteral("settings.privacy.restore_defaults_title"));
+      const QString text = I18n::text(QStringLiteral("settings.privacy.restore_defaults_confirm"));
+      const bool confirmed = hooks_.confirmPrivacyReset
+          ? hooks_.confirmPrivacyReset(this, title, text)
+          : confirmWithCancelDefault(this, QStringLiteral("settings-privacy-restore-defaults-confirm"), title, text,
+                                     QStringLiteral("settings.privacy.restore_defaults_button"));
+      if (!confirmed) return;
+      const BrowserProfileService::PrivacyResetResult result = profileService_->resetPrivacySecurityDefaults();
+      // A restart is needed for a reset value the running host only applies
+      // at start: strict resist fingerprinting, and the standard font set
+      // when it differs from what the running host really uses (the same
+      // decision as the state lines). Without a Gecko backend: the stored change.
+      bool restart = result.resistFingerprintingChanged;
+      using FontsState = dalinira::engine::GeckoHostProcess::StandardFontsState;
+      if (auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+              dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko))) {
+        const FontsState state = gecko->standardFonts().state;
+        restart = restart || (result.standardFontsWantedAfter
+                                  ? (state == FontsState::Off || state == FontsState::UnavailableUnsupportedMode)
+                                  : state == FontsState::Active);
+      } else {
+        restart = restart || result.standardFontsWantedChanged;
+      }
+      if (refreshPrivacy_) refreshPrivacy_();
+      if (updatePrivacySubtitles_) updatePrivacySubtitles_();
+      restoreDefaultsNotice->setObjectName(restart ? QStringLiteral("settings-warning-banner")
+                                                   : QStringLiteral("settings-subpage-note"));
+      restoreDefaultsNotice->setProperty("dalinira-restart-required", restart);
+      restoreDefaultsNotice->setText(I18n::text(restart ? QStringLiteral("settings.privacy.restore_defaults_done_restart")
+                                                        : QStringLiteral("settings.privacy.restore_defaults_done")));
+      restoreDefaultsNotice->setAccessibleName(restoreDefaultsNotice->text());
+      restoreDefaultsNotice->style()->unpolish(restoreDefaultsNotice);
+      restoreDefaultsNotice->style()->polish(restoreDefaultsNotice);
+      restoreDefaultsNotice->show();
     });
   }
 
-  section.layout->addWidget(blockerCard);
-  section.layout->addStretch();
+  refreshPrivacy_();
 
-  connect(openBtn, &QPushButton::clicked, this, [this] {
-    emit navigateRequested(QUrl(QStringLiteral("dalinira://blocker")));
-  });
-
-  return section.page;
+  privacyStack_->addWidget(section.page);
+  privacyStack_->addWidget(privacySubpage_);
+  return privacyStack_;
 }

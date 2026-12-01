@@ -7,6 +7,8 @@
 #include "desktop_tabs/window_drag_geometry.h"
 
 #include <QApplication>
+#include <QKeyEvent>
+#include <QFocusEvent>
 #include <QPointer>
 #include <QVector>
 #include <QWidget>
@@ -237,12 +239,178 @@ int main(int argc, char *argv[]) {
   assert(sourceStrip->count() == 3);
   assert(indexOfTabId(sourceStrip, 102) == 1);
 
+  // Closing the dragged tab inside a capture shell must not move a sibling
+  // or leave the now-empty shell participating in the drag.
+  controller.handleMousePress(&sourceWindow, sourceStrip, 1, middlePress,
+                              middleOffset, sourceWindow.mapFromGlobal(middlePress));
+  controller.handleMouseMove(sourceStrip->mapToGlobal(QPoint(350, 120)));
+  assert(controller.state() == DragState::DraggingDetachedWindow);
+  QWidget *closedShell = controller.session().currentWindow();
+  auto *closedShellStrip = controller.session().currentStrip();
+  assert(closedShell != &sourceWindow && closedShellStrip->count() == 1);
+  closedShellStrip->removeTab(0);
+  controller.handleCancel();
+  assert(!controller.isActive());
+  assert(!closedShell->isVisible());
+  assert(indexOfTabId(sourceStrip, 102) == -1);
+  assert(sourceStrip->count() == 2);
+
   controller.setDetachedWindowFactory({});
   controller.setDetachTransferDelegate({});
   controller.setTabTransferDelegate({});
   controller.setTabMoveDelegate({});
   TabWindowRegistry::instance().clear();
   for (QWidget *shell : shells) delete shell;
+
+  // Regression 2026-11-17 (npm start, X11/XWayland): the product's transfer
+  // gives the moved tab a NEW id in the destination strip. The drag must
+  // follow the tab across detach and live attach instead of cancelling on the
+  // next move ("resolveDraggedTab(move)"). The transfer above reused ids and
+  // therefore could not see this.
+  {
+    TabWindowRegistry::instance().clear();
+    QWidget productSource;
+    productSource.setGeometry(100, 100, 900, 600);
+    productSource.setProperty("daliniraTabProfile", 42);
+    productSource.setProperty("daliniraTabWindowType", QStringLiteral("regular"));
+    auto *productStrip = new TabStripWidget(&productSource);
+    productStrip->setGeometry(0, 0, 900, 34);
+    productStrip->addTab(201, QStringLiteral("One"));
+    productStrip->addTab(202, QStringLiteral("Two"));
+    productStrip->addTab(203, QStringLiteral("Three"));
+    productSource.show();
+    QApplication::processEvents();
+    TabWindowRegistry::instance().registerWindow(&productSource, productStrip);
+    QVector<QWidget *> productShells;
+    controller.setDetachedWindowFactory([&](QWidget *, uint64_t) -> QWidget * {
+      auto *shell = new QWidget;
+      shell->setGeometry(0, 0, 900, 600);
+      shell->setProperty("daliniraTabProfile", 42);
+      shell->setProperty("daliniraTabWindowType", QStringLiteral("regular"));
+      shell->setProperty("daliniraDragCaptureShell", true);
+      auto *strip = new TabStripWidget(shell);
+      strip->setGeometry(0, 0, 900, 34);
+      TabWindowRegistry::instance().registerWindow(shell, strip);
+      productShells.push_back(shell);
+      return shell;
+    });
+    uint64_t nextId = 500;
+    const auto productTransfer = [&](QWidget *fromWindow, QWidget *toWindow, uint64_t tabId, int targetIndex) {
+      auto *fromStrip = fromWindow ? fromWindow->findChild<TabStripWidget *>() : nullptr;
+      auto *toStrip = toWindow ? toWindow->findChild<TabStripWidget *>() : nullptr;
+      const int fromIndex = indexOfTabId(fromStrip, tabId);
+      if (!fromStrip || !toStrip || fromIndex < 0) return false;
+      const QString title = fromStrip->tabText(fromIndex);
+      fromStrip->removeTab(fromIndex);
+      toStrip->insertTab(std::clamp(targetIndex, 0, toStrip->count()), nextId++, title, QIcon(), false);
+      return true;
+    };
+    controller.setDetachTransferDelegate([&](QWidget *destination, QWidget *origin, uint64_t tabId, int index) {
+      return productTransfer(origin, destination, tabId, index);
+    });
+    controller.setTabTransferDelegate(productTransfer);
+    controller.setTabMoveDelegate([](QWidget *window, int from, int to) {
+      if (auto *strip = window ? window->findChild<TabStripWidget *>() : nullptr) strip->moveTab(from, to);
+    });
+    const QRect twoRect = productStrip->tabRect(1);
+    const QPoint twoOffset(twoRect.width() / 2, twoRect.height() / 2);
+    const QPoint twoPress = productStrip->mapToGlobal(twoRect.topLeft() + twoOffset);
+    controller.handleMousePress(&productSource, productStrip, 1, twoPress, twoOffset,
+                                productSource.mapFromGlobal(twoPress));
+    controller.handleMouseMove(twoPress + QPoint(80, 1));
+    const int pullY = productStrip->height() + productStrip->layoutModel().metrics().verticalDetachThreshold + 2;
+    const QPoint pull = productStrip->mapToGlobal(QPoint(productStrip->mapFromGlobal(twoPress).x() + 80, pullY));
+    controller.handleMouseMove(pull);
+    assert(controller.state() == DragState::DraggingDetachedWindow);
+    assert(productShells.size() == 1);
+    auto *shellStrip = productShells.front()->findChild<TabStripWidget *>();
+    assert(shellStrip && shellStrip->count() == 1 && shellStrip->tabId(0) != 202);
+    // The next moves carry the detached window; they must not cancel.
+    controller.handleMouseMove(pull + QPoint(30, 60));
+    assert(controller.isActive());
+    assert(controller.session().currentWindow() == productShells.front());
+    controller.handleMouseMove(pull + QPoint(60, 120));
+    assert(controller.isActive());
+    // Live attach back into the source strip (new id again), then keep moving.
+    const int halo = -productStrip->layoutModel().metrics().attachMagnetism + 1;
+    const QPoint attach = productStrip->mapToGlobal(QPoint(520, halo));
+    controller.handleMouseMove(attach);
+    assert(controller.state() == DragState::DraggingInTargetStrip);
+    controller.handleMouseMove(productStrip->mapToGlobal(QPoint(560, 10)));
+    assert(controller.isActive());
+    controller.handleMouseRelease(productStrip->mapToGlobal(QPoint(560, 10)));
+    assert(!controller.isActive());
+    assert(productStrip->count() == 3);
+    controller.setDetachedWindowFactory({});
+    controller.setDetachTransferDelegate({});
+    controller.setTabTransferDelegate({});
+    controller.setTabMoveDelegate({});
+    TabWindowRegistry::instance().clear();
+    for (QWidget *shell : productShells) delete shell;
+  }
+
+  // A closed dragged tab must never turn the next occupant of its index
+  // into the dragged tab. Cancelling also must not reorder that occupant.
+  QWidget closingWindow;
+  auto *closingStrip = new TabStripWidget(&closingWindow);
+  closingStrip->setGeometry(0, 0, 800, 40);
+  closingStrip->addTab(901, QStringLiteral("first"));
+  closingStrip->addTab(902, QStringLiteral("dragged"));
+  closingStrip->addTab(903, QStringLiteral("last"));
+  bool unexpectedMove = false;
+  controller.setTabMoveDelegate([&](QWidget *, int, int) { unexpectedMove = true; });
+  const QPoint closingPress = closingStrip->mapToGlobal(QPoint(250, 20));
+  controller.handleMousePress(&closingWindow, closingStrip, 1, closingPress, {10, 10}, {10, 10});
+  closingStrip->removeTab(1);
+  controller.handleMouseMove(closingPress + QPoint(80, 0));
+  assert(!controller.isActive());
+  assert(!unexpectedMove);
+  assert(closingStrip->tabId(1) == 903);
+
+  // Removing an earlier tab is different: resolve the dragged identity again.
+  controller.handleMousePress(&closingWindow, closingStrip, 1, closingPress, {10, 10}, {10, 10});
+  closingStrip->removeTab(0);
+  controller.handleMouseMove(closingPress + QPoint(80, 0));
+  assert(controller.isActive());
+  assert(controller.session().currentTabIndex() == 0);
+  QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QCoreApplication::sendEvent(&closingWindow, &escape);
+  assert(!controller.isActive());
+  assert(!unexpectedMove);
+
+  // Regression 2026-11-17 (npm start): dragging a detached window's only tab
+  // back into another window hides/closes that window; for a moment no window
+  // is active. That transient state is not "focus elsewhere" and must not
+  // cancel the drag (leaving the application is ApplicationDeactivate below).
+  // Reports failure without aborting (no core dump record).
+  controller.handleMousePress(&closingWindow, closingStrip, 0, closingPress, {10, 10}, {10, 10});
+  controller.handleMouseMove(closingPress + QPoint(60, 0));
+  if (!controller.isActive()) { std::cout << "FAIL drag did not start\n"; return 1; }
+  if (QApplication::activeWindow() != nullptr) QApplication::setActiveWindow(nullptr);
+  QEvent windowDeactivate(QEvent::WindowDeactivate);
+  QCoreApplication::sendEvent(&closingWindow, &windowDeactivate);
+  QCoreApplication::processEvents();
+  QCoreApplication::processEvents();
+  if (!controller.isActive()) {
+    std::cout << "FAIL transient no-active-window deactivation cancelled the drag\n";
+    return 1;
+  }
+  QKeyEvent escapeAgain(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+  QCoreApplication::sendEvent(&closingWindow, &escapeAgain);
+  if (controller.isActive()) { std::cout << "FAIL Escape did not cancel\n"; return 1; }
+
+  controller.handleMousePress(&closingWindow, closingStrip, 0, closingPress, {10, 10}, {10, 10});
+  QEvent deactivate(QEvent::ApplicationDeactivate);
+  QCoreApplication::sendEvent(qApp, &deactivate);
+  assert(!controller.isActive());
+  controller.handleMousePress(&closingWindow, closingStrip, 0, closingPress, {10, 10}, {10, 10});
+  controller.handleMouseMove(closingPress + QPoint(60, 0));
+  assert(controller.isActive());
+  QFocusEvent focusOut(QEvent::FocusOut, Qt::OtherFocusReason);
+  QCoreApplication::sendEvent(closingStrip, &focusOut);
+  assert(!controller.isActive());
+  assert(QApplication::overrideCursor() == nullptr);
+  controller.setTabMoveDelegate({});
 
   std::cout << "[TEST] All TabDragController tests passed!\n";
   return 0;

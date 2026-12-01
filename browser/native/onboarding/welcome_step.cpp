@@ -6,14 +6,15 @@
 #include <algorithm>
 
 #include <QComboBox>
-#include <QResizeEvent>
 #include <QFile>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSvgRenderer>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -22,35 +23,34 @@ namespace dalinira::onboarding {
 
 namespace {
 
+constexpr int kWelcomeCardMinHeight = 136;
+
 QPixmap loadSvgPixmap(const QString &relativeName, int size, const QColor &tint) {
-  // The icons are compiled into the application's resources.
-  const QStringList candidates = {QStringLiteral(":/browser-icons/") + relativeName};
-  for (const auto &path : candidates) {
-    if (QFile::exists(path)) {
-      QSvgRenderer renderer(path);
-      if (renderer.isValid()) {
-        QPixmap pm(size, size);
-        pm.fill(Qt::transparent);
-        QPainter p(&pm);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setRenderHint(QPainter::SmoothPixmapTransform);
-        renderer.render(&p, QRectF(0, 0, size, size));
-        if (tint.isValid()) {
-          p.setCompositionMode(QPainter::CompositionMode_SourceIn);
-          p.fillRect(pm.rect(), tint);
-        }
-        return pm;
+  const QString path = QStringLiteral(":/browser-icons/") + relativeName;
+  if (QFile::exists(path)) {
+    QSvgRenderer renderer(path);
+    if (renderer.isValid()) {
+      QPixmap pm(size, size);
+      pm.fill(Qt::transparent);
+      QPainter p(&pm);
+      p.setRenderHint(QPainter::Antialiasing);
+      p.setRenderHint(QPainter::SmoothPixmapTransform);
+      renderer.render(&p, QRectF(0, 0, size, size));
+      if (tint.isValid()) {
+        p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        p.fillRect(pm.rect(), tint);
       }
+      return pm;
     }
   }
 
-  // Pure QPainter vector fallback ensuring icons never fail
+  // Pure QPainter vector fallback ensuring icons never fail (e.g. standalone tests without QRC).
   QPixmap pm(size, size);
   pm.fill(Qt::transparent);
   QPainter p(&pm);
   p.setRenderHint(QPainter::Antialiasing);
-  p.setPen(QPen(tint.isValid() ? tint : QColor(QStringLiteral("#38bdf8")),
-                1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  const QColor stroke = tint.isValid() ? tint : QColor(QStringLiteral("#38bdf8"));
+  p.setPen(QPen(stroke, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   p.setBrush(Qt::NoBrush);
 
   if (relativeName == QLatin1String("privacy.svg")) {
@@ -68,14 +68,33 @@ QPixmap loadSvgPixmap(const QString &relativeName, int size, const QColor &tint)
     check.lineTo(size * 0.46, size * 0.63);
     check.lineTo(size * 0.68, size * 0.40);
     p.drawPath(check);
+  } else if (relativeName == QLatin1String("tor-network.svg")) {
+    const QPointF center(size * 0.5, size * 0.5);
+    p.drawEllipse(center, size * 0.39, size * 0.39);
+    p.drawArc(QRectF(size * 0.22, size * 0.22, size * 0.56, size * 0.56), -90 * 16, 180 * 16);
+    p.drawArc(QRectF(size * 0.34, size * 0.34, size * 0.32, size * 0.32), -90 * 16, 180 * 16);
+    p.setBrush(stroke);
+    p.drawPie(QRectF(size * 0.43, size * 0.43, size * 0.14, size * 0.14), -90 * 16, 180 * 16);
+  } else if (relativeName == QLatin1String("ublock.svg")) {
+    QPainterPath shield;
+    shield.moveTo(size * 0.5, size * 0.10);
+    shield.lineTo(size * 0.86, size * 0.24);
+    shield.lineTo(size * 0.86, size * 0.56);
+    shield.quadTo(size * 0.86, size * 0.84, size * 0.5, size * 0.94);
+    shield.quadTo(size * 0.14, size * 0.84, size * 0.14, size * 0.56);
+    shield.lineTo(size * 0.14, size * 0.24);
+    shield.closeSubpath();
+    p.setBrush(QColor(QStringLiteral("#991b1b")));
+    p.setPen(QPen(QColor(QStringLiteral("#ffffff")), 1.2));
+    p.drawPath(shield);
   } else if (relativeName == QLatin1String("tune.svg")) {
     p.drawLine(QPointF(size * 0.2, size * 0.35), QPointF(size * 0.8, size * 0.35));
     p.drawLine(QPointF(size * 0.2, size * 0.65), QPointF(size * 0.8, size * 0.65));
-    p.setBrush(tint);
+    p.setBrush(stroke);
     p.drawEllipse(QPointF(size * 0.4, size * 0.35), size * 0.1, size * 0.1);
     p.drawEllipse(QPointF(size * 0.65, size * 0.65), size * 0.1, size * 0.1);
   } else if (relativeName == QLatin1String("music.svg")) {
-    p.setBrush(tint);
+    p.setBrush(stroke);
     p.drawEllipse(QPointF(size * 0.35, size * 0.75), size * 0.14, size * 0.12);
     p.drawEllipse(QPointF(size * 0.72, size * 0.65), size * 0.14, size * 0.12);
     p.drawLine(QPointF(size * 0.45, size * 0.75), QPointF(size * 0.45, size * 0.25));
@@ -114,12 +133,13 @@ QString WelcomeStep::skipButtonText() const {
   return dalinira::i18n::I18n::text(QStringLiteral("onboarding.skip"));
 }
 
-QWidget *WelcomeStep::createDualEngineCard(const QString &title, const QString &description,
-                                          FeatureCardWidgets &outWidgets) {
-  auto *card = new QFrame(this);
+QFrame *WelcomeStep::createEngineCard(const QString &title, const QString &description,
+                                      FeatureCardWidgets &outWidgets) {
+  auto *card = new QFrame(mainCard_);
   card->setObjectName(QStringLiteral("onboarding-feature-card"));
+  card->setProperty("featureCardId", QStringLiteral("gecko"));
   card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  card->setMinimumHeight(154);
+  card->setMinimumHeight(kWelcomeCardMinHeight);
   outWidgets.card = card;
   card->setStyleSheet(QStringLiteral(
       "#onboarding-feature-card {"
@@ -136,32 +156,20 @@ QWidget *WelcomeStep::createDualEngineCard(const QString &title, const QString &
   layout->setContentsMargins(14, 14, 14, 14);
   layout->setSpacing(8);
 
-  // Dual engine badge: WebKit logo + separator + Chromium logo
   auto *badge = new QFrame(card);
-  badge->setFixedHeight(32);
+  badge->setFixedSize(32, 32);
   badge->setStyleSheet(QStringLiteral(
-      "background: rgba(37, 99, 235, 0.15);"
-      "border: 1px solid rgba(59, 130, 246, 0.35);"
+      "background: rgba(37, 99, 235, 0.16);"
+      "border: 1px solid rgba(59, 130, 246, 0.38);"
       "border-radius: 8px;"));
-  auto *badgeLayout = new QHBoxLayout(badge);
-  badgeLayout->setContentsMargins(6, 2, 6, 2);
-  badgeLayout->setSpacing(6);
+  auto *badgeLayout = new QVBoxLayout(badge);
+  badgeLayout->setContentsMargins(0, 0, 0, 0);
   badgeLayout->setAlignment(Qt::AlignCenter);
 
-  auto *wkIconLabel = new QLabel(badge);
-  wkIconLabel->setPixmap(BrowserIcons::webkitIcon().pixmap(18, 18));
-  wkIconLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
-
-  auto *plusLabel = new QLabel(QStringLiteral("+"), badge);
-  plusLabel->setStyleSheet(QStringLiteral("color: #60a5fa; font-size: 11px; font-weight: bold; background: transparent; border: none;"));
-
-  auto *crIconLabel = new QLabel(badge);
-  crIconLabel->setPixmap(BrowserIcons::chromiumIcon().pixmap(18, 18));
-  crIconLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
-
-  badgeLayout->addWidget(wkIconLabel);
-  badgeLayout->addWidget(plusLabel);
-  badgeLayout->addWidget(crIconLabel);
+  auto *geckoIconLabel = new QLabel(badge);
+  geckoIconLabel->setPixmap(BrowserIcons::geckoIcon().pixmap(18, 18));
+  geckoIconLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+  badgeLayout->addWidget(geckoIconLabel, 0, Qt::AlignCenter);
 
   layout->addWidget(badge, 0, Qt::AlignLeft);
 
@@ -183,13 +191,15 @@ QWidget *WelcomeStep::createDualEngineCard(const QString &title, const QString &
   return card;
 }
 
-QWidget *WelcomeStep::createFeatureCard(const QString &title, const QString &description,
+QFrame *WelcomeStep::createFeatureCard(const QString &title, const QString &description,
                                        const QString &svgName, const QColor &accentColor,
+                                       bool tintIcon, const QString &cardKind,
                                        FeatureCardWidgets &outWidgets) {
-  auto *card = new QFrame(this);
+  auto *card = new QFrame(mainCard_);
   card->setObjectName(QStringLiteral("onboarding-feature-card"));
+  card->setProperty("featureCardId", cardKind);
   card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  card->setMinimumHeight(154);
+  card->setMinimumHeight(kWelcomeCardMinHeight);
   outWidgets.card = card;
   card->setStyleSheet(QStringLiteral(
       "#onboarding-feature-card {"
@@ -206,12 +216,11 @@ QWidget *WelcomeStep::createFeatureCard(const QString &title, const QString &des
   layout->setContentsMargins(14, 14, 14, 14);
   layout->setSpacing(8);
 
-  // Icon badge
   auto *badge = new QFrame(card);
   badge->setFixedSize(32, 32);
   badge->setStyleSheet(QStringLiteral(
-      "background: rgba(%1, %2, %3, 0.16);"
-      "border: 1px solid rgba(%1, %2, %3, 0.40);"
+      "background: rgba(%1, %2, %3, 0.18);"
+      "border: 1px solid rgba(%1, %2, %3, 0.44);"
       "border-radius: 8px;")
       .arg(accentColor.red())
       .arg(accentColor.green())
@@ -221,7 +230,7 @@ QWidget *WelcomeStep::createFeatureCard(const QString &title, const QString &des
   badgeLayout->setAlignment(Qt::AlignCenter);
 
   auto *iconLabel = new QLabel(badge);
-  iconLabel->setPixmap(loadSvgPixmap(svgName, 18, accentColor));
+  iconLabel->setPixmap(loadSvgPixmap(svgName, 18, tintIcon ? accentColor : QColor()));
   iconLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
   badgeLayout->addWidget(iconLabel, 0, Qt::AlignCenter);
 
@@ -245,58 +254,105 @@ QWidget *WelcomeStep::createFeatureCard(const QString &title, const QString &des
   return card;
 }
 
+void WelcomeStep::relayoutFeatureCards(bool force) {
+  if (!featuresGrid_) return;
+  const int availableWidth = width() > 0 ? width() : 1040;
+  int mode = 4;  // Wide screens: 4 + 3 centered
+  if (availableWidth < 600) {
+    mode = 2;    // Very narrow screens: 2 + 2 + 2 + 1 centered
+  } else if (availableWidth < 860) {
+    mode = 3;    // Medium screens: 3 + 3 + 1 centered
+  }
+  if (!force && mode == currentGridMode_) return;
+  currentGridMode_ = mode;
+
+  const QList<QFrame *> cards = {
+      cardEngine_.card, cardPrivacy_.card, cardTor_.card, cardUblock_.card,
+      cardAudio_.card, cardPulse_.card, cardDownload_.card
+  };
+  for (QFrame *card : cards) {
+    if (card) featuresGrid_->removeWidget(card);
+  }
+  for (int col = 0; col < 8; ++col) {
+    featuresGrid_->setColumnStretch(col, 0);
+  }
+
+  if (mode == 4) {
+    // 8 half-columns so row 0 holds 4 equal cards (span 2) and row 1 holds 3 equal centered cards (cols 1..6).
+    for (int col = 0; col < 8; ++col) featuresGrid_->setColumnStretch(col, 1);
+    for (int i = 0; i < 4; ++i) featuresGrid_->addWidget(cards[i], 0, i * 2, 1, 2);
+    for (int i = 0; i < 3; ++i) featuresGrid_->addWidget(cards[4 + i], 1, 1 + i * 2, 1, 2);
+  } else if (mode == 3) {
+    // 6 half-columns: 3 + 3 + 1 centered.
+    for (int col = 0; col < 6; ++col) featuresGrid_->setColumnStretch(col, 1);
+    for (int i = 0; i < 3; ++i) featuresGrid_->addWidget(cards[i], 0, i * 2, 1, 2);
+    for (int i = 0; i < 3; ++i) featuresGrid_->addWidget(cards[3 + i], 1, i * 2, 1, 2);
+    featuresGrid_->addWidget(cards[6], 2, 2, 1, 2);
+  } else {
+    // 4 half-columns: 2 + 2 + 2 + 1 centered.
+    for (int col = 0; col < 4; ++col) featuresGrid_->setColumnStretch(col, 1);
+    for (int i = 0; i < 6; ++i) featuresGrid_->addWidget(cards[i], i / 2, (i % 2) * 2, 1, 2);
+    featuresGrid_->addWidget(cards[6], 3, 1, 1, 2);
+  }
+}
+
 void WelcomeStep::fitFeatureCards() {
-  const FeatureCardWidgets *cards[] = {&cardDualEngine_, &cardPrivacy_, &cardAudio_, &cardPulse_, &cardDownload_};
-  int needed = 154;
+  const FeatureCardWidgets *cards[] = {
+      &cardEngine_, &cardPrivacy_, &cardTor_, &cardUblock_,
+      &cardAudio_, &cardPulse_, &cardDownload_
+  };
+  int needed = kWelcomeCardMinHeight;
   for (const FeatureCardWidgets *card : cards) {
     if (!card->card || !card->titleLabel || !card->descLabel || !card->card->layout()) continue;
     const QMargins margins = card->card->layout()->contentsMargins();
     const int textWidth = card->card->width() - margins.left() - margins.right();
     if (textWidth <= 0) continue;
     const int spacing = card->card->layout()->spacing();
-    // Badge, title and description, with the layout's spacing between them.
     const int height = margins.top() + margins.bottom() + 32 + 2 * spacing +
                        card->titleLabel->heightForWidth(textWidth) +
                        card->descLabel->heightForWidth(textWidth);
     needed = std::max(needed, height);
   }
-  for (const FeatureCardWidgets *card : cards)
-    if (card->card && card->card->minimumHeight() != needed) card->card->setMinimumHeight(needed);
+  for (const FeatureCardWidgets *card : cards) {
+    if (card->card && card->card->minimumHeight() != needed) {
+      card->card->setMinimumHeight(needed);
+    }
+  }
 }
 
 void WelcomeStep::resizeEvent(QResizeEvent *event) {
   OnboardingStep::resizeEvent(event);
-  // The layout resizes the cards after this event; measure their final width.
+  relayoutFeatureCards();
   QTimer::singleShot(0, this, [this] { fitFeatureCards(); });
 }
 
 void WelcomeStep::setupUi() {
   auto *outerLayout = new QVBoxLayout(this);
-  outerLayout->setContentsMargins(20, 16, 20, 16);
+  outerLayout->setContentsMargins(20, 8, 20, 12);
   outerLayout->setAlignment(Qt::AlignCenter);
 
-  auto *mainCard = new QFrame(this);
-  mainCard->setObjectName(QStringLiteral("welcome-card"));
-  mainCard->setMinimumWidth(920);
-  mainCard->setMaximumWidth(1040);
-  mainCard->setStyleSheet(QStringLiteral(
+  mainCard_ = new QFrame(this);
+  mainCard_->setObjectName(QStringLiteral("welcome-card"));
+  mainCard_->setMaximumWidth(1040);
+  mainCard_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+  mainCard_->setStyleSheet(QStringLiteral(
       "#welcome-card {"
       "  background: rgba(15, 23, 42, 0.88);"
       "  border: 1px solid rgba(255, 255, 255, 0.18);"
       "  border-radius: 22px;"
       "}"));
 
-  auto *cardLayout = new QVBoxLayout(mainCard);
-  cardLayout->setContentsMargins(32, 24, 32, 24);
-  cardLayout->setSpacing(14);
+  auto *cardLayout = new QVBoxLayout(mainCard_);
+  cardLayout->setContentsMargins(30, 22, 30, 22);
+  cardLayout->setSpacing(12);
 
   // App Logo Emblem with Ambient Glow
-  auto *iconContainer = new QFrame(mainCard);
-  iconContainer->setFixedSize(76, 76);
+  auto *iconContainer = new QFrame(mainCard_);
+  iconContainer->setFixedSize(68, 68);
   iconContainer->setStyleSheet(QStringLiteral(
       "background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 rgba(59, 130, 246, 0.3), stop:1 rgba(14, 165, 233, 0.1));"
       "border: 1px solid rgba(147, 197, 253, 0.4);"
-      "border-radius: 20px;"));
+      "border-radius: 18px;"));
   auto *iconLayout = new QVBoxLayout(iconContainer);
   iconLayout->setContentsMargins(0, 0, 0, 0);
   iconLayout->setAlignment(Qt::AlignCenter);
@@ -304,77 +360,94 @@ void WelcomeStep::setupUi() {
   auto *iconLabel = new QLabel(iconContainer);
   const QIcon icon = BrowserIcons::appIcon();
   if (!icon.isNull()) {
-    iconLabel->setPixmap(icon.pixmap(48, 48));
+    iconLabel->setPixmap(icon.pixmap(44, 44));
   }
   iconLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
   iconLayout->addWidget(iconLabel);
   cardLayout->addWidget(iconContainer, 0, Qt::AlignHCenter);
 
   // Title
-  titleLabel_ = new QLabel(stepTitle(), mainCard);
+  titleLabel_ = new QLabel(stepTitle(), mainCard_);
   titleLabel_->setObjectName(QStringLiteral("welcome-title"));
   titleLabel_->setStyleSheet(QStringLiteral(
-      "font-size: 26px; font-weight: 800; color: #ffffff; background: transparent; border: none;"));
+      "font-size: 25px; font-weight: 800; color: #ffffff; background: transparent; border: none;"));
   titleLabel_->setAlignment(Qt::AlignCenter);
   cardLayout->addWidget(titleLabel_);
 
   // Subtitle
-  subtitleLabel_ = new QLabel(stepSubtitle(), mainCard);
+  subtitleLabel_ = new QLabel(stepSubtitle(), mainCard_);
   subtitleLabel_->setObjectName(QStringLiteral("welcome-subtitle"));
   subtitleLabel_->setStyleSheet(QStringLiteral(
-      "font-size: 14px; font-weight: 500; color: #f1f5f9; background: transparent; border: none;"));
+      "font-size: 13.5px; font-weight: 500; color: #f1f5f9; background: transparent; border: none;"));
   subtitleLabel_->setAlignment(Qt::AlignCenter);
   subtitleLabel_->setWordWrap(true);
   subtitleLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  subtitleLabel_->setMinimumHeight(48);
+  subtitleLabel_->setMinimumHeight(44);
   cardLayout->addWidget(subtitleLabel_);
 
-  cardLayout->addSpacing(4);
+  cardLayout->addSpacing(2);
 
-  // 5 Feature Highlights (Dual Engine, Privacy/Adblock, Audio DSP, Pulse Song Recognition, Download Manager)
-  auto *featuresLayout = new QHBoxLayout();
-  featuresLayout->setSpacing(10);
+  // 7 Feature cards (4 + 3 centered on wide screens; responsive on narrower viewports).
+  featuresGrid_ = new QGridLayout();
+  featuresGrid_->setContentsMargins(0, 0, 0, 0);
+  featuresGrid_->setHorizontalSpacing(12);
+  featuresGrid_->setVerticalSpacing(12);
 
-  // 1. Dual Engine Power (WebKit + Chromium icons)
-  featuresLayout->addWidget(createDualEngineCard(
-      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_dual_engine_title")),
-      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_dual_engine_desc")),
-      cardDualEngine_), 1);
+  // 1. Mozilla Gecko
+  createEngineCard(
+      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_engine_title")),
+      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_engine_desc")),
+      cardEngine_);
 
-  // 2. Built-in Privacy & Adblock (Shield icon)
-  featuresLayout->addWidget(createFeatureCard(
+  // 2. Lang Password
+  createFeatureCard(
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_privacy_title")),
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_privacy_desc")),
       QStringLiteral("privacy.svg"), QColor(QStringLiteral("#10b981")),
-      cardPrivacy_), 1);
+      true, QStringLiteral("lang_password"), cardPrivacy_);
 
-  // 3. Audiophile Audio & DSP (Equalizer/Tune icon)
-  featuresLayout->addWidget(createFeatureCard(
+  // 3. Tor Network (informational only; Tor remains OFF by default, no process/network started)
+  createFeatureCard(
+      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_tor_title")),
+      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_tor_desc")),
+      QStringLiteral("tor-network.svg"), QColor(QStringLiteral("#a855f7")),
+      true, QStringLiteral("tor"), cardTor_);
+
+  // 4. uBlock Origin (original bundled extension icon, untinted)
+  createFeatureCard(
+      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_ublock_title")),
+      dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_ublock_desc")),
+      QStringLiteral("ublock.svg"), QColor(QStringLiteral("#dc2626")),
+      false, QStringLiteral("ublock"), cardUblock_);
+
+  // 5. Audiophile Audio & DSP
+  createFeatureCard(
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_audio_title")),
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_audio_desc")),
-      QStringLiteral("tune.svg"), QColor(QStringLiteral("#a855f7")),
-      cardAudio_), 1);
+      QStringLiteral("tune.svg"), QColor(QStringLiteral("#818cf8")),
+      true, QStringLiteral("audio"), cardAudio_);
 
-  // 4. Pulse Song Recognition (Music icon)
-  featuresLayout->addWidget(createFeatureCard(
+  // 6. Pulse Song Recognition
+  createFeatureCard(
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_pulse_title")),
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_pulse_desc")),
       QStringLiteral("music.svg"), QColor(QStringLiteral("#f43f5e")),
-      cardPulse_), 1);
+      true, QStringLiteral("pulse"), cardPulse_);
 
-  // 5. Smart Download Manager (Download icon)
-  featuresLayout->addWidget(createFeatureCard(
+  // 7. Smart Download Manager
+  createFeatureCard(
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_download_title")),
       dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_download_desc")),
       QStringLiteral("download.svg"), QColor(QStringLiteral("#06b6d4")),
-      cardDownload_), 1);
+      true, QStringLiteral("download"), cardDownload_);
 
-  cardLayout->addLayout(featuresLayout);
+  relayoutFeatureCards(/*force=*/true);
+  cardLayout->addLayout(featuresGrid_);
 
-  cardLayout->addSpacing(6);
+  cardLayout->addSpacing(4);
 
   // Application Language Selection Bar
-  auto *langContainer = new QFrame(mainCard);
+  auto *langContainer = new QFrame(mainCard_);
   langContainer->setObjectName(QStringLiteral("welcome-lang-container"));
   langContainer->setStyleSheet(QStringLiteral(
       "#welcome-lang-container {"
@@ -446,17 +519,17 @@ void WelcomeStep::setupUi() {
   langLayout->addWidget(langCombo_);
   cardLayout->addWidget(langContainer);
 
-  cardLayout->addSpacing(8);
+  cardLayout->addSpacing(6);
 
   // Buttons Layout
   auto *buttonsLayout = new QVBoxLayout();
-  buttonsLayout->setSpacing(10);
+  buttonsLayout->setSpacing(8);
   buttonsLayout->setAlignment(Qt::AlignCenter);
 
-  getStartedBtn_ = new QPushButton(nextButtonText(), mainCard);
+  getStartedBtn_ = new QPushButton(nextButtonText(), mainCard_);
   getStartedBtn_->setObjectName(QStringLiteral("onboarding-get-started-btn"));
   getStartedBtn_->setCursor(Qt::PointingHandCursor);
-  getStartedBtn_->setMinimumSize(250, 46);
+  getStartedBtn_->setMinimumSize(250, 44);
   getStartedBtn_->setStyleSheet(QStringLiteral(
       "#onboarding-get-started-btn {"
       "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563eb, stop:0.5 #3b82f6, stop:1 #06b6d4);"
@@ -470,6 +543,9 @@ void WelcomeStep::setupUi() {
       "#onboarding-get-started-btn:hover {"
       "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3b82f6, stop:0.5 #60a5fa, stop:1 #22d3ee);"
       "}"
+      "#onboarding-get-started-btn:focus {"
+      "  border: 2px solid #93c5fd;"
+      "}"
       "#onboarding-get-started-btn:pressed {"
       "  background: #1d4ed8;"
       "}"));
@@ -478,7 +554,7 @@ void WelcomeStep::setupUi() {
   });
   buttonsLayout->addWidget(getStartedBtn_, 0, Qt::AlignHCenter);
 
-  skipBtn_ = new QPushButton(skipButtonText(), mainCard);
+  skipBtn_ = new QPushButton(skipButtonText(), mainCard_);
   skipBtn_->setObjectName(QStringLiteral("onboarding-skip-btn"));
   skipBtn_->setCursor(Qt::PointingHandCursor);
   skipBtn_->setStyleSheet(QStringLiteral(
@@ -488,9 +564,9 @@ void WelcomeStep::setupUi() {
       "  font-size: 12.5px;"
       "  font-weight: 500;"
       "  border: none;"
-      "  padding: 6px 16px;"
+      "  padding: 4px 16px;"
       "}"
-      "#onboarding-skip-btn:hover {"
+      "#onboarding-skip-btn:hover, #onboarding-skip-btn:focus {"
       "  color: #ffffff;"
       "  text-decoration: underline;"
       "}"));
@@ -501,23 +577,27 @@ void WelcomeStep::setupUi() {
 
   cardLayout->addLayout(buttonsLayout);
 
-  outerLayout->addWidget(mainCard, 0, Qt::AlignCenter);
+  outerLayout->addWidget(mainCard_, 0, Qt::AlignCenter);
 }
 
 void WelcomeStep::retranslateUi() {
-  if (titleLabel_) {
-    titleLabel_->setText(stepTitle());
-  }
-  if (subtitleLabel_) {
-    subtitleLabel_->setText(stepSubtitle());
-  }
-  if (cardDualEngine_.titleLabel) {
-    cardDualEngine_.titleLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_dual_engine_title")));
-    cardDualEngine_.descLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_dual_engine_desc")));
+  if (titleLabel_) titleLabel_->setText(stepTitle());
+  if (subtitleLabel_) subtitleLabel_->setText(stepSubtitle());
+  if (cardEngine_.titleLabel) {
+    cardEngine_.titleLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_engine_title")));
+    cardEngine_.descLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_engine_desc")));
   }
   if (cardPrivacy_.titleLabel) {
     cardPrivacy_.titleLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_privacy_title")));
     cardPrivacy_.descLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_privacy_desc")));
+  }
+  if (cardTor_.titleLabel) {
+    cardTor_.titleLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_tor_title")));
+    cardTor_.descLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_tor_desc")));
+  }
+  if (cardUblock_.titleLabel) {
+    cardUblock_.titleLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_ublock_title")));
+    cardUblock_.descLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_ublock_desc")));
   }
   if (cardAudio_.titleLabel) {
     cardAudio_.titleLabel->setText(dalinira::i18n::I18n::text(QStringLiteral("onboarding.feature_audio_title")));
@@ -539,13 +619,8 @@ void WelcomeStep::retranslateUi() {
     langCombo_->setItemText(0, dalinira::i18n::LanguageManager::instance().formatSystemLanguageLabel());
     updatingLangCombo_ = false;
   }
-  if (getStartedBtn_) {
-    getStartedBtn_->setText(nextButtonText());
-  }
-  if (skipBtn_) {
-    skipBtn_->setText(skipButtonText());
-  }
-  // New wording, new heights once the labels have their new text laid out.
+  if (getStartedBtn_) getStartedBtn_->setText(nextButtonText());
+  if (skipBtn_) skipBtn_->setText(skipButtonText());
   QTimer::singleShot(0, this, [this] { fitFeatureCards(); });
 }
 

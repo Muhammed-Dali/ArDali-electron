@@ -17,7 +17,7 @@ class GeckoBackend;
 // shortcuts from its pages instead and reports them; this router gives it
 // the effective bindings (KeyboardShortcutService, again whenever they
 // change) and activates the matching QShortcut of the window that shows the
-// page, as WebKit's key path does. Every other key stays the page's.
+// page. Every other key stays the page's.
 //
 // A report is acted on only for the host's active tab while a visible view
 // of its window shows it; reports for any other tab, a stale binding or a

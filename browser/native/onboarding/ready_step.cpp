@@ -18,9 +18,12 @@
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSettings>
 #include <QSvgRenderer>
+#include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 
 using dalinira::i18n::I18n;
 
@@ -81,13 +84,9 @@ QPixmap loadSvgPixmap(const QString &relativeName, int size, const QColor &tint)
   } else if (relativeName == QLatin1String("search.svg")) {
     p.drawEllipse(QPointF(size * 0.42, size * 0.42), size * 0.26, size * 0.26);
     p.drawLine(QPointF(size * 0.62, size * 0.62), QPointF(size * 0.85, size * 0.85));
-  } else if (relativeName == QLatin1String("chromium.svg") || relativeName == QLatin1String("performance.svg")) {
+  } else if (relativeName == QLatin1String("performance.svg")) {
     p.drawEllipse(QPointF(size * 0.5, size * 0.5), size * 0.35, size * 0.35);
     p.drawEllipse(QPointF(size * 0.5, size * 0.5), size * 0.15, size * 0.15);
-  } else if (relativeName == QLatin1String("webkit.svg")) {
-    p.drawEllipse(QPointF(size * 0.5, size * 0.5), size * 0.36, size * 0.36);
-    p.drawLine(QPointF(size * 0.5, size * 0.15), QPointF(size * 0.5, size * 0.85));
-    p.drawLine(QPointF(size * 0.15, size * 0.5), QPointF(size * 0.85, size * 0.5));
   }
   return pm;
 }
@@ -96,10 +95,11 @@ QWidget *summaryCard(const QString &title, QLabel **headingOut, QLabel **valueOu
                      const QString &badgeBg, const QString &badgeBorder, QWidget *parent) {
   auto *card = new QWidget(parent);
   card->setObjectName(QStringLiteral("readySummaryCard"));
+  card->setMinimumWidth(290);
+  card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
   auto *layout = new QHBoxLayout(card);
   layout->setContentsMargins(18, 14, 18, 14);
   layout->setSpacing(14);
-  layout->setAlignment(Qt::AlignVCenter);
 
   // Icon Badge Container (48x48)
   auto *badge = new QFrame(card);
@@ -125,19 +125,23 @@ QWidget *summaryCard(const QString &title, QLabel **headingOut, QLabel **valueOu
   auto *textLayout = new QVBoxLayout();
   textLayout->setContentsMargins(0, 0, 0, 0);
   textLayout->setSpacing(4);
-  textLayout->setAlignment(Qt::AlignVCenter);
 
   *headingOut = new QLabel(title, card);
   (*headingOut)->setObjectName(QStringLiteral("readySummaryHeading"));
+  (*headingOut)->setWordWrap(true);
+  (*headingOut)->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
   (*headingOut)->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
 
   *valueOut = new QLabel(card);
   (*valueOut)->setObjectName(QStringLiteral("readySummaryValue"));
   (*valueOut)->setWordWrap(true);
-  (*valueOut)->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
+  (*valueOut)->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+  (*valueOut)->setAlignment(Qt::AlignLeading | Qt::AlignTop);
 
+  textLayout->addStretch(1);
   textLayout->addWidget(*headingOut);
   textLayout->addWidget(*valueOut);
+  textLayout->addStretch(1);
 
   layout->addLayout(textLayout, 1);
   return card;
@@ -169,30 +173,59 @@ ReadyStep::ReadyStep(ISearchPrivacyPreferences *searchPrivacyPreferences,
     : OnboardingStep(parent),
       searchPrivacyPreferences_(searchPrivacyPreferences),
       defaultBrowserIntegration_(defaultBrowserIntegration) {
-  auto *root = new QVBoxLayout(this);
-  root->setContentsMargins(64, 30, 64, 30);
-  root->setSpacing(18);
+  auto *outer = new QVBoxLayout(this);
+  outer->setContentsMargins(24, 8, 24, 4);
+  outer->setAlignment(Qt::AlignCenter);
 
-  auto *brand = new QLabel(QStringLiteral("DaliNira"), this);
+  auto *panel = new QFrame(this);
+  panel->setObjectName(QStringLiteral("ready-card-container"));
+  panel->setMaximumWidth(780);
+  panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+
+  auto *root = new QVBoxLayout(panel);
+  root->setContentsMargins(34, 26, 34, 26);
+  root->setSpacing(14);
+
+  auto *logoBox = new QFrame(panel);
+  logoBox->setFixedSize(64, 64);
+  logoBox->setStyleSheet(QStringLiteral(
+      "background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 rgba(59, 130, 246, 0.3), stop:1 rgba(14, 165, 233, 0.1));"
+      "border: 1px solid rgba(147, 197, 253, 0.4);"
+      "border-radius: 18px;"));
+  auto *logoLayout = new QVBoxLayout(logoBox);
+  logoLayout->setContentsMargins(0, 0, 0, 0);
+  logoLayout->setAlignment(Qt::AlignCenter);
+  auto *logoLabel = new QLabel(logoBox);
+  const QIcon appIco = BrowserIcons::appIcon();
+  if (!appIco.isNull()) logoLabel->setPixmap(appIco.pixmap(40, 40));
+  logoLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+  logoLayout->addWidget(logoLabel);
+  root->addWidget(logoBox, 0, Qt::AlignHCenter);
+
+  auto *brand = new QLabel(QStringLiteral("DaliNira"), panel);
   brand->setObjectName(QStringLiteral("readyBrand"));
   brand->setAlignment(Qt::AlignCenter);
   root->addWidget(brand);
 
-  titleLabel_ = new QLabel(stepTitle(), this);
+  titleLabel_ = new QLabel(stepTitle(), panel);
   titleLabel_->setObjectName(QStringLiteral("readyTitle"));
   titleLabel_->setAlignment(Qt::AlignCenter);
   root->addWidget(titleLabel_);
 
-  subtitleLabel_ = new QLabel(stepSubtitle(), this);
+  subtitleLabel_ = new QLabel(stepSubtitle(), panel);
   subtitleLabel_->setObjectName(QStringLiteral("readySubtitle"));
   subtitleLabel_->setAlignment(Qt::AlignCenter);
   subtitleLabel_->setWordWrap(true);
   root->addWidget(subtitleLabel_);
 
-  summaryGrid_ = new QWidget(this);
+  summaryGrid_ = new QWidget(panel);
+  summaryGrid_->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
   auto *grid = new QGridLayout(summaryGrid_);
-  grid->setContentsMargins(0, 4, 0, 4);
-  grid->setSpacing(12);
+  grid->setContentsMargins(0, 6, 0, 6);
+  grid->setHorizontalSpacing(14);
+  grid->setVerticalSpacing(12);
+  grid->setColumnStretch(0, 1);
+  grid->setColumnStretch(1, 1);
 
   grid->addWidget(summaryCard(I18n::text(QStringLiteral("onboarding.ready.engine")),
                               &engineHeading_, &engineValue_, &engineIconLabel_,
@@ -216,25 +249,31 @@ ReadyStep::ReadyStep(ISearchPrivacyPreferences *searchPrivacyPreferences,
                               summaryGrid_), 1, 1);
   root->addWidget(summaryGrid_);
 
-  statusLabel_ = new QLabel(this);
+  statusLabel_ = new QLabel(panel);
   statusLabel_->setObjectName(QStringLiteral("readyStatus"));
   statusLabel_->setAlignment(Qt::AlignCenter);
   statusLabel_->hide();
   root->addWidget(statusLabel_);
 
   auto *actions = new QHBoxLayout;
+  actions->setSpacing(12);
   actions->addStretch(1);
   makeDefaultButton_ = new QPushButton(
-      I18n::text(QStringLiteral("onboarding.ready.make_default")), this);
+      I18n::text(QStringLiteral("onboarding.ready.make_default")), panel);
   makeDefaultButton_->setObjectName(QStringLiteral("onboarding-make-default"));
+  makeDefaultButton_->setCursor(Qt::PointingHandCursor);
+  makeDefaultButton_->setMinimumHeight(42);
   notNowButton_ = new QPushButton(
-      I18n::text(QStringLiteral("onboarding.ready.not_now")), this);
+      I18n::text(QStringLiteral("onboarding.ready.not_now")), panel);
   notNowButton_->setObjectName(QStringLiteral("onboarding-default-not-now"));
+  notNowButton_->setCursor(Qt::PointingHandCursor);
+  notNowButton_->setMinimumHeight(42);
   actions->addWidget(makeDefaultButton_);
   actions->addWidget(notNowButton_);
   actions->addStretch(1);
   root->addLayout(actions);
-  root->addStretch(1);
+
+  outer->addWidget(panel, 0, Qt::AlignCenter);
 
   connect(makeDefaultButton_, &QPushButton::clicked, this, &ReadyStep::chooseMakeDefault);
   connect(notNowButton_, &QPushButton::clicked, this, &ReadyStep::chooseNotNow);
@@ -242,16 +281,20 @@ ReadyStep::ReadyStep(ISearchPrivacyPreferences *searchPrivacyPreferences,
           this, &ReadyStep::retranslateUi);
 
   setStyleSheet(QStringLiteral(
-      "#readyBrand { color:#93c5fd; font-size:18px; font-weight:800; letter-spacing:2px; }"
-      "#readyTitle { color:#ffffff; font-size:32px; font-weight:800; }"
-      "#readySubtitle { color:#f1f5f9; font-size:15px; font-weight:500; }"
-      "#readySummaryCard { background:rgba(255, 255, 255, 0.05); border:1px solid rgba(255, 255, 255, 0.14); border-radius:14px; }"
-      "#readySummaryCard:hover { background:rgba(255, 255, 255, 0.08); border-color:rgba(255, 255, 255, 0.24); }"
-      "#readySummaryHeading { color:#94a3b8; font-size:11.5px; font-weight:650; }"
-      "#readySummaryValue { color:#ffffff; font-size:16px; font-weight:700; }"
-      "#readyStatus { color:#93c5fd; font-size:13px; }"
-      "#onboarding-make-default { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563eb, stop:1 #06b6d4); color:#ffffff; border:0; border-radius:10px; padding:10px 22px; font-weight:700; }"
-      "#onboarding-default-not-now { background:rgba(255, 255, 255, 0.08); color:#f1f5f9; border:1px solid rgba(255, 255, 255, 0.15); border-radius:10px; padding:10px 22px; font-weight:600; }"));
+      "#ready-card-container { background:rgba(15, 23, 42, 0.88); border:1px solid rgba(255, 255, 255, 0.18); border-radius:22px; }"
+      "#readyBrand { color:#93c5fd; font-size:15px; font-weight:800; letter-spacing:2px; background:transparent; border:none; }"
+      "#readyTitle { color:#ffffff; font-size:28px; font-weight:800; background:transparent; border:none; }"
+      "#readySubtitle { color:#e2e8f0; font-size:14px; font-weight:500; background:transparent; border:none; }"
+      "#readySummaryCard { background:rgba(255, 255, 255, 0.055); border:1px solid rgba(255, 255, 255, 0.14); border-radius:14px; }"
+      "#readySummaryCard:hover { background:rgba(255, 255, 255, 0.085); border-color:rgba(255, 255, 255, 0.24); }"
+      "#readySummaryHeading { color:#94a3b8; font-size:11px; font-weight:650; background:transparent; border:none; }"
+      "#readySummaryValue { color:#ffffff; font-size:15px; font-weight:700; background:transparent; border:none; }"
+      "#readyStatus { color:#93c5fd; font-size:13px; background:transparent; border:none; }"
+      "#onboarding-make-default { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563eb, stop:1 #06b6d4); color:#ffffff; border:0; border-radius:11px; padding:0 24px; font-size:13.5px; font-weight:700; }"
+      "#onboarding-make-default:hover { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3b82f6, stop:1 #22d3ee); }"
+      "#onboarding-make-default:focus { border:2px solid #93c5fd; }"
+      "#onboarding-default-not-now { background:rgba(255, 255, 255, 0.08); color:#f1f5f9; border:1px solid rgba(255, 255, 255, 0.18); border-radius:11px; padding:0 22px; font-size:13.5px; font-weight:600; }"
+      "#onboarding-default-not-now:hover, #onboarding-default-not-now:focus { background:rgba(255, 255, 255, 0.14); border-color:rgba(147, 197, 253, 0.5); }"));
   refreshSummary();
 }
 
@@ -297,8 +340,8 @@ void ReadyStep::onStepEntering() {
 
 void ReadyStep::refreshSummary() {
   const auto &manager = OnboardingManager::instance();
-  const bool isWebKit = (manager.selectedEngine() == QLatin1String("webkit"));
-  engineSummary_ = isWebKit ? QStringLiteral("WebKit") : QStringLiteral("Chromium");
+  // Informational: DaliNira runs Mozilla's Gecko engine (no choice here).
+  engineSummary_ = QStringLiteral("Firefox (Gecko)");
   layoutThemeSummary_ = QStringLiteral("%1 · %2")
       .arg(layoutName(manager.selectedLayout()), themeName(manager.selectedTheme()));
   searchSummary_ = searchPrivacyPreferences_
@@ -314,16 +357,8 @@ void ReadyStep::refreshSummary() {
 
   // Update Icons
   if (engineIconLabel_) {
-    QPixmap p;
-    if (isWebKit) {
-      p = loadSvgPixmap(QStringLiteral("webkit.svg"), 28, QColor());
-      if (p.isNull()) p = BrowserIcons::webkitIcon().pixmap(28, 28);
-      if (p.isNull()) p = loadSvgPixmap(QStringLiteral("performance.svg"), 28, QColor(QStringLiteral("#38bdf8")));
-    } else {
-      p = loadSvgPixmap(QStringLiteral("chromium.svg"), 28, QColor());
-      if (p.isNull()) p = BrowserIcons::chromiumIcon().pixmap(28, 28);
-      if (p.isNull()) p = loadSvgPixmap(QStringLiteral("performance.svg"), 28, QColor(QStringLiteral("#38bdf8")));
-    }
+    QPixmap p = BrowserIcons::geckoIcon().pixmap(28, 28);
+    if (p.isNull()) p = loadSvgPixmap(QStringLiteral("performance.svg"), 28, QColor(QStringLiteral("#38bdf8")));
     engineIconLabel_->setPixmap(p);
   }
 
@@ -350,6 +385,58 @@ void ReadyStep::refreshSummary() {
     if (p.isNull()) p = BrowserIcons::icon(BrowserIcon::Privacy).pixmap(28, 28);
     privacyIconLabel_->setPixmap(p);
   }
+
+  fitSummaryCards();
+  QTimer::singleShot(0, this, [this] { fitSummaryCards(); });
+}
+
+void ReadyStep::resizeEvent(QResizeEvent *event) {
+  OnboardingStep::resizeEvent(event);
+  fitSummaryCards();
+}
+
+void ReadyStep::fitSummaryCards() {
+  struct Entry {
+    QLabel *heading;
+    QLabel *value;
+  };
+  const Entry entries[] = {
+      {engineHeading_, engineValue_},
+      {layoutThemeHeading_, layoutThemeValue_},
+      {searchHeading_, searchValue_},
+      {privacyHeading_, privacyValue_},
+  };
+
+  int maxCardHeight = 76;
+  for (const auto &entry : entries) {
+    if (!entry.heading || !entry.value) continue;
+    QWidget *card = entry.heading->parentWidget();
+    if (!card) continue;
+    entry.heading->ensurePolished();
+    entry.value->ensurePolished();
+    const QMargins m = card->layout() ? card->layout()->contentsMargins() : QMargins(18, 14, 18, 14);
+    const int cardWidth = std::max(card->width(), card->minimumWidth());
+    const int textWidth = std::max(140, cardWidth - m.left() - m.right() - 48 - 14);
+    const int hNeeded = std::max(
+        entry.heading->sizeHint().height(),
+        entry.heading->hasHeightForWidth() ? entry.heading->heightForWidth(textWidth) : 0);
+    const int vNeeded = std::max(
+        entry.value->sizeHint().height(),
+        entry.value->hasHeightForWidth() ? entry.value->heightForWidth(textWidth) : 0);
+    entry.heading->setMinimumHeight(hNeeded);
+    entry.value->setMinimumHeight(vNeeded);
+    maxCardHeight = std::max(maxCardHeight, m.top() + m.bottom() + std::max(48, hNeeded + 4 + vNeeded));
+  }
+
+  for (const auto &entry : entries) {
+    if (entry.heading && entry.heading->parentWidget()) {
+      entry.heading->parentWidget()->setMinimumHeight(maxCardHeight);
+    }
+  }
+
+  if (summaryGrid_) summaryGrid_->updateGeometry();
+  updateGeometry();
+  if (parentWidget()) parentWidget()->updateGeometry();
 }
 
 void ReadyStep::chooseMakeDefault() {

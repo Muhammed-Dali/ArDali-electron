@@ -61,17 +61,7 @@ body:
     id: version
     attributes:
       label: DaliNira version
-      placeholder: "8.0.2"
-    validations:
-      required: true
-
-  - type: dropdown
-    id: engine
-    attributes:
-      label: Browser engine
-      options:
-        - Chromium
-        - WebKitGTK
+      placeholder: "9.0.0"
     validations:
       required: true
 

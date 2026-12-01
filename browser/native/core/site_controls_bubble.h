@@ -24,6 +24,14 @@ class SiteControlsBubble : public QFrame {
 
   void setProfileService(BrowserProfileService *service);
 
+  // What "Cookies and site data" can do for the engine showing the page:
+  // CookieStore counts and deletes cookies in a store DaliNira owns, ClearOnly
+  // deletes a site's data without counting it. Gecko keeps its data in its
+  // host process, with no operation for it here (Unavailable).
+  enum class SiteDataSupport { CookieStore, ClearOnly, Unavailable };
+  void setSiteDataSupport(SiteDataSupport support);
+  SiteDataSupport siteDataSupport() const { return siteDataSupport_; }
+
   void updateForTab(uint64_t tabId,
                     const QUrl &url,
                     bool isHttps,
@@ -31,7 +39,9 @@ class SiteControlsBubble : public QFrame {
                     bool hasActiveMic,
                     const std::function<bool(const QString &permKey)> &hasTempGrant);
 
+  void setPermissionsSupported(bool supported);
   void refreshPermissions();
+  void refreshAppearance();
 
   QString currentHost() const { return host_; }
   QString currentCanonicalOrigin() const { return canonicalOrigin_; }
@@ -57,6 +67,8 @@ class SiteControlsBubble : public QFrame {
   void permissionsResetRequested(const QString &canonicalOrigin);
   void permissionRuleChanged(const QString &key, const QString &canonicalOrigin, int choice);
   void cookiesClearedRequested(const QString &host);
+  // ClearOnly: the window deletes the site's data in the page's engine.
+  void siteDataClearRequested(const QString &host);
 
  protected:
   void keyPressEvent(QKeyEvent *event) override;
@@ -119,11 +131,13 @@ class SiteControlsBubble : public QFrame {
   QLabel *cookiesCountLabel_ = nullptr;
   QLabel *cookiesStatusLabel_ = nullptr;
   QPushButton *cookiesClearBtn_ = nullptr;
+  SiteDataSupport siteDataSupport_ = SiteDataSupport::CookieStore;
 
   // Permissions page widgets
   QLabel *permsHostLabel_ = nullptr;
   QWidget *permsContainerWidget_ = nullptr;
   QVBoxLayout *permsListLayout_ = nullptr;
+  bool permissionsSupported_ = true;
   QPushButton *resetAllPermsBtn_ = nullptr;
 
   struct PermissionRowWidgets {

@@ -7,6 +7,7 @@
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QScreen>
 #include <QVBoxLayout>
 
@@ -60,8 +61,11 @@ TabResourceText describeTabResources(const TabResourceSnapshot &snapshot) {
                 .arg(formatMemorySize(snapshot.memoryBeforeSleepBytes));
       }
       break;
-    case TabMemoryAttribution::Unavailable:
+    case TabMemoryAttribution::Loading:
       text.memory = memoryLabel.arg(I18n::text(QStringLiteral("tab.hover.memory_measuring")));
+      break;
+    case TabMemoryAttribution::Unavailable:
+      text.memory = memoryLabel.arg(I18n::text(QStringLiteral("tab.hover.memory_unavailable")));
       break;
   }
   if (snapshot.cpuPercent.has_value()) {
@@ -85,28 +89,6 @@ TabHoverCard::TabHoverCard(QWidget *parent) : QFrame(parent) {
   setAttribute(Qt::WA_ShowWithoutActivating, true);
   setAttribute(Qt::WA_TransparentForMouseEvents, true);
   setLayoutDirection(Qt::LeftToRight);
-
-  setStyleSheet(QStringLiteral(
-      "TabHoverCard {"
-      "  background-color: #1c242e;"
-      "  border: 1px solid #364554;"
-      "  border-radius: 10px;"
-      "}"
-      "QLabel#hover-title {"
-      "  color: #e8eef5;"
-      "  font-size: 13px;"
-      "  font-weight: bold;"
-      "}"
-      "QLabel#hover-domain {"
-      "  color: #9aa0a6;"
-      "  font-size: 11px;"
-      "}"
-      "QFrame#hover-sep {"
-      "  background-color: #2c3846;"
-      "  max-height: 1px;"
-      "  min-height: 1px;"
-      "}"
-  ));
 
   auto *mainLayout = new QVBoxLayout(this);
   mainLayout->setContentsMargins(12, 10, 12, 10);
@@ -145,21 +127,25 @@ TabHoverCard::TabHoverCard(QWidget *parent) : QFrame(parent) {
 
   audioTextLabel_ = addRow(BrowserIcons::icon(BrowserIcon::Audio), QStringLiteral("hover-audio"));
   audioTextLabel_->setText(I18n::text(QStringLiteral("tab.hover.audio")));
+  if (auto *ic = audioTextLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("hover-row-icon")))
+    rowIcons_.append({ic, static_cast<int>(BrowserIcon::Audio)});
   lifecycleTextLabel_ = addRow(BrowserIcons::icon(BrowserIcon::Performance), QStringLiteral("hover-lifecycle"));
+  if (auto *ic = lifecycleTextLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("hover-row-icon")))
+    rowIcons_.append({ic, static_cast<int>(BrowserIcon::Performance)});
   memoryTextLabel_ = addRow(BrowserIcons::icon(BrowserIcon::Memory), QStringLiteral("hover-memory"));
+  if (auto *ic = memoryTextLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("hover-row-icon")))
+    rowIcons_.append({ic, static_cast<int>(BrowserIcon::Memory)});
   sharedMemoryTextLabel_ = addRow(QIcon(), QStringLiteral("hover-shared-memory"));
-  sharedMemoryTextLabel_->setStyleSheet(
-      QStringLiteral("color: #9fb8cc; font-size: 11px; font-weight: 600;"));
   memoryBeforeSleepTextLabel_ = addRow(QIcon(), QStringLiteral("hover-memory-before-sleep"));
-  memoryBeforeSleepTextLabel_->setStyleSheet(
-      QStringLiteral("color: #9aa8b5; font-size: 11px;"));
   cpuTextLabel_ = addRow(BrowserIcons::icon(BrowserIcon::Performance), QStringLiteral("hover-cpu"));
+  if (auto *ic = cpuTextLabel_->parentWidget()->findChild<QLabel *>(QStringLiteral("hover-row-icon")))
+    rowIcons_.append({ic, static_cast<int>(BrowserIcon::Performance)});
   diagnosticsLabel_ = addRow(QIcon(), QStringLiteral("hover-diagnostics"));
-  diagnosticsLabel_->setStyleSheet(QStringLiteral("color: #7d8894; font-size: 10px;"));
   // Developer diagnostics (process id, PSS, private memory) are opt-in.
   showDiagnostics_ = qEnvironmentVariableIntValue("DALINIRA_TAB_DIAGNOSTICS") == 1;
 
   setFixedWidth(320);
+  refreshAppearance();
 
   pollTimer_.setInterval(1500);
   connect(&pollTimer_, &QTimer::timeout, this, [this]() {
@@ -177,17 +163,106 @@ TabHoverCard::TabHoverCard(QWidget *parent) : QFrame(parent) {
           });
 }
 
+void TabHoverCard::refreshAppearance() {
+  const bool light = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+                     QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  for (const auto &entry : rowIcons_) {
+    if (entry.first) {
+      entry.first->setPixmap(BrowserIcons::icon(static_cast<BrowserIcon>(entry.second)).pixmap(14, 14));
+    }
+  }
+  if (light) {
+    setStyleSheet(QStringLiteral(
+        "TabHoverCard {"
+        "  background-color: #ffffff;"
+        "  border: 1px solid #c7d1dc;"
+        "  border-radius: 10px;"
+        "}"
+        "QLabel#hover-title {"
+        "  color: #17212b;"
+        "  font-size: 13px;"
+        "  font-weight: bold;"
+        "}"
+        "QLabel#hover-domain {"
+        "  color: #526274;"
+        "  font-size: 11px;"
+        "}"
+        "QFrame#hover-sep {"
+        "  background-color: #e1e6ec;"
+        "  max-height: 1px;"
+        "  min-height: 1px;"
+        "}"
+        "QLabel#hover-audio, QLabel#hover-lifecycle, QLabel#hover-memory, QLabel#hover-cpu {"
+        "  color: #2c3a49;"
+        "  font-size: 11px;"
+        "}"
+        "QLabel#hover-shared-memory {"
+        "  color: #0f5fa8;"
+        "  font-size: 11px;"
+        "  font-weight: 600;"
+        "}"
+        "QLabel#hover-memory-before-sleep {"
+        "  color: #526274;"
+        "  font-size: 11px;"
+        "}"
+        "QLabel#hover-diagnostics {"
+        "  color: #647588;"
+        "  font-size: 10px;"
+        "}"
+    ));
+  } else {
+    setStyleSheet(QStringLiteral(
+        "TabHoverCard {"
+        "  background-color: #1c242e;"
+        "  border: 1px solid #364554;"
+        "  border-radius: 10px;"
+        "}"
+        "QLabel#hover-title {"
+        "  color: #e8eef5;"
+        "  font-size: 13px;"
+        "  font-weight: bold;"
+        "}"
+        "QLabel#hover-domain {"
+        "  color: #9aa0a6;"
+        "  font-size: 11px;"
+        "}"
+        "QFrame#hover-sep {"
+        "  background-color: #2c3846;"
+        "  max-height: 1px;"
+        "  min-height: 1px;"
+        "}"
+        "QLabel#hover-audio, QLabel#hover-lifecycle, QLabel#hover-memory, QLabel#hover-cpu {"
+        "  color: #c4c7c5;"
+        "  font-size: 11px;"
+        "}"
+        "QLabel#hover-shared-memory {"
+        "  color: #9fb8cc;"
+        "  font-size: 11px;"
+        "  font-weight: 600;"
+        "}"
+        "QLabel#hover-memory-before-sleep {"
+        "  color: #9aa8b5;"
+        "  font-size: 11px;"
+        "}"
+        "QLabel#hover-diagnostics {"
+        "  color: #7d8894;"
+        "  font-size: 10px;"
+        "}"
+    ));
+  }
+}
+
 QLabel *TabHoverCard::addRow(const QIcon &icon, const QString &objectName) {
   auto *row = new QWidget(this);
   auto *layout = new QHBoxLayout(row);
   layout->setContentsMargins(0, 1, 0, 1);
   layout->setSpacing(6);
   auto *iconLabel = new QLabel(row);
+  iconLabel->setObjectName(QStringLiteral("hover-row-icon"));
   iconLabel->setFixedSize(14, 14);
   if (!icon.isNull()) iconLabel->setPixmap(icon.pixmap(14, 14));
   auto *text = new QLabel(row);
   text->setObjectName(objectName);
-  text->setStyleSheet(QStringLiteral("color: #c4c7c5; font-size: 11px;"));
   text->setWordWrap(true);
   text->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   layout->addWidget(iconLabel, 0, Qt::AlignLeft | Qt::AlignVCenter);
@@ -317,14 +392,12 @@ QString TabHoverCard::extractDomain(const QUrl &url) {
     if (host == QLatin1String("eq-presets") || path.contains(QLatin1String("eq-presets"))) {
       return I18n::text(QStringLiteral("menu.eq_presets"));
     }
-    if (host == QLatin1String("passwords") || path.contains(QLatin1String("passwords"))) {
-      return I18n::text(QStringLiteral("toolbar.passwords"));
+    if (host == QLatin1String("lang-password") || host == QLatin1String("passwords") ||
+        host == QLatin1String("blocker")) {
+      return QStringLiteral("Lang Password");
     }
     if (host == QLatin1String("downloads") || path.contains(QLatin1String("downloads"))) {
       return I18n::text(QStringLiteral("newtab.downloads"));
-    }
-    if (host == QLatin1String("blocker") || path.contains(QLatin1String("blocker"))) {
-      return I18n::text(QStringLiteral("shield.name"));
     }
     if (host == QLatin1String("listen") || host == QLatin1String("listen-settings")) {
       return QStringLiteral("DaliNira Pulse");
@@ -381,6 +454,7 @@ void TabHoverCard::refreshCardInfo() {
 
 void TabHoverCard::showForTab(const QString &title, const QUrl &url, const QIcon &icon, const QRect &globalTabRect,
                               SnapshotProvider snapshot, bool isInternal) {
+  refreshAppearance();
   snapshotProvider_ = std::move(snapshot);
   isInternal_ = isInternal;
   globalTabRect_ = globalTabRect;
@@ -422,8 +496,10 @@ void TabHoverCard::paintEvent(QPaintEvent *event) {
   QPainterPath path;
   path.addRoundedRect(rect(), 10, 10);
 
-  painter.fillPath(path, QColor(QStringLiteral("#1c242e")));
-  QPen pen(QColor(QStringLiteral("#364554")));
+  const bool light = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+                     QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  painter.fillPath(path, QColor(light ? QStringLiteral("#ffffff") : QStringLiteral("#1c242e")));
+  QPen pen(QColor(light ? QStringLiteral("#c7d1dc") : QStringLiteral("#364554")));
   pen.setWidth(1);
   painter.setPen(pen);
   painter.drawPath(path);

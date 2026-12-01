@@ -1,17 +1,20 @@
 #pragma once
 
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QEasingCurve>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QLinearGradient>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QPointer>
 #include <QVariantAnimation>
 
 #include <algorithm>
 
-// Shared animated on/off control used by the audio-effects and AdBlock UIs.
+// Shared animated on/off control used by the audio effects and Lang Password.
 class GlowToggleSwitch final : public QCheckBox {
  public:
   explicit GlowToggleSwitch(const QString &text = {}, QWidget *parent = nullptr)
@@ -52,8 +55,15 @@ class GlowToggleSwitch final : public QCheckBox {
     QPainter painter(this);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform |
                            QPainter::TextAntialiasing);
+    const QPalette appPal = qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+                                ? QGuiApplication::palette()
+                                : palette();
+    const bool isLight = appPal.color(QPalette::Window).lightness() >= 128;
+    QColor accent = appPal.color(QPalette::Highlight);
+    if (!accent.isValid()) accent = isLight ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7"));
+
     if (hasFocus()) {
-      painter.setPen(QPen(QColor("#4ec9ff"), 1, Qt::DashLine));
+      painter.setPen(QPen(accent, 1.5, Qt::DashLine));
       painter.setBrush(Qt::NoBrush);
       painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 5, 5);
     }
@@ -65,63 +75,92 @@ class GlowToggleSwitch final : public QCheckBox {
     const bool trailing = property("trailingTrack").toBool() && !text().isEmpty();
     const QRectF trackRect(trailing ? width() - trackWidth - 2 : 1, offsetY, trackWidth, trackHeight);
 
-    // setChecked() is intentionally used under QSignalBlocker while settings
-    // are loaded. In that path toggled() does not run, so paint from the real
-    // checked state whenever no animation is active.
     const bool animationMatchesState = animation_ && animation_->state() == QAbstractAnimation::Running &&
         (animation_->endValue().toDouble() > 0.5) == isChecked();
     const double progress = animationMatchesState ? animationProgress_ : (isChecked() ? 1.0 : 0.0);
     const bool enabled = isEnabled();
 
     if (!enabled) {
-      painter.setPen(QPen(QColor(49, 58, 69), 1.5));
-      painter.setBrush(QColor(16, 21, 27));
+      painter.setPen(QPen(isLight ? QColor(186, 197, 210) : QColor(49, 58, 69), 1.5));
+      painter.setBrush(isLight ? QColor(226, 232, 240) : QColor(16, 21, 27));
       painter.drawRoundedRect(trackRect, radius, radius);
     } else if (progress > 0.001) {
-      painter.setPen(QPen(QColor(55, 213, 255, qRound(progress * 255)), 2.0));
+      const int alpha = qRound(progress * 255);
+      QColor borderCol = accent;
+      borderCol.setAlpha(alpha);
+      painter.setPen(QPen(borderCol, 2.0));
       QLinearGradient gradient(trackRect.topLeft(), trackRect.bottomRight());
-      gradient.setColorAt(0.0, QColor(8, 38, 48, qRound(progress * 255)));
-      gradient.setColorAt(1.0, QColor(5, 20, 28, qRound(progress * 255)));
+      if (isLight) {
+        QColor g0 = accent;
+        QColor g1 = accent.darker(118);
+        g0.setAlpha(alpha);
+        g1.setAlpha(alpha);
+        gradient.setColorAt(0.0, g0);
+        gradient.setColorAt(1.0, g1);
+      } else {
+        QColor g0 = accent.darker(260);
+        QColor g1 = accent.darker(380);
+        g0.setAlpha(alpha);
+        g1.setAlpha(alpha);
+        gradient.setColorAt(0.0, g0);
+        gradient.setColorAt(1.0, g1);
+      }
       painter.setBrush(gradient);
       painter.drawRoundedRect(trackRect, radius, radius);
     }
     if (enabled && progress < 0.999) {
-      painter.setPen(QPen(QColor(46, 54, 64, qRound((1.0 - progress) * 255)), 1.5));
+      const int invAlpha = qRound((1.0 - progress) * 255);
+      painter.setPen(QPen(isLight ? QColor(174, 187, 201, invAlpha) : QColor(46, 54, 64, invAlpha), 1.5));
       QLinearGradient gradient(trackRect.topLeft(), trackRect.bottomRight());
-      gradient.setColorAt(0.0, QColor(20, 26, 32, qRound((1.0 - progress) * 255)));
-      gradient.setColorAt(1.0, QColor(10, 14, 18, qRound((1.0 - progress) * 255)));
+      if (isLight) {
+        gradient.setColorAt(0.0, QColor(208, 217, 228, invAlpha));
+        gradient.setColorAt(1.0, QColor(194, 205, 218, invAlpha));
+      } else {
+        gradient.setColorAt(0.0, QColor(20, 26, 32, invAlpha));
+        gradient.setColorAt(1.0, QColor(10, 14, 18, invAlpha));
+      }
       painter.setBrush(gradient);
       painter.drawRoundedRect(trackRect, radius, radius);
     }
 
     painter.setPen(Qt::NoPen);
-    painter.setBrush(!enabled ? QColor(82, 94, 108)
-                              : (isChecked() ? QColor(0, 255, 180) : QColor(240, 60, 60)));
+    const QColor dotOn = isLight ? QColor(255, 255, 255, 220) : accent.lighter(135);
+    const QColor dotOff = isLight ? QColor(120, 134, 150) : QColor(130, 142, 158);
+    painter.setBrush(!enabled ? QColor(82, 94, 108) : (isChecked() ? dotOn : dotOff));
     painter.drawEllipse(QPointF(trackRect.left() + 7.5, trackRect.top() + 6.5), 2.5, 2.5);
 
     const qreal minX = trackRect.left() + 12.5;
     const qreal maxX = trackRect.right() - 12.5;
     const qreal currentX = minX + progress * (maxX - minX);
     const QPointF knobCenter(currentX, trackRect.top() + radius);
-    painter.setBrush(QColor(0, 0, 0, 140));
+    painter.setBrush(QColor(0, 0, 0, isLight ? 45 : 140));
     painter.drawEllipse(knobCenter + QPointF(0, 1.5), 9.5, 9.5);
 
     QLinearGradient knobGradient(knobCenter - QPointF(0, 9.5), knobCenter + QPointF(0, 9.5));
-    knobGradient.setColorAt(0.0, QColor(75, 86, 98));
-    knobGradient.setColorAt(0.5, QColor(40, 47, 55));
-    knobGradient.setColorAt(1.0, QColor(22, 26, 31));
+    if (isLight) {
+      knobGradient.setColorAt(0.0, QColor(255, 255, 255));
+      knobGradient.setColorAt(1.0, QColor(238, 243, 249));
+      painter.setPen(QPen(QColor(180, 192, 206, 210), 1.0));
+    } else {
+      knobGradient.setColorAt(0.0, QColor(75, 86, 98));
+      knobGradient.setColorAt(0.5, QColor(40, 47, 55));
+      knobGradient.setColorAt(1.0, QColor(22, 26, 31));
+      painter.setPen(QPen(QColor(95, 108, 122, 200), 1.0));
+    }
     painter.setBrush(knobGradient);
-    painter.setPen(QPen(QColor(95, 108, 122, 200), 1.0));
     painter.drawEllipse(knobCenter, 9.5, 9.5);
+    QColor ringCol = accent;
+    ringCol.setAlpha(isLight ? 165 : 195);
     painter.setPen(QPen(!enabled ? QColor(100, 112, 126, 80)
-                                 : (isChecked() ? QColor(0, 229, 255, 180)
+                                 : (isChecked() ? ringCol
                                                 : QColor(130, 142, 158, 70)), 1.0));
     painter.setBrush(Qt::NoBrush);
     painter.drawEllipse(knobCenter, 7.5, 7.5);
 
     if (!text().isEmpty()) {
-      painter.setPen(isEnabled() ? QColor(QStringLiteral("#e9edf2"))
-                                 : QColor(QStringLiteral("#667383")));
+      const QColor labelOn = isLight ? QColor(QStringLiteral("#17212b")) : QColor(QStringLiteral("#e9edf2"));
+      const QColor labelOff = isLight ? QColor(QStringLiteral("#7a8b9c")) : QColor(QStringLiteral("#667383"));
+      painter.setPen(isEnabled() ? labelOn : labelOff);
       QFont labelFont = font();
       labelFont.setBold(true);
       labelFont.setPointSize(10);

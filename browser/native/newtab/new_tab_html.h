@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QtGlobal>
 #include <QUrl>
@@ -12,28 +13,31 @@ enum class NewTabTransport { Legacy, GeckoDocument };
 QString newTabHtml(const QString &defaultEngine,
                    const QJsonArray &frequentSites = {},
                    const QJsonArray &bookmarks = {},
-                   quint64 totalBlockedCount = 0,
                    int recentDownloadCount = 0,
-                   quint64 sessionBlockedCount = 0,
                    bool showDownloadsCard = false,
-                   bool showBlockedCard = false,
-                   const QString &blockedCounterMode = QStringLiteral("session"),
                    const QString &managedBackgroundCapability = QString{},
                    NewTabTransport transport = NewTabTransport::Legacy);
 QString incognitoNewTabHtml(const QString &defaultEngine);
 QString newTabTopSitesUpdateScript(const QJsonArray &frequentSites,
                                    const QJsonArray &bookmarks);
-QString newTabProtectionStatsUpdateScript(quint64 totalBlockedCount,
-                                          int recentDownloadCount = 0,
-                                          qint64 sessionBlockedCount = -1);
-QString newTabCardSettingsUpdateScript(bool showDownloadsCard,
-                                       bool showBlockedCard,
-                                       const QString &blockedCounterMode);
+QString newTabDownloadCountScript(int count);
+QString newTabCardSettingsUpdateScript(bool showDownloadsCard);
+
+struct NewTabCardSettings {
+  bool showDownloads = true;
+};
+NewTabCardSettings storedNewTabCardSettings();
+void storeNewTabCardSettings(const NewTabCardSettings &settings);
+// A New Tab customization value kept by DaliNira for the selected engine
+// (the page's own storage is not available on every engine). Only known keys
+// with valid values are stored; frequentPanelOpacity/frequentIconOpacity are
+// the same values as Settings › Appearance.
+bool storeNewTabVisualSetting(const QString &key, const QString &value);
+// The stored values of those keys (opacities excluded: the appearance
+// config sends them as panelOpacity/iconOpacity), typed, only those set.
+QJsonObject storedNewTabVisualSettings();
 QString newTabBackgroundStateUpdateScript(bool available, quint64 revision);
 QString newTabBackgroundResultScript(bool ok, const QString &message,
                                      bool available, quint64 revision,
                                      bool selectCustom);
-QString strictBlockWarningHtml(const QString &domain, const QString &targetUrl);
-QUrl validatedStrictBlockTarget(const QString &domain, const QString &targetUrl);
-bool isAuthorizedStrictBlockBypass(const QUrl &requestUrl, const QUrl &initiator);
 QString adultBlockedWarningHtml();

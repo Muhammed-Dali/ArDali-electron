@@ -27,7 +27,7 @@ enum class ShortcutStatus {
   MultipleChords,    // "Ctrl+K, Ctrl+T": only single key combinations
   ModifierOnly,      // Ctrl+Shift with no regular key
   MissingModifier,   // a plain or Shift-only key would break typing
-  MetaModifier,      // Super/Meta belongs to the desktop (and WebKit drops it)
+  MetaModifier,      // Super/Meta belongs to the desktop
   AltGraph,          // Ctrl+Alt types characters (AltGr) on many keyboard layouts
   Reserved,          // text editing and window-manager keys stay with the focus widget
   InvalidKey,

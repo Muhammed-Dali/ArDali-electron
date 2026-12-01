@@ -168,7 +168,7 @@ void testSleepReleasesAndWakeMeasuresAgain() {
   assert(dalinira::describeTabResources(sleptShared).memory == QStringLiteral("Bellek kullanımı: boşaltıldı"));
   // Waking with no process reported yet: measuring, not a stale value.
   const TabResourceSnapshot starting = model.snapshot(a, {tab(a, 0, TabLifecycleState::Active, true)});
-  assert(starting.memory == TabMemoryAttribution::Unavailable);
+  assert(starting.memory == TabMemoryAttribution::Loading);
   assert(dalinira::describeTabResources(starting).memory == QStringLiteral("Bellek kullanımı: ölçülüyor…"));
   std::cout << "  -> PASS: \"" << text.memory.toStdString() << "\"\n";
 }
@@ -210,6 +210,32 @@ void testCpuOnlyForDedicatedProcesses() {
   std::cout << "  -> PASS: \"" << text.cpu.toStdString() << "\"\n";
 }
 
+void testMissingMeasurementsSettleAndRecover() {
+  FakeSystem system;
+  auto model = system.model();
+  const QUuid a = QUuid::createUuid(), b = QUuid::createUuid();
+  assert(model.snapshot(a, {tab(a, 0)}).memory == TabMemoryAttribution::Loading);
+  system.nowMs += 4999;
+  assert(model.snapshot(a, {tab(a, 0)}).memory == TabMemoryAttribution::Loading);
+  ++system.nowMs;
+  auto unavailable = model.snapshot(a, {tab(a, 0)});
+  assert(unavailable.memory == TabMemoryAttribution::Unavailable);
+  assert(dalinira::describeTabResources(unavailable).memory == QStringLiteral("Bellek kullanımı: kullanılamıyor"));
+  // A reported but unreadable process must not reset the failure deadline.
+  assert(model.snapshot(a, {tab(a, 99)}).memory == TabMemoryAttribution::Unavailable);
+  system.setProcess(99, 128);
+  assert(model.snapshot(a, {tab(a, 99)}).tabMemoryBytes == 128 * kMiB);
+  // Process swap: never reuse the previous process's measurement.
+  assert(model.snapshot(a, {tab(a, 100), tab(b, 99)}).tabMemoryBytes == -1);
+  system.nowMs += 5000;
+  assert(model.snapshot(a, {tab(a, 100), tab(b, 99)}).memory == TabMemoryAttribution::Unavailable);
+  assert(model.snapshot(b, {tab(a, 100), tab(b, 99)}).tabMemoryBytes == 128 * kMiB);
+  // Closing removes the failed tab's state; a different tab gets its grace.
+  model.snapshot(b, {tab(b, 99)});
+  assert(model.snapshot(a, {tab(a, 100)}).memory == TabMemoryAttribution::Loading);
+  std::cout << "  -> PASS: bounded loading, unavailable, recovery, swaps and closure\n";
+}
+
 void testWindowFlagsAndFlickerAttributes() {
   std::cout << "[TEST] Hover card window flags...\n";
   TabHoverCard card;
@@ -226,7 +252,7 @@ void testDomainExtraction() {
   std::cout << "[TEST] Domain extraction...\n";
   assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("dalinira://newtab"))) == QStringLiteral("DaliNiraBrowser"));
   assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("dalinira://settings"))) == QStringLiteral("Ayarlar"));
-  assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("dalinira://passwords"))) == QStringLiteral("Şifre Yöneticisi"));
+  assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("dalinira://passwords"))) == QStringLiteral("Lang Password"));
   assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("dalinira://downloads"))) == QStringLiteral("İndirmeler"));
   assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("https://www.google.com/search?q=test"))) == QStringLiteral("google.com"));
   assert(TabHoverCard::extractDomain(QUrl(QStringLiteral("https://github.com/openai"))) == QStringLiteral("github.com"));
@@ -393,6 +419,7 @@ int main(int argc, char *argv[]) {
   testSleepReleasesAndWakeMeasuresAgain();
   testLightSleepKeepsMemoryAndIsNamedSo();
   testCpuOnlyForDedicatedProcesses();
+  testMissingMeasurementsSettleAndRecover();
   testWindowFlagsAndFlickerAttributes();
   testDomainExtraction();
   testCardRendersTheSharedModelAndFollowsIt();

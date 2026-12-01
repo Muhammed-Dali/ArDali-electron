@@ -2,14 +2,12 @@
 
 #include <QWidget>
 #include <QList>
-#include <memory>
 
 class QStackedWidget;
+class QScrollArea;
 class QPushButton;
 class QLabel;
-class QHBoxLayout;
 class QPropertyAnimation;
-class QParallelAnimationGroup;
 
 namespace dalinira::onboarding {
 
@@ -53,6 +51,10 @@ class OnboardingView final : public QWidget {
   void goToNextStep();
   void goToPreviousStep();
 
+  void showAboutPage();
+  void hideAboutPage();
+  bool isAboutPageVisible() const;
+
   void complete();
   void skip();
 
@@ -65,17 +67,38 @@ class OnboardingView final : public QWidget {
   void resizeEvent(QResizeEvent *event) override;
 
  private:
+  struct AboutItemWidgets {
+    QLabel *title = nullptr;
+    QLabel *desc = nullptr;
+    QString titleKey;
+    QString descKey;
+  };
+
   void setupUi();
+  QWidget *createAboutPage();
+  void retranslateAboutUi();
   void updateNavigationState();
   void animateTransition(QWidget *oldWidget, QWidget *newWidget, TransitionDirection direction);
 
   AuroraWaveBackground *auroraBackground_ = nullptr;
+  QPushButton *aboutBtn_ = nullptr;
+  QStackedWidget *mainStack_ = nullptr;
+  QScrollArea *wizardScroll_ = nullptr;
+  QScrollArea *aboutScroll_ = nullptr;
   QStackedWidget *stepStack_ = nullptr;
-  QWidget *footerBar_ = nullptr;
+
+  QWidget *navContainer_ = nullptr;
   QPushButton *backBtn_ = nullptr;
   QPushButton *skipBtn_ = nullptr;
   QPushButton *nextBtn_ = nullptr;
   QLabel *stepIndicator_ = nullptr;
+
+  // In-wizard About page widgets (excluded from the 5-step flow)
+  QLabel *aboutTitleLabel_ = nullptr;
+  QLabel *aboutVersionLabel_ = nullptr;
+  QLabel *aboutSubtitleLabel_ = nullptr;
+  QList<AboutItemWidgets> aboutItems_;
+  QPushButton *aboutBackBtn_ = nullptr;
 
   QList<OnboardingStep *> steps_;
   int currentStepIndex_ = 0;

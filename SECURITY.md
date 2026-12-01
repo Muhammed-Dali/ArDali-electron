@@ -6,8 +6,8 @@ DaliNira Browser actively maintains and patches the latest stable release line.
 
 | Version | Supported          | Notes |
 | ------- | ------------------ | ----- |
-| 8.0.x   | :white_check_mark: | Current stable branch |
-| < 8.0.0 | :x:                | Unsupported; please update to the latest release |
+| 9.0.x   | :white_check_mark: | Current stable branch |
+| < 9.0.0 | :x:                | Unsupported; please update to the latest release |
 
 ## Security Architecture Overview
 
@@ -15,7 +15,7 @@ DaliNira Browser is engineered with a privacy- and security-first model:
 
 - **Local-Only Encrypted Vault (Schema v3):** Master password key derivation uses PBKDF2-HMAC-SHA256 (600,000 iterations). Records are encrypted with AES-256-GCM (12-byte random IVs, 16-byte authentication tags). No passwords or keys are ever sent to external cloud servers.
 - **Hardware-Bound Key Derivation (`DeviceKeyring`):** Vault wrap keys are bound to the local machine via the Linux FreeDesktop Secret Service (`org.freedesktop.secrets` / `libsecret-1`).
-- **Autofill Script Isolation:** Credential autofill and login detection scripts execute exclusively in isolated `QWebEngineScript::ApplicationWorld`, preventing web page scripts from tampering with or intercepting autofill routines.
+- **Engine Isolation:** Web content runs in Mozilla Gecko's sandboxed content processes inside a separate Gecko host process. DaliNira reaches pages only through fixed, reviewed actors over an authenticated local IPC channel; there is no general script execution. Login-form filling from the vault is not available yet.
 - **Single-Use Fill Tokens:** Autofill requests require single-use, origin-bound random tokens validated on the native C++ side.
 - **Sensitive Memory Protection:** Passwords and keys in RAM are explicitly zero-wiped upon destruction or rejection (`CredentialSecret::wipe()`).
 - **Private Browsing Isolation:** Private windows use isolated ephemeral directories that are strictly separated from persistent profile vaults and history.

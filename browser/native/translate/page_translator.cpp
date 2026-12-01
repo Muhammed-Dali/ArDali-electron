@@ -2,13 +2,14 @@
 #include "language_detector.h"
 #include "translate_service.h"
 #include "translate_engine_script.h"
+#include "page_translation_operation.h"
 #include "engine/engine_view.h"
+#include "engine/engine_backend.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QWebEnginePage>
-#include <QWebEngineScript>
+#include <QUuid>
 #include "i18n/i18n.h"
 
 namespace {
@@ -26,15 +27,10 @@ QVariantMap resultMap(const QVariant &result) {
 }
 }
 
-PageTranslator::PageTranslator(QWebEngineView *view, TranslateService *service, QObject *parent)
-    : QObject(parent ? parent : static_cast<QObject *>(view)), view_(view), service_(service) {
-  if (service_ && !service_->defaultTargetLanguage().isEmpty())
-    targetLanguage_ = service_->defaultTargetLanguage();
-}
-
 PageTranslator::PageTranslator(dalinira::engine::EngineView *view,
                                TranslateService *service, QObject *parent)
-    : QObject(parent ? parent : static_cast<QObject *>(view)), engineView_(view), service_(service) {
+    : QObject(parent ? parent : static_cast<QObject *>(view)), engineView_(view), service_(service),
+      operationClient_(QUuid::createUuid().toString(QUuid::Id128)) {
   if (service_ && !service_->defaultTargetLanguage().isEmpty())
     targetLanguage_ = service_->defaultTargetLanguage();
 }
@@ -69,23 +65,59 @@ void PageTranslator::ensureScriptInjected() {
 }
 
 bool PageTranslator::hasPage() const {
-  return (view_ && view_->page()) || engineView_;
+  return engineView_;
 }
 
 QUrl PageTranslator::pageUrl() const {
-  return view_ ? view_->url() : (engineView_ ? engineView_->url() : QUrl{});
+  return engineView_ ? engineView_->url() : QUrl{};
 }
 
 void PageTranslator::runJavaScript(
     const QString &script, std::function<void(const QVariant &)> callback) {
-  if (view_ && view_->page()) {
-    if (callback) view_->page()->runJavaScript(script, QWebEngineScript::ApplicationWorld, std::move(callback));
-    else view_->page()->runJavaScript(script, QWebEngineScript::ApplicationWorld);
-  } else if (engineView_) {
+  if (engineView_) {
     engineView_->runJavaScript(script, std::move(callback));
   } else if (callback) {
     callback(QVariant{});
   }
+}
+
+void PageTranslator::requestTranslationData(bool extract, std::function<void(const QVariant &)> callback) {
+  requestTranslationOperation(extract ? QStringLiteral("extract") : QStringLiteral("detect"), {}, std::move(callback));
+}
+
+void PageTranslator::requestTranslationOperation(const QString &operation, const QJsonObject &extra,
+                                                 std::function<void(const QVariant &)> callback) {
+  QJsonObject arguments{{QStringLiteral("client"), operationClient_},
+    {QStringLiteral("generation"), qint64(currentGeneration_)}, {QStringLiteral("lang"), targetLanguage_}};
+  for (auto it = extra.begin(); it != extra.end(); ++it) arguments.insert(it.key(), it.value());
+  if (engineView_) {
+    engineView_->requestTranslationOperation(operation, arguments, std::move(callback));
+    return;
+  }
+  ensureScriptInjected();
+  runJavaScript(pageTranslationOperationScript(operation, arguments), std::move(callback));
+}
+
+void PageTranslator::pageOperationFailed(uint64_t generation) {
+  if (currentGeneration_ != generation) return;
+  stopDynamicMutationWatcher();
+  state_ = State::Error;
+  lastError_ = I18n::text(QStringLiteral("translate.apply_failed"));
+  QPointer<PageTranslator> guard(this);
+  emit translationFinished(false, lastError_);
+  if (guard && guard->currentGeneration_ == generation) emit stateChanged(state_);
+}
+
+void PageTranslator::finishTranslation(uint64_t generation) {
+  QPointer<PageTranslator> guard(this);
+  requestTranslationOperation(QStringLiteral("observe"), {}, [guard, generation](const QVariant &result) {
+    if (!guard || guard->currentGeneration_ != generation) return;
+    if (!resultMap(result).value(QStringLiteral("ok")).toBool()) { guard->pageOperationFailed(generation); return; }
+    guard->state_ = State::Translated;
+    guard->startDynamicMutationWatcher();
+    emit guard->translationFinished(true, QString());
+    if (guard && guard->currentGeneration_ == generation) emit guard->stateChanged(guard->state_);
+  });
 }
 
 void PageTranslator::detectLanguage() {
@@ -97,15 +129,29 @@ void PageTranslator::detectLanguage() {
     return;
   }
 
-  ensureScriptInjected();
-
   const uint64_t generation = currentGeneration_;
   QPointer<PageTranslator> guardedThis(this);
-  runJavaScript(
-      QStringLiteral("window.__daliniraTranslate ? JSON.stringify(window.__daliniraTranslate.detect()) : null;"),
+  requestTranslationData(false,
       [guardedThis, generation](const QVariant &result) {
         if (!guardedThis || guardedThis->currentGeneration_ != generation) return;
-        if (!result.isValid() || result.isNull()) return;
+        if (!result.isValid() || result.isNull()) {
+          // Automatic detection stays silent; a translation the user asked
+          // for reports why it cannot start instead of doing nothing. A page
+          // operation also returns an invalid value for null/undefined or
+          // script errors.
+          if (guardedThis->pendingManualTarget_.isEmpty()) return;
+          guardedThis->pendingManualTarget_.clear();
+          guardedThis->state_ = State::Error;
+          const auto *backend = guardedThis->engineView_
+              ? dalinira::engine::EngineBackend::backendForType(guardedThis->engineView_->engineType()) : nullptr;
+          const bool unsupported = backend && !backend->supportsCapability(dalinira::engine::EngineCapability::Translation);
+          guardedThis->lastError_ = I18n::text(unsupported ? QStringLiteral("translate.unavailable_engine")
+                                                         : QStringLiteral("translate.extract_failed"));
+          emit guardedThis->translationFinished(false, guardedThis->lastError_);
+          if (guardedThis && guardedThis->currentGeneration_ == generation)
+            emit guardedThis->stateChanged(guardedThis->state_);
+          return;
+        }
 
         const QVariantMap map = resultMap(result);
         const QString htmlLang = map.value(QStringLiteral("htmlLang")).toString();
@@ -150,17 +196,10 @@ void PageTranslator::translatePage(const QString &targetLang) {
   pendingManualTarget_.clear();
   emit stateChanged(state_);
 
-  ensureScriptInjected();
-
   const uint64_t generation = ++currentGeneration_;
   QPointer<PageTranslator> guardedThis(this);
 
-  const QString extractCall = QStringLiteral(
-      "window.__daliniraTranslate ? JSON.stringify(window.__daliniraTranslate.extractNodes(%1)) : null;")
-      .arg(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("lang"), targetLanguage_}}).toJson(QJsonDocument::Compact)));
-
-  runJavaScript(
-      extractCall,
+  requestTranslationData(true,
       [guardedThis, generation](const QVariant &result) {
         if (!guardedThis || guardedThis->currentGeneration_ != generation) return;
         if (!result.isValid() || result.isNull()) {
@@ -191,18 +230,7 @@ void PageTranslator::translatePage(const QString &targetLang) {
 
 void PageTranslator::dispatchTranslationBatches(const QList<BatchItem> &items, uint64_t generation, bool isDynamic) {
   if (items.isEmpty()) {
-    if (!isDynamic) {
-      state_ = State::Translated;
-      if (hasPage()) {
-        const QString startObsCall = QStringLiteral(
-            "window.__daliniraTranslate ? window.__daliniraTranslate.startObserving(%1) : null;")
-            .arg(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("lang"), targetLanguage_}}).toJson(QJsonDocument::Compact)));
-        runJavaScript(startObsCall);
-      }
-      startDynamicMutationWatcher();
-      emit translationFinished(true, QString());
-      emit stateChanged(state_);
-    }
+    if (!isDynamic) finishTranslation(generation);
     return;
   }
 
@@ -265,28 +293,19 @@ void PageTranslator::dispatchTranslationBatches(const QList<BatchItem> &items, u
             updates.append(obj);
           }
 
-          const QString jsCall = QStringLiteral("window.__daliniraTranslate ? window.__daliniraTranslate.applyTranslations(%1) : null;")
-                                     .arg(QString::fromUtf8(QJsonDocument(updates).toJson(QJsonDocument::Compact)));
-
-          guardedThis->runJavaScript(jsCall);
-
-          (*remaining)--;
-          if (*remaining == 0 && !*hasFailed) {
-            if (isDynamic) {
-              guardedThis->isDynamicTranslating_ = false;
-            } else {
-              guardedThis->state_ = State::Translated;
-              if (guardedThis->hasPage()) {
-                const QString startObsCall = QStringLiteral(
-                    "window.__daliniraTranslate ? window.__daliniraTranslate.startObserving(%1) : null;")
-                    .arg(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("lang"), guardedThis->targetLanguage_}}).toJson(QJsonDocument::Compact)));
-                guardedThis->runJavaScript(startObsCall);
+          guardedThis->requestTranslationOperation(QStringLiteral("apply"), {{QStringLiteral("items"), updates}},
+            [guardedThis, remaining, hasFailed, generation, isDynamic](const QVariant &result) {
+              if (!guardedThis || guardedThis->currentGeneration_ != generation || *hasFailed) return;
+              if (!resultMap(result).value(QStringLiteral("ok")).toBool()) {
+                *hasFailed = true;
+                guardedThis->pageOperationFailed(generation);
+                return;
               }
-              guardedThis->startDynamicMutationWatcher();
-              emit guardedThis->translationFinished(true, QString());
-              emit guardedThis->stateChanged(guardedThis->state_);
-            }
-          }
+              if (--*remaining == 0) {
+                if (isDynamic) guardedThis->isDynamicTranslating_ = false;
+                else guardedThis->finishTranslation(generation);
+              }
+            });
         });
   }
 }
@@ -314,8 +333,7 @@ void PageTranslator::processPendingMutations() {
   const uint64_t generation = currentGeneration_;
   QPointer<PageTranslator> guardedThis(this);
 
-  runJavaScript(
-      QStringLiteral("window.__daliniraTranslate ? JSON.stringify(window.__daliniraTranslate.checkPendingMutations()) : null;"),
+  requestTranslationOperation(QStringLiteral("pending"), {},
       [guardedThis, generation](const QVariant &result) {
         if (!guardedThis || guardedThis->currentGeneration_ != generation) return;
         if (!result.isValid() || result.isNull()) return;
@@ -352,18 +370,21 @@ void PageTranslator::handleSpaNavigation(const QUrl &newUrl) {
 void PageTranslator::restoreOriginal() {
   stopDynamicMutationWatcher();
   currentGeneration_++;
-  if (hasPage()) runJavaScript(
-      QStringLiteral("window.__daliniraTranslate ? window.__daliniraTranslate.restoreOriginal() : null;"));
-
-  state_ = State::Detected;
-  emit stateChanged(state_);
+  const auto generation = currentGeneration_;
+  if (!hasPage()) { state_ = State::Detected; emit stateChanged(state_); return; }
+  QPointer<PageTranslator> guard(this);
+  requestTranslationOperation(QStringLiteral("restore"), {}, [guard, generation](const QVariant &result) {
+    if (!guard || guard->currentGeneration_ != generation) return;
+    if (!resultMap(result).value(QStringLiteral("ok")).toBool()) { guard->pageOperationFailed(generation); return; }
+    guard->state_ = State::Detected;
+    emit guard->stateChanged(guard->state_);
+  });
 }
 
 void PageTranslator::reset() {
   stopDynamicMutationWatcher();
   currentGeneration_++;
-  if (hasPage()) runJavaScript(
-      QStringLiteral("window.__daliniraTranslate ? window.__daliniraTranslate.reset() : null;"));
+  if (hasPage()) requestTranslationOperation(QStringLiteral("reset"), {}, [](const QVariant &) {});
   state_ = State::Idle;
   sourceLanguage_.clear();
   targetLanguage_ = service_ && !service_->defaultTargetLanguage().isEmpty()

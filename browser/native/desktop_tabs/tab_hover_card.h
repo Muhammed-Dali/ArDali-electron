@@ -44,6 +44,7 @@ class TabHoverCard final : public QFrame {
 
   void hideCard();
   void refreshCardInfo();
+  void refreshAppearance();
 
   static QString extractDomain(const QUrl &url);
   static QRect boundedCardGeometry(const QRect &globalTabRect, const QSize &cardSize,
@@ -68,6 +69,7 @@ class TabHoverCard final : public QFrame {
   QLabel *memoryBeforeSleepTextLabel_ = nullptr;
   QLabel *cpuTextLabel_ = nullptr;
   QLabel *diagnosticsLabel_ = nullptr;
+  QVector<std::pair<QLabel *, int>> rowIcons_;
 
   QTimer pollTimer_;
   SnapshotProvider snapshotProvider_;

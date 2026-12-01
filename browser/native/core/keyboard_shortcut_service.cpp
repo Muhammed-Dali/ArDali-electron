@@ -87,6 +87,10 @@ QList<ShortcutActionDefinition> buildRegistry() {
              {keys(CTRL | SHIFT | Qt::Key_O)}),
       action("bookmarks.toggle_bar", "history_bookmarks", "shortcuts.action.bookmarks_toggle_bar",
              {keys(CTRL | SHIFT | Qt::Key_B)}),
+      // Keyboard access to the bar (Chrome's and Edge's key); also reveals the
+      // floating bar.
+      action("bookmarks.focus_bar", "history_bookmarks", "shortcuts.action.bookmarks_focus_bar",
+             {keys(ALT | SHIFT | Qt::Key_B)}),
       action("downloads.open", "history_bookmarks", "shortcuts.action.downloads_open", {keys(CTRL | Qt::Key_J)}),
 
       action("zoom.in", "media_display", "shortcuts.action.zoom_in",
@@ -106,8 +110,8 @@ QList<ShortcutActionDefinition> buildRegistry() {
   return registry;
 }
 
-// Keys that belong to the focused text field or to the window manager. A page
-// (Chromium or WebKit), the address bar and Settings inputs keep them even
+// Keys that belong to the focused text field or to the window manager. A page,
+// the address bar and Settings inputs keep them even
 // though browser shortcuts otherwise win over page key handlers.
 const QSet<QKeySequence> &reservedSequences() {
   using Qt::ALT;
@@ -160,7 +164,7 @@ bool isPrintableSymbol(int key) {
 // keyboard-group flags must not make an otherwise equal binding differ; and
 // when Shift only selected a symbol (Ctrl+Shift+= types "+"), the symbol is
 // the key and Shift is not part of the binding. Qt's shortcut map and the
-// WebKit key path both match a typed Ctrl+Shift+= against "Ctrl++".
+// Gecko key path both match a typed Ctrl+Shift+= against "Ctrl++".
 QKeySequence normalized(const QKeySequence &sequence) {
   if (sequence.count() != 1) return sequence;
   int key = sequence[0].key();

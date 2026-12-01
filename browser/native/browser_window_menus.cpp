@@ -1,3 +1,6 @@
+#include "bookmarks/bookmark_visuals.h"
+#include "bookmarks/bookmarks_library.h"
+#include "bookmarks/bookmark_editor.h"
 #include "browser_window.h"
 #include "desktop_tabs/tab_performance_manager.h"
 #include "browser_window_internal.h"
@@ -7,9 +10,12 @@
 #include "desktop_tabs/tab_group_model.h"
 #include "passwords/credential_vault.h"
 #include "passwords/credential_vault_manager.h"
-#include "passwords/credential_autofill_controller.h"
 #include "engine/engine_view.h"
+#include "engine/gecko/gecko_engine_view.h"
+#include "engine/gecko/gecko_backend.h"
+#include "engine/gecko/gecko_session.h"
 #include "i18n/i18n.h"
+#include "layout/bookmark_bar_controller.h"
 
 #include <QAction>
 #include <QApplication>
@@ -28,9 +34,25 @@
 
 using dalinira::i18n::I18n;
 
+namespace {
+// "Show bookmarks bar" is checked where the bar is available: on New Tab in
+// the default mode (as before), on every page when always shown or floating.
+bool bookmarkBarShownHere(bool newTabActive, dalinira::layout::BrowserLayoutMode layout) {
+  using dalinira::layout::BookmarkBarMode;
+  switch (dalinira::layout::currentBookmarkBarMode(layout)) {
+    case BookmarkBarMode::AlwaysShow:
+    case BookmarkBarMode::AutoHideFloating: return true;
+    case BookmarkBarMode::NewTabOnly: return newTabActive;
+    case BookmarkBarMode::Never: return false;
+  }
+  return false;
+}
+}  // namespace
+
 void BrowserWindow::showMainMenu() {
   QMenu menu(this);
   menu.setStyleSheet(QStringLiteral("QMenu{background:#1b232d;color:#e8eef5;border:1px solid #3a4857;border-radius:9px;padding:6px;} QMenu::item{min-height:25px;padding:5px 30px 5px 30px;border-radius:6px;} QMenu::item:selected{background:#2b3947;} QMenu::item:disabled{color:#6f7b87;} QMenu::separator{height:1px;background:#33404d;margin:6px 8px;} QMenu::icon{padding-left:7px;}"));
+  menu.setToolTipsVisible(true);  // why an engine-unsupported item is disabled
 
   QAction *newTab = menu.addAction(BrowserIcons::icon(BrowserIcon::NewTab), I18n::text(QStringLiteral("menu.new_tab")));
   addShortcutHint(newTab, QStringLiteral("tabs.new"));
@@ -43,25 +65,39 @@ void BrowserWindow::showMainMenu() {
   incognito->setToolTip(shortcutTooltip(QStringLiteral("menu.new_incognito_tooltip"), QStringLiteral("window.new_incognito")));
 
   menu.addSeparator();
-  QAction *passwords = menu.addAction(BrowserIcons::icon(BrowserIcon::Password), I18n::text(QStringLiteral("menu.passwords")));
+  QAction *passwords = menu.addAction(BrowserIcons::icon(BrowserIcon::LangPassword), QStringLiteral("Lang Password"));
   QAction *fillPassword = menu.addAction(BrowserIcons::icon(BrowserIcon::Password), I18n::text(QStringLiteral("menu.fill_password")));
-  fillPassword->setEnabled((currentView() != nullptr || currentEngineView() != nullptr) && services_.profileService && services_.profileService->credentialVault() && !services_.profileService->credentialVault()->isLocked());
+  fillPassword->setObjectName(QStringLiteral("fillPasswordAction"));
+  const int currentTabIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  const QUrl actionUrl = currentTabIndex >= 0 ? tabActionUrl(currentTabIndex) : QUrl{};
+  const bool canFillPassword = !isActiveTabTor() && !isIncognito() && currentEngineView() != nullptr &&
+      !currentEngineView()->isPrivateBrowsing() && !currentEngineView()->isLoading() &&
+      !currentEngineView()->documentId().isEmpty() &&
+      !CredentialVault::canonicalHttpsOrigin(actionUrl).isEmpty() &&
+      CredentialVault::canonicalHttpsOrigin(currentEngineView()->url()) ==
+          CredentialVault::canonicalHttpsOrigin(actionUrl) &&
+      services_.profileService && services_.profileService->isPasswordAutofillEnabled() &&
+      services_.profileService->credentialVault() &&
+      services_.profileService->credentialVault()->hasMatchingCredential(actionUrl);
+  enableForEngine(fillPassword, dalinira::engine::EngineCapability::PasswordAutofill, canFillPassword);
   QAction *history = menu.addAction(BrowserIcons::icon(BrowserIcon::History), I18n::text(QStringLiteral("menu.history")));
   addShortcutHint(history, QStringLiteral("history.open"));
 
   QMenu *bookmarksMenu = menu.addMenu(BrowserIcons::icon(BrowserIcon::Bookmark), I18n::text(QStringLiteral("menu.bookmarks")));
-  QAction *toggleBar = bookmarksMenu->addAction(I18n::text(QStringLiteral("menu.bookmarks_bar")));
+  QUrl bookmarkPage = currentTabUrl();
+  if (auto *view = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView())) bookmarkPage = view->documentUrl();
+  const bool savedPage = services_.profileService && services_.profileService->isBookmarked(bookmarkPage);
+  connect(bookmarksMenu->addAction(BookmarkVisuals::icon(savedPage ? BrowserIcon::BookmarkEdit : BrowserIcon::BookmarkAdd), I18n::text(QStringLiteral("library.edit_bookmark"))), &QAction::triggered, this, &BrowserWindow::toggleCurrentBookmark);
+  populateBookmarkLocationsMenu(bookmarksMenu);
+  bookmarksMenu->addSeparator();
+  QAction *toggleBar = bookmarksMenu->addAction(BookmarkVisuals::icon(BrowserIcon::BookmarksToolbar), I18n::text(QStringLiteral("menu.bookmarks_bar")));
   addShortcutHint(toggleBar, QStringLiteral("bookmarks.toggle_bar"));
   toggleBar->setCheckable(true);
-  const QString bmMode = QSettings().value(QStringLiteral("browser/bookmarkBarVisibility"), QStringLiteral("new_tab")).toString();
-  toggleBar->setChecked(bmMode != QLatin1String("never") && isCurrentTabNewTab());
+  toggleBar->setChecked(bookmarkBarShownHere(isCurrentTabNewTab(), currentLayoutMode()));
   connect(toggleBar, &QAction::triggered, this, &BrowserWindow::toggleBookmarkBar);
 
-  QAction *bookmarks = bookmarksMenu->addAction(BrowserIcons::icon(BrowserIcon::Bookmark), I18n::text(QStringLiteral("menu.bookmarks_manager")));
-  addShortcutHint(bookmarks, QStringLiteral("bookmarks.manager"));
-
   bookmarksMenu->addSeparator();
-  QAction *importBookmarksAct = bookmarksMenu->addAction(I18n::text(QStringLiteral("menu.import_bookmarks")));
+  QAction *importBookmarksAct = bookmarksMenu->addAction(BookmarkVisuals::icon(BrowserIcon::BookmarksImport), I18n::text(QStringLiteral("menu.import_bookmarks")));
   connect(importBookmarksAct, &QAction::triggered, this, [this] {
     if (!services_.profileService) return;
     const QString filePath = QFileDialog::getOpenFileName(this,
@@ -69,17 +105,11 @@ void BrowserWindow::showMainMenu() {
         QDir::homePath(),
         I18n::text(QStringLiteral("settings.bookmarks.html_filter")));
     if (filePath.isEmpty()) return;
-    QFile file(filePath);
-    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-      const QString content = QString::fromUtf8(file.readAll());
-      const int count = services_.profileService->importBookmarksFromHtml(content);
-      QMessageBox::information(this,
-          I18n::text(QStringLiteral("bookmarks.import_title")),
-          I18n::text(QStringLiteral("bookmarks.imported_count")).arg(count));
-    }
+    showBookmarksLibrary();
+    bookmarksLibrary_->importFromFile(filePath);
   });
 
-  QAction *exportBookmarksAct = bookmarksMenu->addAction(I18n::text(QStringLiteral("menu.export_bookmarks")));
+  QAction *exportBookmarksAct = bookmarksMenu->addAction(BookmarkVisuals::icon(BrowserIcon::BookmarksExport), I18n::text(QStringLiteral("menu.export_bookmarks")));
   connect(exportBookmarksAct, &QAction::triggered, this, [this] {
     if (!services_.profileService) return;
     const QString filePath = QFileDialog::getSaveFileName(this,
@@ -87,14 +117,8 @@ void BrowserWindow::showMainMenu() {
         QDir::homePath() + QStringLiteral("/bookmarks.html"),
         I18n::text(QStringLiteral("settings.bookmarks.html_filter")));
     if (filePath.isEmpty()) return;
-    QFile file(filePath);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-      const QString html = services_.profileService->exportBookmarksToHtml();
-      file.write(html.toUtf8());
-      QMessageBox::information(this,
-          I18n::text(QStringLiteral("bookmarks.export_title")),
-          I18n::text(QStringLiteral("bookmarks.exported_success")));
-    }
+    showBookmarksLibrary();
+    bookmarksLibrary_->exportToFile(filePath);
   });
 
   QAction *downloads = menu.addAction(BrowserIcons::icon(BrowserIcon::Download), I18n::text(QStringLiteral("menu.downloads")));
@@ -103,10 +127,10 @@ void BrowserWindow::showMainMenu() {
   menu.addSeparator();
   QMenu *zoom = menu.addMenu(BrowserIcons::icon(BrowserIcon::Zoom), I18n::text(QStringLiteral("menu.zoom")));
   QAction *zoomOut = zoom->addAction(QStringLiteral("−"));
-  const qreal curZoom = currentEngineView() ? currentEngineView()->zoomFactor() : (currentView() ? currentView()->zoomFactor() : 1.0);
+  const qreal curZoom = currentEngineView() ? currentEngineView()->zoomFactor() : 1.0;
   QAction *zoomReset = zoom->addAction(QStringLiteral("%%%1").arg(qRound(curZoom * 100.0)));
   QAction *zoomIn = zoom->addAction(QStringLiteral("+"));
-  const bool hasWebContent = (currentView() != nullptr || currentEngineView() != nullptr);
+  const bool hasWebContent = currentEngineView() != nullptr;
   zoomOut->setEnabled(hasWebContent);
   zoomReset->setEnabled(hasWebContent);
   zoomIn->setEnabled(hasWebContent);
@@ -116,12 +140,14 @@ void BrowserWindow::showMainMenu() {
 
   menu.addSeparator();
   QAction *print = menu.addAction(BrowserIcons::icon(BrowserIcon::Print), I18n::text(QStringLiteral("menu.print")));
+  print->setObjectName(QStringLiteral("printPageAction"));
   addShortcutHint(print, QStringLiteral("page.print"));
-  print->setEnabled(hasWebContent);
+  enableForEngine(print, dalinira::engine::EngineCapability::Print, hasWebContent);
   connect(print, &QAction::triggered, this, &BrowserWindow::printCurrentPage);
 
   QAction *printPdf = menu.addAction(I18n::text(QStringLiteral("menu.print_pdf")));
-  printPdf->setEnabled(hasWebContent);
+  printPdf->setObjectName(QStringLiteral("printPdfAction"));
+  enableForEngine(printPdf, dalinira::engine::EngineCapability::PrintToPdf, hasWebContent);
   connect(printPdf, &QAction::triggered, this, &BrowserWindow::printCurrentPageToPdf);
 
   QAction *find = menu.addAction(BrowserIcons::icon(BrowserIcon::Search), I18n::text(QStringLiteral("menu.find_in_page")));
@@ -132,37 +158,75 @@ void BrowserWindow::showMainMenu() {
   QAction *translate = menu.addAction(BrowserIcons::icon(BrowserIcon::Language),
       I18n::text(QStringLiteral("menu.translate_page")));
   translate->setObjectName(QStringLiteral("translatePageAction"));
-  QUrl currentUrl = currentEngineView() ? currentEngineView()->url() : (currentView() ? currentView()->url() : QUrl{});
-  const int currentTabIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  QUrl currentUrl = currentEngineView() ? currentEngineView()->url() : QUrl{};
   if ((currentUrl.isEmpty() || !currentUrl.isValid())
       && currentTabIndex >= 0 && currentTabIndex < tabs_.size()) {
     currentUrl = tabs_[currentTabIndex].url;
   }
-  translate->setEnabled(hasWebContent
+  enableForEngine(translate, dalinira::engine::EngineCapability::Translation, hasWebContent
       && (currentUrl.scheme() == QLatin1String("http") || currentUrl.scheme() == QLatin1String("https")));
   connect(translate, &QAction::triggered, this, &BrowserWindow::showTranslatePopup);
 
   QAction *save = menu.addAction(BrowserIcons::icon(BrowserIcon::Save), I18n::text(QStringLiteral("context.save_page_as")));
+  save->setObjectName(QStringLiteral("savePageAction"));
   addShortcutHint(save, QStringLiteral("page.save"));
-  save->setEnabled(hasWebContent);
+  enableForEngine(save, savePageCapability(), hasWebContent);
   connect(save, &QAction::triggered, this, &BrowserWindow::saveCurrentPage);
 
   QMenu *tools = menu.addMenu(BrowserIcons::icon(BrowserIcon::Tools), I18n::text(QStringLiteral("menu.other_tools")));
   QAction *reader = tools->addAction(I18n::text(QStringLiteral("menu.reader_mode")));
-  reader->setEnabled(hasWebContent && currentUrl.scheme().startsWith(QLatin1String("http")));
+  reader->setEnabled(!isActiveTabTor() && hasWebContent && currentUrl.scheme().startsWith(QLatin1String("http")));
   connect(reader, &QAction::triggered, this, &BrowserWindow::showReaderMode);
   QAction *capture = tools->addAction(I18n::text(QStringLiteral("menu.capture_page")));
-  capture->setEnabled(hasWebContent);
+  capture->setEnabled(!isActiveTabTor() && hasWebContent);
   connect(capture, &QAction::triggered, this, &BrowserWindow::captureVisiblePage);
+
+  QAction *extensionsSettings = tools->addAction(I18n::text(QStringLiteral("settings.category.extensions")));
+  connect(extensionsSettings, &QAction::triggered, this, [this] {
+    showSettings(SettingsPage::Category::Extensions);
+  });
+
+  auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  const QPointer<dalinira::engine::GeckoSession> session(gecko ? gecko->session() : nullptr);
+  if (!isIncognito() && session && session->isUBlockOriginInstalled()) {
+    const QString title = QStringLiteral("uBlock Origin");
+    auto *ubo = tools->addMenu(title);
+    const auto manage = [this, session, title](const QString &operation) {
+      if (!session || !session->isUBlockOriginInstalled()) return;
+      auto *request = session->manageUBlockOrigin(operation);
+      connect(request, &dalinira::engine::GeckoRequest::finished, this, [this, title](const QString &status) {
+        if (status != QLatin1String("completed"))
+          QMessageBox::warning(this, title, I18n::text(QStringLiteral("extensions.manage_failed")));
+      });
+    };
+    const bool disabled = session->isUBlockOriginUserDisabled();
+    auto *toggle = ubo->addAction(I18n::text(QStringLiteral("extensions.enabled")));
+    toggle->setCheckable(true);
+    toggle->setChecked(!disabled);
+    connect(toggle, &QAction::triggered, this, [manage, disabled] {
+      manage(disabled ? QStringLiteral("enable") : QStringLiteral("disable"));
+    });
+    auto *remove = ubo->addAction(I18n::text(QStringLiteral("common.remove")));
+    connect(remove, &QAction::triggered, this, [this, manage, title] {
+      if (QMessageBox::question(this, title, I18n::text(QStringLiteral("extensions.remove_ubo_confirm")),
+                                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+        manage(QStringLiteral("uninstall"));
+    });
+  }
 
   menu.addSeparator();
   QAction *help = menu.addAction(BrowserIcons::icon(BrowserIcon::Help), I18n::text(QStringLiteral("menu.help"))); help->setEnabled(false);
   QAction *audioEffectsAction = menu.addAction(QIcon(QStringLiteral(":/side-widget-icons/sound-effects.svg")), I18n::text(QStringLiteral("menu.audio_effects")));
   QAction *eqPresetsAction = menu.addAction(QIcon(QStringLiteral(":/side-widget-icons/eq-presets.svg")), I18n::text(QStringLiteral("menu.eq_presets")));
+  if (services_.profileService && !isIncognito()) {
+    QAction *webApps = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("webapp.manage.title")));
+    connect(webApps, &QAction::triggered, this, [this] { showSettings(SettingsPage::Category::WebApps); });
+  }
   QAction *settings = menu.addAction(BrowserIcons::icon(BrowserIcon::Settings), I18n::text(QStringLiteral("menu.settings")));
   QAction *quit = menu.addAction(BrowserIcons::icon(BrowserIcon::Exit), I18n::text(QStringLiteral("menu.exit")));
 
-  connect(newTab, &QAction::triggered, this, [this] { addNewTab(); });
+  connect(newTab, &QAction::triggered, this, [this] { openConfiguredNewTab(); });
   connect(newWindow, &QAction::triggered, this, [this] {
     openNewWindow();
   });
@@ -172,7 +236,6 @@ void BrowserWindow::showMainMenu() {
   connect(passwords, &QAction::triggered, this, &BrowserWindow::showPasswords);
   connect(fillPassword, &QAction::triggered, this, &BrowserWindow::fillCurrentPageFromVault);
   connect(history, &QAction::triggered, this, [this] { showSettings(SettingsPage::Category::History); });
-  connect(bookmarks, &QAction::triggered, this, [this] { showSettings(SettingsPage::Category::Bookmarks); });
   connect(downloads, &QAction::triggered, this, [this] { showDownloadsMenu(); });
   connect(zoomOut, &QAction::triggered, this, [this] { changeCurrentZoom(-0.1); });
   connect(zoomReset, &QAction::triggered, this, [this] { setCurrentZoom(1.0); });
@@ -247,11 +310,25 @@ void BrowserWindow::showDownloadsMenu() {
 }
 
 void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos) {
+  closeActiveContentContextMenu();  // one context menu at a time
   if (index < 0 || index >= tabs_.size()) return;
   const auto &tab = tabs_[index];
   const uint64_t tabId = tab.id;
 
   QMenu menu(this);
+  if (tab.isTor) {
+    connect(menu.addAction(I18n::text(QStringLiteral("tor.context_new_tab"))), &QAction::triggered, this,
+            [this] { openTorTab(); });
+    connect(menu.addAction(I18n::text(QStringLiteral("tab.context.reload"))), &QAction::triggered, this,
+            [this, tabId] {
+      const int current = findIndexByTabId(tabId);
+      if (current >= 0 && tabs_[current].engineView) tabs_[current].engineView->reload();
+    });
+    connect(menu.addAction(I18n::text(QStringLiteral("tab.context.close"))), &QAction::triggered, this,
+            [this, tabId] { closeTab(findIndexByTabId(tabId)); });
+    menu.exec(globalPos);
+    return;
+  }
   menu.setStyleSheet(QStringLiteral(
       "QMenu { background-color: #1b232d; color: #e8eef5; border: 1px solid #3a4857; border-radius: 9px; padding: 6px 4px; font-size: 13px; }"
       "QMenu::item { min-height: 25px; padding: 4px 26px 4px 12px; border-radius: 6px; margin: 1px 3px; }"
@@ -264,7 +341,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   // 1. Sağa yeni sekme
   QAction *newTabRight = menu.addAction(BrowserIcons::icon(BrowserIcon::NewTab), I18n::text(QStringLiteral("tab.context.new_tab_right")));
   connect(newTabRight, &QAction::triggered, this, [this, index] {
-    addNewTab(QUrl(QStringLiteral("dalinira://newtab/")), index + 1);
+    openConfiguredNewTab(index + 1);
   });
 
   // 2. Mevcut sekmeyle yeni bölünmüş görünüm
@@ -325,7 +402,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   QAction *moveWindow = menu.addAction(BrowserIcons::icon(BrowserIcon::Window), I18n::text(QStringLiteral("tab.context.move_to_new_window")));
   moveWindow->setEnabled(tabs_.size() > 1 && canMoveTabToAnotherWindow(tabId));
   connect(moveWindow, &QAction::triggered, this, [this, tabId] {
-    auto *newWin = createWindow(services_);
+    auto *newWin = createWindow(services_, this);
     newWin->show();
     transferTabTo(tabId, newWin, 0);
   });
@@ -337,9 +414,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   addShortcutHint(reloadAct, QStringLiteral("navigation.reload"));
   connect(reloadAct, &QAction::triggered, this, [this, tabId] {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].view) {
-      tabs_[idx].view->reload();
-    } else if (idx >= 0 && tabs_[idx].engineView) {
+    if (idx >= 0 && tabs_[idx].engineView) {
       tabs_[idx].engineView->reload();
     }
   });
@@ -349,7 +424,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   connect(duplicateAct, &QAction::triggered, this, [this, tabId] {
     const int idx = findIndexByTabId(tabId);
     if (idx >= 0) {
-      addNewTab(tabs_[idx].url, idx + 1);
+      addNewTab(tabActionUrl(idx), idx + 1);
     }
   });
 
@@ -366,21 +441,24 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   });
 
   // 8. Sitenin sesini kapat / Sitenin sesini aç
-  bool isMuted = tab.view && tab.view->page() && tab.view->page()->isAudioMuted();
+  const bool isMuted = tab.engineView && tab.engineView->isAudioMuted();
   QAction *muteAct = menu.addAction(BrowserIcons::icon(BrowserIcon::Audio),
                                     isMuted
                                         ? I18n::text(QStringLiteral("tab.context.unmute"))
                                         : I18n::text(QStringLiteral("tab.context.mute")));
+  // An engine page that cannot be muted gets no dead item.
+  muteAct->setEnabled(!tab.engineView || tab.engineView->supportsAudioMute());
   connect(muteAct, &QAction::triggered, this, [this, tabId, isMuted] {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].view && tabs_[idx].view->page()) {
-      const bool newMuted = !isMuted;
-      tabs_[idx].view->page()->setAudioMuted(newMuted);
-      tabStrip_->setTabAudible(idx, !newMuted && tabs_[idx].view->page()->recentlyAudible());
+    if (idx < 0) return;
+    const bool newMuted = !isMuted;
+    if (auto *engineView = tabs_[idx].engineView.data()) {
+      engineView->setAudioMuted(newMuted);
+      tabStrip_->setTabAudible(idx, !newMuted && engineView->isAudible());
     }
   });
 
-  // 8b. Uyku / Bellek: the shared tab sleeping actions (both engines).
+  // 8b. Uyku / Bellek: the shared tab sleeping actions.
   QMenu *sleepMenu = menu.addMenu(BrowserIcons::icon(BrowserIcon::Performance),
                                   I18n::text(QStringLiteral("tab.context.sleep_menu")));
   sleepMenu->setStyleSheet(menu.styleSheet());
@@ -388,15 +466,17 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
 
   menu.addSeparator();
 
-  // 9. Okuma listesine sekme ekle
-  QAction *readingListAct = menu.addAction(BrowserIcons::icon(BrowserIcon::Bookmark), I18n::text(QStringLiteral("tab.context.add_to_reading_list")));
-  connect(readingListAct, &QAction::triggered, this, [this, tabId] {
+  const bool bookmarked = services_.profileService && services_.profileService->isBookmarked(tab.url);
+  QAction *bookmarkAct = menu.addAction(BookmarkVisuals::icon(bookmarked ? BrowserIcon::BookmarkEdit : BrowserIcon::BookmarkAdd),
+      I18n::text(QStringLiteral("library.edit_bookmark")));
+  bookmarkAct->setObjectName(QStringLiteral("tabBookmarkAction"));
+  bookmarkAct->setEnabled(tab.url.scheme() == QLatin1String("http") || tab.url.scheme() == QLatin1String("https"));
+  connect(bookmarkAct, &QAction::triggered, this, [this, tabId] {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && services_.profileService) {
-      services_.profileService->toggleBookmark(tabs_[idx].url);
-      updateBookmarkButtonState();
-      renderBookmarks();
-    }
+    if (idx < 0) return;
+    QUrl url = tabs_[idx].url;
+    if (auto *view = qobject_cast<dalinira::engine::GeckoEngineView *>(tabs_[idx].engineView.data())) url = view->documentUrl();
+    editBookmark(url, tabs_[idx].title);
   });
 
   // 10. Cihazıma gönder
@@ -450,252 +530,42 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   menu.exec(globalPos);
 }
 
-// The shortcut items of the bar under the omnibox are this engine's Quick
-// Access (the New Tab shortcuts); only its folders come from the global
-// bookmark library. Editing a shortcut here never changes the other engine's
-// shortcuts or the bookmark library.
+// Bookmark actions never mutate New Tab shortcuts.
 void BrowserWindow::showBookmarkContextMenu(const QUrl &url, const QString &title, const QPoint &globalPos) {
-  const QString engine = currentEngineScope();
-  QMenu menu(this);
-  menu.setStyleSheet(QStringLiteral(
-      "QMenu { background-color: #1b232d; color: #e8eef5; border: 1px solid #3a4857; border-radius: 9px; padding: 6px 4px; font-size: 13px; }"
-      "QMenu::item { min-height: 25px; padding: 4px 26px 4px 12px; border-radius: 6px; margin: 1px 3px; }"
-      "QMenu::item:selected { background-color: #2b3947; color: #ffffff; }"
-      "QMenu::item:disabled { color: #6f7b87; background-color: transparent; }"
-      "QMenu::separator { height: 1px; background-color: #33404d; margin: 5px 8px; }"
-  ));
-
-  const bool hasUrl = url.isValid() && !url.isEmpty();
-
-  if (hasUrl) {
-    // 1. Yeni sekmede aç
-    QAction *newTabAct = menu.addAction(I18n::text(QStringLiteral("bookmark.open_tab")));
-    connect(newTabAct, &QAction::triggered, this, [this, url] {
-      addNewTab(url);
+  closeActiveContentContextMenu();
+  QMenu menu(this); BookmarkVisuals::menu(&menu);
+  if (url.isValid() && !url.isEmpty()) {
+    connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::NewTab), I18n::text(QStringLiteral("bookmark.open_tab"))), &QAction::triggered, this, [this, url] { addNewTab(url); });
+    connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::Window), I18n::text(QStringLiteral("bookmark.open_window"))), &QAction::triggered, this, [this, url] {
+      auto *window = new BrowserWindow(services_); window->placeRelativeTo(this); window->addNewTab(url); window->show();
     });
-
-    // 2. Yeni pencerede aç
-    QAction *newWinAct = menu.addAction(I18n::text(QStringLiteral("bookmark.open_window")));
-    connect(newWinAct, &QAction::triggered, this, [this, url] {
-      openNewWindow(url);
-    });
-
-    // 3. Bölünmüş görünümde aç
-    QAction *splitAct = menu.addAction(I18n::text(QStringLiteral("bookmark.open_split")));
-    splitAct->setEnabled(false);
-
-    // 4. Gizli pencerede aç
-    QAction *incognitoAct = menu.addAction(I18n::text(QStringLiteral("bookmark.open_incognito")));
-    connect(incognitoAct, &QAction::triggered, this, [this, url] {
-      openIncognitoWindow(url);
-    });
-
+    connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::Incognito), I18n::text(QStringLiteral("bookmark.open_incognito"))), &QAction::triggered, this, [this, url] { openIncognitoWindow(url); });
+    connect(menu.addAction(BookmarkVisuals::icon(services_.profileService && services_.profileService->isBookmarked(url) ? BrowserIcon::BookmarkEdit : BrowserIcon::BookmarkAdd), I18n::text(QStringLiteral("library.edit_bookmark"))), &QAction::triggered, this, [this, url, title] { editBookmark(url, title); });
+    connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::Clipboard), I18n::text(QStringLiteral("bookmark.copy"))), &QAction::triggered, this, [url] { QGuiApplication::clipboard()->setText(url.toString()); });
+    connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::Trash), I18n::text(QStringLiteral("bookmark.delete"))), &QAction::triggered, this, [this, url] { if (services_.profileService) services_.profileService->removeBookmark(url); });
     menu.addSeparator();
-
-    // 5. Düzenle...
-    QAction *editAct = menu.addAction(I18n::text(QStringLiteral("bookmark.edit")));
-    connect(editAct, &QAction::triggered, this, [this, url, title, engine] {
-      QInputDialog dlg(this);
-      dlg.setWindowTitle(I18n::text(QStringLiteral("bookmark.edit_dialog_title")));
-      dlg.setLabelText(I18n::text(QStringLiteral("bookmark.url_label")));
-      dlg.setTextValue(url.toString());
-      dlg.setStyleSheet(QStringLiteral(
-          "QDialog { background-color: #1b232d; color: #e8eef5; border: 1px solid #3a4857; border-radius: 8px; }"
-          "QLabel { color: #e8eef5; font-size: 13px; }"
-          "QLineEdit { background: #121820; color: #ffffff; border: 1px solid #3a4857; border-radius: 6px; padding: 6px; font-size: 13px; }"
-          "QPushButton { background: #263342; color: #ffffff; border: 1px solid #3a4857; border-radius: 6px; padding: 6px 14px; font-size: 13px; }"
-          "QPushButton:hover { background: #324458; }"
-      ));
-      if (dlg.exec() == QDialog::Accepted) {
-        const QString newText = dlg.textValue().trimmed();
-        if (!newText.isEmpty()) {
-          const QUrl newUrl = QUrl::fromUserInput(newText);
-          if (newUrl.isValid() && services_.profileService) {
-            services_.profileService->removeQuickAccess(url, engine);
-            services_.profileService->addQuickAccess(newUrl, newUrl == url ? title : QString{}, engine);
-            updateBookmarkButtonState();
-            renderBookmarks();
-          }
-        }
-      }
-    });
-
-    menu.addSeparator();
-
-    // 6. Kes
-    QAction *cutAct = menu.addAction(I18n::text(QStringLiteral("bookmark.cut")));
-    connect(cutAct, &QAction::triggered, this, [this, url, engine] {
-      QGuiApplication::clipboard()->setText(url.toString());
-      if (services_.profileService) {
-        services_.profileService->removeQuickAccess(url, engine);
-        updateBookmarkButtonState();
-        renderBookmarks();
-      }
-    });
-
-    // 7. Kopyala
-    QAction *copyAct = menu.addAction(I18n::text(QStringLiteral("bookmark.copy")));
-    connect(copyAct, &QAction::triggered, this, [url] {
-      QGuiApplication::clipboard()->setText(url.toString());
-    });
   }
-
-  // 8. Yapıştır
-  const QString clipText = QGuiApplication::clipboard()->text().trimmed();
-  const QUrl clipUrl = QUrl::fromUserInput(clipText);
-  const bool canPaste = !clipText.isEmpty() && clipUrl.isValid() &&
-                        (clipUrl.scheme() == QLatin1String("http") || clipUrl.scheme() == QLatin1String("https"));
-  QAction *pasteAct = menu.addAction(I18n::text(QStringLiteral("bookmark.paste")));
-  pasteAct->setEnabled(canPaste);
-  connect(pasteAct, &QAction::triggered, this, [this, clipUrl, engine] {
-    if (services_.profileService && !services_.profileService->isQuickAccess(clipUrl, engine)) {
-      services_.profileService->addQuickAccess(clipUrl, clipUrl.host(), engine);
-      updateBookmarkButtonState();
-      renderBookmarks();
-    }
-  });
-
-  if (hasUrl) {
-    menu.addSeparator();
-
-    // 9. Sil
-    QAction *deleteAct = menu.addAction(I18n::text(QStringLiteral("bookmark.delete")));
-    connect(deleteAct, &QAction::triggered, this, [this, url, engine] {
-      if (services_.profileService) {
-        services_.profileService->removeQuickAccess(url, engine);
-        updateBookmarkButtonState();
-        renderBookmarks();
-      }
-    });
-
-    // 9b. Klasöre taşı...
-    QAction *moveToFolderAct = menu.addAction(I18n::text(QStringLiteral("settings.bookmarks.move_to_folder_button")));
-    connect(moveToFolderAct, &QAction::triggered, this, [this, url, title, engine] {
-      if (!services_.profileService) return;
-      QStringList folderOptions = services_.profileService->bookmarkFolders();
-      folderOptions.prepend(I18n::text(QStringLiteral("bookmark.root_folder")));
-      folderOptions.append(I18n::text(QStringLiteral("bookmark.create_new_folder")));
-      bool ok = false;
-      const QString choice = QInputDialog::getItem(
-          this, I18n::text(QStringLiteral("settings.bookmarks.move_to_folder_title")), I18n::text(QStringLiteral("bookmark.choose_target_folder")), folderOptions, 0, false, &ok);
-      if (ok) {
-        QString targetFolder;
-        if (choice == I18n::text(QStringLiteral("bookmark.create_new_folder"))) {
-          const QString newF = QInputDialog::getText(
-              this, I18n::text(QStringLiteral("bookmark.add_folder_title")), I18n::text(QStringLiteral("bookmark.folder_name_prompt")), QLineEdit::Normal, QString(), &ok);
-          if (ok && !newF.trimmed().isEmpty()) {
-            targetFolder = newF.trimmed();
-          } else {
-            return;
-          }
-        } else if (choice != I18n::text(QStringLiteral("bookmark.root_folder"))) {
-          targetFolder = choice;
-        }
-        // Files the page in the (global) bookmark library. A shortcut moved into
-        // a folder leaves this engine's shortcut row; the other engine's row
-        // is untouched.
-        if (services_.profileService->isBookmarked(url)) {
-          services_.profileService->moveBookmarkToFolder(url, targetFolder);
-        } else {
-          services_.profileService->addBookmark(url, title, targetFolder);
-        }
-        if (!targetFolder.isEmpty()) services_.profileService->removeQuickAccess(url, engine);
-        updateBookmarkButtonState();
-        renderBookmarks();
-      }
-    });
-  }
-
-  menu.addSeparator();
-
-  // 10. Sayfa ekle...
-  QAction *addPageAct = menu.addAction(I18n::text(QStringLiteral("bookmark.add_page")));
-  connect(addPageAct, &QAction::triggered, this, [this, engine] {
-    QInputDialog dlg(this);
-    dlg.setWindowTitle(I18n::text(QStringLiteral("bookmark.add_page_title")));
-    dlg.setLabelText(I18n::text(QStringLiteral("bookmark.url_label")));
-    const QUrl cur = currentEngineView() ? currentEngineView()->url() : (currentView() ? currentView()->url() : QUrl{});
-    dlg.setTextValue(cur.isValid() && !isNewTabUrl(cur) ? cur.toString() : QStringLiteral("https://"));
-    dlg.setStyleSheet(QStringLiteral(
-        "QDialog { background-color: #1b232d; color: #e8eef5; border: 1px solid #3a4857; border-radius: 8px; }"
-        "QLabel { color: #e8eef5; font-size: 13px; }"
-        "QLineEdit { background: #121820; color: #ffffff; border: 1px solid #3a4857; border-radius: 6px; padding: 6px; font-size: 13px; }"
-        "QPushButton { background: #263342; color: #ffffff; border: 1px solid #3a4857; border-radius: 6px; padding: 6px 14px; font-size: 13px; }"
-        "QPushButton:hover { background: #324458; }"
-    ));
-    if (dlg.exec() == QDialog::Accepted) {
-      const QString newText = dlg.textValue().trimmed();
-      if (!newText.isEmpty()) {
-        const QUrl newUrl = QUrl::fromUserInput(newText);
-        if (newUrl.isValid() && (newUrl.scheme() == QLatin1String("http") || newUrl.scheme() == QLatin1String("https"))) {
-          if (services_.profileService && !services_.profileService->isQuickAccess(newUrl, engine)) {
-            services_.profileService->addQuickAccess(newUrl, QString{}, engine);
-            updateBookmarkButtonState();
-            renderBookmarks();
-          }
-        }
-      }
-    }
-  });
-
-  // 11. Klasör ekle...
-  QAction *addFolderAct = menu.addAction(I18n::text(QStringLiteral("bookmark.add_folder")));
-  connect(addFolderAct, &QAction::triggered, this, [this] {
+  connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::BookmarkAdd), I18n::text(QStringLiteral("library.new_bookmark"))), &QAction::triggered, this, [this] { editBookmark(QUrl{}); });
+  connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::Folder), I18n::text(QStringLiteral("library.new_folder"))), &QAction::triggered, this, [this] {
+    if (!services_.profileService) return;
     bool ok = false;
-    const QString folderName = QInputDialog::getText(
-        this,
-        I18n::text(QStringLiteral("bookmark.add_folder_title")),
-        I18n::text(QStringLiteral("bookmark.folder_name_prompt")),
-        QLineEdit::Normal,
-        QString(),
-        &ok);
-    if (ok && !folderName.trimmed().isEmpty() && services_.profileService) {
-      services_.profileService->createBookmarkFolder(folderName.trimmed());
-      renderBookmarks();
+    const auto name = QInputDialog::getText(this, I18n::text(QStringLiteral("library.new_folder")), I18n::text(QStringLiteral("library.name")), QLineEdit::Normal, {}, &ok).trimmed();
+    if (ok && !name.isEmpty() && !name.contains('/')) services_.profileService->createBookmarkFolder(QStringLiteral("toolbar/") + name);
+  });
+  auto *visibility = menu.addMenu(BookmarkVisuals::icon(BrowserIcon::BookmarksToolbar), I18n::text(QStringLiteral("menu.bookmarks_bar")));
+  BookmarkVisuals::menu(visibility);
+  using namespace dalinira::layout;
+  for (auto mode : {BookmarkBarMode::AlwaysShow, BookmarkBarMode::NewTabOnly, BookmarkBarMode::AutoHideFloating, BookmarkBarMode::Never}) {
+    QString key;
+    switch (mode) {
+      case BookmarkBarMode::AlwaysShow: key = QStringLiteral("settings.appearance.bookmarks_bar_always"); break;
+      case BookmarkBarMode::NewTabOnly: key = QStringLiteral("settings.appearance.bookmarks_bar_new_tab"); break;
+      case BookmarkBarMode::AutoHideFloating: key = QStringLiteral("settings.appearance.bookmarks_bar_floating"); break;
+      case BookmarkBarMode::Never: key = QStringLiteral("settings.appearance.bookmarks_bar_never"); break;
     }
-  });
-
-  menu.addSeparator();
-
-  // 12. Yer işareti yöneticisini aç
-  QAction *managerAct = menu.addAction(I18n::text(QStringLiteral("bookmark.open_manager")));
-  connect(managerAct, &QAction::triggered, this, [this] {
-    showSettings(SettingsPage::Category::Bookmarks);
-  });
-
-  // 13. Uygulamalar kısayolunu göster
-  QAction *appsShortcutAct = menu.addAction(I18n::text(QStringLiteral("bookmark.show_apps_shortcut")));
-  appsShortcutAct->setCheckable(true);
-  const bool showApps = QSettings().value(QStringLiteral("browser/showAppsShortcut"), false).toBool();
-  appsShortcutAct->setChecked(showApps);
-  connect(appsShortcutAct, &QAction::toggled, this, [](bool checked) {
-    QSettings settings;
-    settings.setValue(QStringLiteral("browser/showAppsShortcut"), checked);
-    settings.sync();
-  });
-
-  // 14. Sekme gruplarını göster
-  QAction *tabGroupsAct = menu.addAction(I18n::text(QStringLiteral("bookmark.show_tab_groups")));
-  tabGroupsAct->setCheckable(true);
-  const bool showGroups = QSettings().value(QStringLiteral("browser/showTabGroupsOnBookmarkBar"), true).toBool();
-  tabGroupsAct->setChecked(showGroups);
-  connect(tabGroupsAct, &QAction::toggled, this, [this](bool checked) {
-    QSettings settings;
-    settings.setValue(QStringLiteral("browser/showTabGroupsOnBookmarkBar"), checked);
-    settings.sync();
-    if (appsBtn_) {
-      appsBtn_->setVisible(checked);
-    }
-  });
-
-  // 15. Yer işaretleri çubuğunu göster
-  QAction *toggleBarAct = menu.addAction(I18n::text(QStringLiteral("bookmark.show_bar")));
-  toggleBarAct->setCheckable(true);
-  const QString bmMode = QSettings().value(QStringLiteral("browser/bookmarkBarVisibility"), QStringLiteral("new_tab")).toString();
-  const bool barVisible = (bmMode != QLatin1String("never") && isCurrentTabNewTab());
-  toggleBarAct->setChecked(barVisible);
-  connect(toggleBarAct, &QAction::triggered, this, &BrowserWindow::toggleBookmarkBar);
-
+    auto *action = visibility->addAction(I18n::text(key)); action->setCheckable(true); action->setChecked(currentBookmarkBarMode(currentLayoutMode()) == mode);
+    connect(action, &QAction::triggered, this, [mode] { setPersistedBookmarkBarMode(mode); applyBookmarkBarModeToAllWindows(); });
+  }
   menu.exec(globalPos);
 }
 

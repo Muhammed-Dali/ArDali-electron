@@ -61,8 +61,8 @@ class TabStripAnimator : public QObject {
   // Retrieves the current interpolated rect for tab index
   QRect currentVisualRect(int index, const QRect &fallback = QRect()) const;
 
-  // Opacity is animated with a newly inserted slot, matching Chromium's
-  // add/remove transition without making paint code own another timer.
+  // Opacity is animated with a newly inserted slot, as a desktop browser's
+  // add/remove transition, without making paint code own another timer.
   qreal currentOpacity(int index) const;
 
   // Keeps a removed tab's last pixels alive independently of the logical

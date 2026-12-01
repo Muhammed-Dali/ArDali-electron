@@ -16,7 +16,7 @@ BrowserPolicy BrowserPolicy::load(const QString &path, QString *error) {
   const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
   const QJsonObject root = document.object();
   if (parseError.error != QJsonParseError::NoError || root.value("version").toInt() != 1
-      || root.value("engine").toString() != QStringLiteral("chromium")) {
+      || root.value("engine").toString() != QStringLiteral("gecko")) {
     if (error) *error = QStringLiteral("Invalid DALI browser policy: %1").arg(parseError.errorString());
     return policy;
   }
@@ -36,7 +36,7 @@ bool BrowserPolicy::allowsNavigation(const QUrl &url) const {
   if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) return true;
   if (scheme != QStringLiteral("dalinira")) return false;
   const QString host = url.host().toLower();
-  return host == QStringLiteral("newtab") || host == QStringLiteral("bypass-strictblock")
+  return host == QStringLiteral("newtab")
       || host == QStringLiteral("blocked");
 }
 

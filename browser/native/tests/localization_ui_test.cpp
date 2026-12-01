@@ -8,23 +8,28 @@
 #include "audio/audio_effects_page.h"
 #include "audio/web_audio_effects_controller.h"
 #include "browser_profile_service.h"
+#include "core/engine_ui_profile.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 #include "i18n/widget_i18n.h"
 #include "newtab/new_tab_html.h"
 #include "settings_page.h"
 #include "tab_manager.h"
+#include "tor/tor_browser_service.h"
+#include "tor/tor_ui_widgets.h"
 #include "translate/language_detector.h"
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QComboBox>
+#include <QFrame>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -162,6 +167,11 @@ int main(int argc, char **argv) {
   AudioEffectsPage audioPage(&audioController);
   audioPage.resize(1100, 800);
   audioPage.show();
+  dalinira::tor::TorBrowserService torService;
+  dalinira::tor::TorToolbarButton torButton(&torService);
+  dalinira::tor::TorTabBanner torBanner(&torService);
+  torButton.show();
+  torBanner.show();
   QApplication::processEvents();
 
   using Category = SettingsPage::Category;
@@ -180,23 +190,25 @@ int main(int argc, char **argv) {
        {QStringLiteral("settings.performance.tab_sleep_card"), QStringLiteral("settings.performance.sleep_media_tabs"),
         QStringLiteral("settings.performance.never_sleep_card")}},
       {Category::Content, "settings.category.content",
-       {QStringLiteral("settings.content.block_cookies")}},
+       {QStringLiteral("settings.privacy.permissions_card"), QStringLiteral("settings.site.location"),
+        QStringLiteral("settings.site.autoplay")}},
       {Category::Privacy, "settings.category.privacy",
-       {QStringLiteral("settings.privacy.permissions_card"), QStringLiteral("settings.privacy.cookies_and_site_data"),
-        QStringLiteral("settings.privacy.secure_dns_card"), QStringLiteral("settings.privacy.adult_content_protection")}},
-      {Category::Blocker, "settings.category.blocker",
-       {QStringLiteral("settings.blocker.card"), QStringLiteral("settings.blocker.toolbar_counter")}},
+       {QStringLiteral("settings.privacy.hero_title"), QStringLiteral("settings.privacy.etp_card"),
+        QStringLiteral("settings.privacy.cookies_data_card"), QStringLiteral("settings.privacy.manage_site_data_title"),
+        QStringLiteral("settings.privacy.clear_data_title"), QStringLiteral("settings.privacy.https_security_card"),
+        QStringLiteral("settings.privacy.adult_content_protection")}},
       {Category::Search, "settings.category.search",
        {QStringLiteral("settings.search.default_engine"), QStringLiteral("settings.search.suggestions")}},
       {Category::Passwords, "settings.category.passwords",
        {QStringLiteral("settings.passwords.open_manager")}},
+      {Category::Extensions, "settings.category.extensions",
+       {QStringLiteral("settings.extensions.installed_card"), QStringLiteral("settings.extensions.policy_signing_title"),
+        QStringLiteral("settings.extensions.policy_curated_title")}},
       {Category::Languages, "settings.category.languages",
        {QStringLiteral("settings.languages.preferred"), QStringLiteral("settings.languages.spellcheck"),
         QStringLiteral("settings.languages.use_dalinira_translate")}},
       {Category::Downloads, "settings.category.downloads",
        {QStringLiteral("settings.downloads.location"), QStringLiteral("settings.downloads.ask_location")}},
-      {Category::Bookmarks, "settings.category.bookmarks",
-       {QStringLiteral("settings.bookmarks.bar_card"), QStringLiteral("settings.bookmarks.column_name")}},
       {Category::History, "settings.category.history",
        {QStringLiteral("settings.history.recent_card"), QStringLiteral("settings.history.search_placeholder")}},
       {Category::Accessibility, "settings.category.accessibility",
@@ -209,7 +221,7 @@ int main(int argc, char **argv) {
         QStringLiteral("shortcuts.action.tabs_new"), QStringLiteral("shortcuts.action.tabs_select_1"),
         QStringLiteral("shortcuts.action.zoom_in")}},
       {Category::System, "settings.category.system",
-       {QStringLiteral("settings.system.engine_card"), QStringLiteral("settings.system.apply_restart")}},
+       {QStringLiteral("settings.system.runtime_card"), QStringLiteral("settings.system.security_policy")}},
       {Category::Listening, "settings.category.listening",
        {QStringLiteral("pulse.sensitivity"), QStringLiteral("pulse.stop_on_found")}},
       {Category::Reset, "settings.category.reset",
@@ -258,14 +270,34 @@ int main(int argc, char **argv) {
                   .arg(language, key, lm.translateIn(language, key)));
       }
     }
+    check(!page.findChild<QComboBox *>(QStringLiteral("settings-browser-engine")) &&
+              !page.findChild<QAbstractButton *>(QStringLiteral("settings-engine-restart")),
+          language + QStringLiteral(": retired engine controls absent"));
     for (const QString &key : audioKeys) {
       check(showsText(&audioPage, lm.translateIn(language, key)),
             QStringLiteral("%1: audio control %2").arg(language, key));
     }
 
+    // Tor UI widgets: toolbar tooltip, control popup, tab banner live retranslation + LTR.
+    check(!torButton.isRightToLeft() && !torButton.popup()->isRightToLeft() && !torBanner.isRightToLeft(),
+          QStringLiteral("%1: Tor widgets keep LTR layout").arg(language));
+    check(torButton.toolTip() == lm.translateIn(language, QStringLiteral("tor.toolbar_tooltip")),
+          QStringLiteral("%1: Tor toolbar tooltip").arg(language));
+    for (const char *key : {"tor.network_title", "tor.enable_mode", "tor.new_identity", "tor.new_tor_tab",
+                            "tor.summary_disabled", "tor.anonymity_notice", "tor.state.disabled"}) {
+      check(showsText(torButton.popup(), lm.translateIn(language, QString::fromLatin1(key))),
+            QStringLiteral("%1: Tor popup %2").arg(language, QString::fromLatin1(key)));
+    }
+    for (const char *key : {"tor.banner_badge", "tor.banner_notice", "tor.new_identity"}) {
+      check(showsText(&torBanner, lm.translateIn(language, QString::fromLatin1(key))),
+            QStringLiteral("%1: Tor banner %2").arg(language, QString::fromLatin1(key)));
+    }
+
     if (language != QLatin1String("tr")) {
       const QSet<QString> stale = staleTurkish(language);
-      for (QWidget *root : {static_cast<QWidget *>(&page), static_cast<QWidget *>(&audioPage)}) {
+      for (QWidget *root : {static_cast<QWidget *>(&page), static_cast<QWidget *>(&audioPage),
+                            static_cast<QWidget *>(&torButton), static_cast<QWidget *>(torButton.popup()),
+                            static_cast<QWidget *>(&torBanner)}) {
         for (const QString &text : visibleTexts(root)) {
           if (text.startsWith(QLatin1Char('/'))) continue;  // filesystem paths are user data
           check(!stale.contains(text), QStringLiteral("%1: stale Turkish text after live switch: %2")
@@ -284,18 +316,17 @@ int main(int argc, char **argv) {
               == lm.translateIn(language, QStringLiteral("language.name.de")),
           QStringLiteral("%1: language names are localized").arg(language));
 
-    // 3. Shared New Tab (Chromium scheme handler and WebKit both call newTabHtml).
+    // 3. New Tab (the Gecko New Tab page is built by newTabHtml).
     QJsonArray frequent{QJsonObject{{QStringLiteral("name"), QStringLiteral("Example")},
                                     {QStringLiteral("url"), QStringLiteral("https://example.com/")}}};
-    const QString ntp = newTabHtml(QStringLiteral("Google"), frequent, {}, 12, 3, 4, true, true,
-                                   QStringLiteral("all_time"), QStringLiteral("cap"));
+    const QString ntp = newTabHtml(QStringLiteral("Google"), frequent, {}, 3, true, QStringLiteral("cap"));
     const QString langAttr = QStringLiteral("lang=\"%1\" dir=\"ltr\"").arg(language);
     check(ntp.contains(langAttr), QStringLiteral("%1: New Tab declares lang and dir=ltr").arg(language));
     check(!ntp.contains(QLatin1String("dir=\"rtl\"")), QStringLiteral("%1: New Tab never RTL").arg(language));
     check(!ntp.contains(QLatin1String("{{i18n")), QStringLiteral("%1: New Tab tokens resolved").arg(language));
     for (const char *key : {"newtab.customize_title", "newtab.frequent_sites", "newtab.cat_top_sites",
                             "newtab.show_top_sites", "settings.appearance.removed_sites", "common.restore",
-                            "newtab.downloads", "newtab.blocked_items"}) {
+                            "newtab.downloads"}) {
       const QString value = lm.translateIn(language, QString::fromLatin1(key)).toHtmlEscaped();
       check(ntp.contains(value), QStringLiteral("%1: New Tab shows %2").arg(language, QString::fromLatin1(key)));
     }
@@ -320,6 +351,89 @@ int main(int argc, char **argv) {
               QStringLiteral("%1: no Turkish in internal pages").arg(language));
       }
     }
+  }
+
+  // 4. Settings -> Appearance -> Tab Appearance and Styles:
+  //    Only Standart (default) and Modern Capsule remain; legacy values migrate to Standart;
+  //    reset returns to Standart.
+  {
+    dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/tabStyle"));
+    int tabStyleRefreshes = 0;
+    SettingsPage::Hooks styleHooks;
+    styleHooks.searchEngine = [] { return QStringLiteral("Google"); };
+    styleHooks.setSearchEngine = [](const QString &) {};
+    styleHooks.syncNewTabs = [] {};
+    styleHooks.refreshBookmarks = [] {};
+    styleHooks.refreshTabStyle = [&tabStyleRefreshes] { ++tabStyleRefreshes; };
+    styleHooks.performanceManager = [perfManager] { return perfManager; };
+
+    SettingsPage stylePage(&profileService, styleHooks);
+    stylePage.setCategory(Category::Appearance);
+    stylePage.resize(1100, 800);
+    stylePage.show();
+    QApplication::processEvents();
+
+    auto *tabStyleContainer = stylePage.findChild<QWidget *>(QStringLiteral("settings-tab-style-container"));
+    check(tabStyleContainer != nullptr, QStringLiteral("tab style container exists"));
+    if (tabStyleContainer) {
+      const auto cards = tabStyleContainer->findChildren<QFrame *>(QStringLiteral("settings-preview-card"));
+      check(cards.size() == 2, QStringLiteral("exactly 2 tab style cards rendered"));
+      auto *stdRadio = tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-chrome_curved"));
+      auto *pillRadio = tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-floating_pill"));
+      check(stdRadio != nullptr, QStringLiteral("Standart tab style radio exists"));
+      check(pillRadio != nullptr, QStringLiteral("Modern Capsule tab style radio exists"));
+      check(tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-dalinira_signature")) == nullptr,
+            QStringLiteral("removed DaliNira Curved card absent"));
+      check(tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-dalinira_connected")) == nullptr,
+            QStringLiteral("removed DaliNira Connected card absent"));
+      if (cards.size() == 2 && stdRadio && pillRadio) {
+        check(stdRadio->isChecked() && !pillRadio->isChecked(),
+              QStringLiteral("Standart is selected by default on fresh profile"));
+        auto *stdBadge = cards[0]->findChild<QLabel *>(QStringLiteral("settings-mode-badge"));
+        auto *pillBadge = cards[1]->findChild<QLabel *>(QStringLiteral("settings-mode-badge"));
+        check(stdBadge != nullptr && stdBadge->text() == lm.translate(QStringLiteral("common.default")),
+              QStringLiteral("Default badge is on Standart card"));
+        check(pillBadge == nullptr, QStringLiteral("Modern Capsule card has no default badge"));
+
+        // Selecting Modern Capsule applies and persists immediately
+        pillRadio->click();
+        QApplication::processEvents();
+        check(pillRadio->isChecked() && !stdRadio->isChecked(),
+              QStringLiteral("Modern Capsule card becomes selected on click"));
+        check(dalinira::ui_profile::getVisualValue(QStringLiteral("browser/tabStyle")).toString()
+                  == QStringLiteral("floating_pill"),
+              QStringLiteral("Modern Capsule persisted to browser/tabStyle"));
+        check(tabStyleRefreshes == 1, QStringLiteral("refreshTabStyle called on selection"));
+
+        // Reset appearance returns tab style to Standart
+        emit stylePage.appearanceResetRequested();
+        QApplication::processEvents();
+        check(stdRadio->isChecked() && !pillRadio->isChecked(),
+              QStringLiteral("appearance reset selects Standart tab style"));
+        check(dalinira::ui_profile::getVisualValue(QStringLiteral("browser/tabStyle")).toString()
+                  == QStringLiteral("chrome_curved"),
+              QStringLiteral("appearance reset persists Standart tab style"));
+        check(tabStyleRefreshes == 2, QStringLiteral("refreshTabStyle called on appearance reset"));
+      }
+    }
+
+    // Legacy removed values open Settings with Standart selected; Modern Capsule stays selected
+    for (const QString &legacy : {QStringLiteral("dalinira_signature"), QStringLiteral("dalinira_connected")}) {
+      dalinira::ui_profile::setVisualValue(QStringLiteral("browser/tabStyle"), legacy);
+      SettingsPage migratedPage(&profileService, styleHooks);
+      migratedPage.setCategory(Category::Appearance);  // sections are built on first selection
+      auto *stdRadio = migratedPage.findChild<QRadioButton *>(QStringLiteral("settings-tab-style-chrome_curved"));
+      auto *pillRadio = migratedPage.findChild<QRadioButton *>(QStringLiteral("settings-tab-style-floating_pill"));
+      check(stdRadio && pillRadio && stdRadio->isChecked() && !pillRadio->isChecked(),
+            QStringLiteral("legacy value %1 opens Settings with Standart selected").arg(legacy));
+    }
+    dalinira::ui_profile::setVisualValue(QStringLiteral("browser/tabStyle"), QStringLiteral("floating_pill"));
+    SettingsPage pillPage(&profileService, styleHooks);
+    pillPage.setCategory(Category::Appearance);
+    auto *stdRadio = pillPage.findChild<QRadioButton *>(QStringLiteral("settings-tab-style-chrome_curved"));
+    auto *pillRadio = pillPage.findChild<QRadioButton *>(QStringLiteral("settings-tab-style-floating_pill"));
+    check(stdRadio && pillRadio && !stdRadio->isChecked() && pillRadio->isChecked(),
+          QStringLiteral("saved floating_pill opens Settings with Modern Capsule selected"));
   }
 
   if (failures) {

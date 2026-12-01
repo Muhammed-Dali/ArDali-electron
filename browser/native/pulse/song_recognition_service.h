@@ -105,7 +105,7 @@ class SongRecognitionService final : public QObject {
   bool isDuplicate(const SongResult &result) const;
   void rememberResult(const SongResult &result);
 
-  bool startListening(const QString &requestedDeviceId = QString());
+  bool startListening(const QString &requestedDeviceId = QString(), bool allowWebMetadata = true);
   void stopListening();
   QVector<AudioDeviceInfo> refreshDevices();
   void beginDeviceUiUse();
@@ -168,5 +168,6 @@ class SongRecognitionService final : public QObject {
   bool hasActiveResult_ = false;
   SongResult activeResult_;
   int deviceUiConsumerCount_ = 0;
+  bool allowWebMetadata_ = true;
   bool historyPersistenceEnabled_ = true;
 };

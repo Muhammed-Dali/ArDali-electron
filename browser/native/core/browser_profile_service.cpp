@@ -1,8 +1,11 @@
 #include <QNetworkCookie>
+#include "core/proxy_policy.h"
+#include "core/privacy_defaults.h"
 #include "core/application_identity.h"
-#include "core/sign_in_compatibility.h"
 #include "search_suggestion_service.h"
 #include "browser_profile_service.h"
+#include "tor/tor_ipc_guard.h"
+#include <QDateTime>
 #include "engine/engine_backend.h"
 #include "core/engine_ui_profile.h"
 
@@ -17,33 +20,22 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QUrlQuery>
-#include <QWebEngineDownloadRequest>
-#include <QWebEngineCookieStore>
-#include <QWebEnginePage>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-#include <QWebEnginePermission>
-#endif
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-#include <QtWebEngineCore/qwebengineglobalsettings.h>
-#endif
+#include <QPointer>
+#include <QThread>
+#include <QTimer>
+
+#include <memory>
 #include <QRegularExpression>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-#include <QWebEngineClientHints>
-#endif
-#include <QWebEngineProfile>
-#include <QWebEngineScript>
-#include <QWebEngineScriptCollection>
-#include <QWebEngineSettings>
-#include <QWebEngineUrlRequestInfo>
-#include <QWebEngineUrlRequestInterceptor>
+#include <QTextDocumentFragment>
+#include <QTimeZone>
 
 #include <algorithm>
 
 #include "browser_policy.h"
 #include "search_engine_definition.h"
 #include "security_utils.h"
+#include "adult_content_protection.h"
 #include "new_tab_asset_resolver.h"
-#include "new_tab_scheme.h"
 #include "new_tab_background_store.h"
 #include "credential_vault_manager.h"
 #include "downloads/general_download_manager.h"
@@ -51,42 +43,6 @@
 #include "onboarding/onboarding_manager.h"
 
 namespace {
-
-class TrackingParameterInterceptor final : public QWebEngineUrlRequestInterceptor {
- public:
-  explicit TrackingParameterInterceptor(QObject *parent = nullptr) : QWebEngineUrlRequestInterceptor(parent) {}
-
-  void setEnabled(bool enabled) { enabled_ = enabled; }
-
-  void interceptRequest(QWebEngineUrlRequestInfo &info) override {
-    if (!enabled_) return;
-    QUrl url = info.requestUrl();
-    if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))) return;
-    QUrlQuery query(url);
-    static const QStringList trackingKeys = {
-        QStringLiteral("fbclid"), QStringLiteral("gclid"), QStringLiteral("dclid"),
-        QStringLiteral("msclkid"), QStringLiteral("mc_cid"), QStringLiteral("mc_eid"),
-        QStringLiteral("_hsenc"), QStringLiteral("_hsmi")
-    };
-    bool changed = false;
-    for (const QString &key : trackingKeys) {
-      if (query.hasQueryItem(key)) { query.removeAllQueryItems(key); changed = true; }
-    }
-    const auto items = query.queryItems(QUrl::FullyDecoded);
-    for (const auto &[key, value] : items) {
-      Q_UNUSED(value);
-      if (key.startsWith(QStringLiteral("utm_"), Qt::CaseInsensitive)) {
-        query.removeAllQueryItems(key);
-        changed = true;
-      }
-    }
-    if (changed) { url.setQuery(query); info.redirect(url); }
-  }
-
- private:
-  bool enabled_ = true;
-};
-
 
 QString frequentSiteKey(const QUrl &url) {
   QString host = url.host().toLower();
@@ -113,6 +69,16 @@ QString normalizeEngineScope(const QString &engine) {
       dalinira::engine::EngineBackend::selectedEngineType()));
 }
 
+// Builds before per-engine scopes kept the frequent sites and the hidden list
+// unscoped (history/frequentSites, newtab/hiddenFrequentSites), and that
+// engine's Quick Access started from the root bookmarks; all of it belonged to
+// the default engine of that time, whose data Gecko inherits
+// (RetiredEngineMigration). Gecko reads it while it has no scoped value of its
+// own and keeps it in step, so clearing or restoring cannot revive it.
+bool ownsLegacyUnscopedData(const QString &scope) {
+  return scope == QLatin1String("gecko");
+}
+
 QString frequentSitesStorageKey(const QString &engine) {
   return QStringLiteral("newtab/%1/frequentSites").arg(normalizeEngineScope(engine));
 }
@@ -127,39 +93,9 @@ QString quickAccessStorageKey(const QString &engine) {
 
 }  // namespace
 
-#include "dalinira_blocker_service.h"
+#include "site_protection_service.h"
+#include "core/tracker_stats_store.h"
 #include "i18n/i18n.h"
-
-namespace {
-// window.name outlives navigations in a tab, so one site can leave an
-// identifier there for the next. WebKit (and Brave) start a document of
-// another site with an empty name; Chromium only does when it swaps browsing
-// context groups, which link and script navigations do not. This document-
-// start script does it for Chromium. It is a profile script because only
-// those reach a renderer process before its first document (a page script
-// arrives after a cross-site document has already run). Without per-tab
-// state it decides from the document itself: the referrer's site, or no
-// referrer (unknown: cleared, so a no-referrer page cannot carry the name
-// over). A tab's first document keeps the name its opener gave it.
-// Sites: IP addresses exactly, otherwise the registrable domain by the
-// common heuristic (two labels, three under "co.uk"-style ccTLD suffixes).
-QWebEngineScript windowNameIsolationScript() {
-  QWebEngineScript script;
-  script.setName(QStringLiteral("dalinira-window-name-isolation"));
-  script.setInjectionPoint(QWebEngineScript::DocumentCreation);
-  script.setWorldId(QWebEngineScript::MainWorld);
-  script.setRunsOnSubFrames(false);
-  script.setSourceCode(QStringLiteral(R"JS((()=>{try{
-if(!/^https?:$/.test(location.protocol)||!window.name||history.length<2)return;
-const site=h=>{h=String(h).toLowerCase().replace(/\.$/,'');if(/^[\d.]+$/.test(h)||h.includes(':'))return h;
-const p=h.split('.');if(p.length<=2)return h;const n=p[p.length-1].length===2&&p[p.length-2].length<=3?3:2;return p.slice(-n).join('.')};
-let from='';try{from=document.referrer?new URL(document.referrer).hostname:''}catch(_){}
-if(from&&site(from)===site(location.hostname))return;
-window.name='';
-}catch(_){}})();)JS"));
-  return script;
-}
-}  // namespace
 
 BrowserProfileService::BrowserProfileService(const QString &dataDirectory, const BrowserPolicy *policy, QObject *parent, bool privateMode, QNetworkAccessManager *suggestionNetwork)
     : QObject(parent), policy_(policy), privateMode_(privateMode), dataDirectory_(QFileInfo(dataDirectory).absoluteFilePath()),
@@ -167,252 +103,112 @@ BrowserProfileService::BrowserProfileService(const QString &dataDirectory, const
   QDir().mkpath(dataDirectory);
   QFile::setPermissions(dataDirectory_, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
   QFile::setPermissions(dataDirectory_ + QStringLiteral("/browser-preferences.ini"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  // Shared readers take the adult-content switch from this file; a private
+  // window's temporary profile does not replace the user's own.
+  if (!privateMode_) dalinira::core::AdultContentProtectionService::setPreferencesFile(dataDirectory_ + QStringLiteral("/browser-preferences.ini"));
+  // DaliNira's proxy setting ([network] in the same file; private windows follow it).
+  if (!privateMode_) dalinira::network::ProxyPolicy::setPreferencesFile(dataDirectory_ + QStringLiteral("/browser-preferences.ini"));
   sanitizeStoredPersistentUrls();
-  const auto engine = dalinira::engine::EngineBackend::selectedEngineType();
-  const bool isChromium = (engine == dalinira::engine::EngineType::Chromium);
-  // Managed New Tab backgrounds are visual profile data. Preserve Chromium's
-  // existing location and give every other engine an independent store
-  // (<engine>/ui).
-  const QString appearanceDataDirectory = isChromium
-      ? dataDirectory_
-      : QDir(dataDirectory_).filePath(dalinira::engine::engineKey(engine) + QStringLiteral("/ui"));
+  migrateBookmarks();
+  // Managed New Tab backgrounds are visual profile data of the engine
+  // (<engine>/ui; RetiredEngineMigration carries a retired engine's over).
+  const QString appearanceDataDirectory = QDir(dataDirectory_).filePath(
+      dalinira::engine::engineKey(dalinira::engine::EngineBackend::selectedEngineType()) + QStringLiteral("/ui"));
   newTabBackgroundStore_ = std::make_unique<NewTabBackgroundStore>(appearanceDataDirectory);
-  if (isChromium) {
-    profile_ = privateMode ? new QWebEngineProfile(this) : new QWebEngineProfile(QStringLiteral("dalinira-browser"), this);
-    if (!privateMode) {
-      profile_->setPersistentStoragePath(dataDirectory + "/profile");
-      profile_->setCachePath(dataDirectory + "/cache");
-      profile_->setHttpCacheType(QWebEngineProfile::DiskHttpCache);
-      const QString cookiePol = preferences_.value(QStringLiteral("content/cookiePolicy"), QStringLiteral("third_party")).toString();
-      if (cookiePol == QStringLiteral("block_all")) {
-        profile_->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
-      } else {
-        profile_->setPersistentCookiesPolicy(QWebEngineProfile::ForcePersistentCookies);
-      }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-      profile_->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::StoreOnDisk);
-#endif
-    }
-    profile_->setDownloadPath(downloadDirectory());
-    profile_->setSpellCheckEnabled(true);
-    profile_->setSpellCheckLanguages({QStringLiteral("tr-TR"), QStringLiteral("en-US")});
-    auto *settings = profile_->settings();
-    const bool jsEnabled = preferences_.value(QStringLiteral("content/javascriptEnabled"), true).toBool();
-    settings->setAttribute(QWebEngineSettings::JavascriptEnabled, jsEnabled);
-    const bool autoImages = preferences_.value(QStringLiteral("content/autoLoadImages"), true).toBool();
-    settings->setAttribute(QWebEngineSettings::AutoLoadImages, autoImages);
-    const bool popupsAllowed = preferences_.value(QStringLiteral("content/popupsAllowed"), false).toBool();
-    settings->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, popupsAllowed);
-    settings->setAttribute(QWebEngineSettings::AllowWindowActivationFromJavaScript, popupsAllowed);
-    const bool pdfViewer = preferences_.value(QStringLiteral("content/openPdfInBrowser"), true).toBool();
-    settings->setAttribute(QWebEngineSettings::PdfViewerEnabled, pdfViewer);
-    settings->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, false);
-    settings->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
-    settings->setAttribute(QWebEngineSettings::AllowRunningInsecureContent, false);
-    settings->setAttribute(QWebEngineSettings::WebRTCPublicInterfacesOnly, true);
-    settings->setAttribute(QWebEngineSettings::FullScreenSupportEnabled, true);
-    settings->setUnknownUrlSchemePolicy(QWebEngineSettings::DisallowUnknownUrlSchemes);
-    profile_->scripts()->insert(windowNameIsolationScript());
-    // A plain Chromium User-Agent: no "QtWebEngine/x.y" token that only this
-    // embedder sends, and no OS (kernel) version in the client hints. Google
-    // sign-in keeps the engine's own User-Agent (core/sign_in_compatibility.h).
-    dalinira::sign_in_compatibility::setChromiumEngineUserAgent(profile_->httpUserAgent().toUtf8());
-    profile_->setHttpUserAgent(profile_->httpUserAgent().remove(QRegularExpression(QStringLiteral("QtWebEngine/[\\d.]+ "))));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    // Qt 6.8 added client hints control; older Qt sends Chromium's defaults.
-    profile_->clientHints()->setPlatformVersion(QString());
-#endif
-  } else {
-    profile_ = nullptr;
-  }
 
   if (autoRevokeUnusedPermissions()) {
     revokeUnusedPermissionsNow();
   }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  sanitizeStoredPermissions();
-#endif
-
   searchSuggestions_ = new SearchSuggestionService(this, suggestionNetwork);
   searchSuggestions_->setEnabled(!privateMode && QSettings().value(QStringLiteral("browser/searchSuggestionsEnabled"), false).toBool());
-  blockerService_ = new DaliNiraBlockerService(dataDirectory, this);
-  blockerService_->setTrackingParameterStrippingEnabled(stripsTrackingParameters());
-  if (profile_) {
-    // GPC and fingerprinting protection in every Chromium document; the
-    // script follows the blocker settings (exempt sites, the switch).
-    refreshPrivacyShield();
-    connect(blockerService_->settings(), &DaliNiraBlockerSettings::settingsChanged, this,
-            &BrowserProfileService::refreshPrivacyShield);
-  }
+  siteProtection_ = new SiteProtectionService(dataDirectory, this);
+  siteProtection_->setTrackingParameterStrippingEnabled(stripsTrackingParameters());
+  trackerStats_ = new TrackerStatsStore(dataDirectory_, privateMode_, this);
   credentialVault_ = new CredentialVaultManager(dataDirectory, this);
+  if (!privateMode_) {
+    // Off the UI thread and after start-up: the Secret Service can be slow.
+    QTimer::singleShot(15000, this, [this] {
+      if (keyringSweep_) return;
+      CredentialVaultManager *vaults = credentialVault_;
+      keyringSweep_ = QThread::create([vaults] { vaults->sweepOrphanedKeyringItems(); });
+      keyringSweep_->start(QThread::LowestPriority);
+    });
+  }
   translateService_ = new TranslateService(this, nullptr, credentialVault_);
   translateService_->loadPreferences(preferences_);
   applySecureDnsSettings();
-  connect(blockerService_->settings(), &DaliNiraBlockerSettings::settingsChanged, this, &BrowserProfileService::refreshCookieFilter);
-  connect(this, &BrowserProfileService::contentSettingsChanged, this, &BrowserProfileService::refreshCookieFilter);
-  refreshCookieFilter();
-  connect(blockerService_, &DaliNiraBlockerService::siteClosed, this, [this](const QString &host) {
-    const auto policy = blockerService_->sitePolicy(host);
-    if (!blockerService_->settings()->protectionEnabled() || policy.whitelisted || !policy.forgetOnClose) return;
+  // Settings edits and time-driven pause expiry publish the same snapshot.
+  connect(siteProtection_, &SiteProtectionService::privacyPolicyChanged, this, &BrowserProfileService::applyEngineCookiePolicy);
+  connect(this, &BrowserProfileService::contentSettingsChanged, this, &BrowserProfileService::applyEngineCookiePolicy);
+  applyEngineCookiePolicy();
+  connect(siteProtection_, &SiteProtectionService::siteClosed, this, [this](const QString &host) {
+    const auto policy = siteProtection_->settings()->sitePolicy(host);
+    if (!siteProtection_->settings()->protectionEnabled() || policy.whitelisted || !policy.forgetOnClose) return;
     expireSiteDataForHost(host);
   });
-  connect(blockerService_, &DaliNiraBlockerService::temporarySiteDataExpired,
-          this, &BrowserProfileService::expireSiteDataForHost);
-  if (profile_) {
-    connect(blockerService_, &DaliNiraBlockerService::siteOpened, this, [this](const QString &host) { forgetHosts_.remove(host); });
-    connect(profile_->cookieStore(), &QWebEngineCookieStore::cookieAdded, this, [this](const QNetworkCookie &cookie) {
-      QString domain = cookie.domain();
-      if (domain.startsWith(QLatin1Char('.'))) domain.remove(0,1);
-      domain = DaliNiraBlockerSettings::normalizeSiteHost(domain);
-      for (const auto &host : std::as_const(forgetHosts_)) {
-        if (domain == host || domain.endsWith(QLatin1Char('.') + host)) {
-          profile_->cookieStore()->deleteCookie(cookie);
-          break;
-        }
-      }
-      for (int i = 0; i < cookies_.size(); ++i) {
-        if (cookies_[i].name() == cookie.name() && cookies_[i].domain() == cookie.domain() && cookies_[i].path() == cookie.path()) {
-          cookies_.removeAt(i);
-          break;
-        }
-      }
-      cookies_.append(cookie);
-    });
-    connect(profile_->cookieStore(), &QWebEngineCookieStore::cookieRemoved, this, [this](const QNetworkCookie &cookie) {
-      for (int i = 0; i < cookies_.size(); ++i) {
-        if (cookies_[i].name() == cookie.name() && cookies_[i].domain() == cookie.domain() && cookies_[i].path() == cookie.path()) {
-          cookies_.removeAt(i);
-          break;
-        }
-      }
-    });
-    profile_->cookieStore()->loadAllCookies();
-    interceptor_ = blockerService_->requestInterceptor();
-    profile_->setUrlRequestInterceptor(interceptor_);
-    if (DaliNiraBlockerRequestInterceptor::resourceSchemeRegistered())
-      profile_->installUrlSchemeHandler(DaliNiraBlockerRequestInterceptor::resourceScheme(),
-                                        blockerService_->resourceSchemeHandler());
-    if (qEnvironmentVariableIntValue("DALINIRA_FEATURE_DIAGNOSTICS") == 1) {
-      qInfo().noquote() << "[BLOCKER] interceptor attached";
-    }
-
-    const QString newTabAssetsDirectory = resolveNewTabAssetsDirectory(
-        dalinira::application_identity::applicationDirectory());
-    profile_->installUrlSchemeHandler("dalinira", createNewTabSchemeHandler(
-        newTabAssetsDirectory, newTabBackgroundStore_->managedImagePath(),
-        newTabBackgroundStore_->thumbnailPath(), this, this, profile_));
-  }
   generalDownloadManager_ = new GeneralDownloadManager(
       dataDirectory_ + QStringLiteral("/general-downloads.json"), nullptr, this);
   connect(generalDownloadManager_, &GeneralDownloadManager::jobsChanged,
           this, &BrowserProfileService::downloadsChanged);
-  if (profile_) {
-    connect(profile_, &QWebEngineProfile::downloadRequested, this, &BrowserProfileService::handleDownload);
+}
+
+BrowserProfileService::~BrowserProfileService() {
+  if (keyringSweep_) {
+    keyringSweep_->wait();
+    delete keyringSweep_;
   }
 }
 
-BrowserProfileService::~BrowserProfileService() = default;
+void BrowserProfileService::setTorSession(bool enabled) {
+  torSession_ = enabled;
+  if (torSession_ && searchSuggestions_) {
+    searchSuggestions_->setEnabled(false);
+  }
+}
 
-QWebEngineProfile *BrowserProfileService::profile() const { return profile_; }
 QString BrowserProfileService::dataDirectory() const { return dataDirectory_; }
-GeneralDownloadManager *BrowserProfileService::downloadManager() const { return generalDownloadManager_; }
+GeneralDownloadManager *BrowserProfileService::downloadManager() const {
+  if (!dalinira::tor::isQtServiceAllowedForSession(torSession_, dalinira::tor::TorQtService::DirectDownloadManager)) {
+    return nullptr;
+  }
+  return generalDownloadManager_;
+}
 
 NewTabBackgroundStore *BrowserProfileService::newTabBackgroundStore() const { return newTabBackgroundStore_.get(); }
 
-DaliNiraBlockerService *BrowserProfileService::blockerService() const { return blockerService_; }
-CredentialVaultManager *BrowserProfileService::credentialVault() const { return credentialVault_; }
-TranslateService *BrowserProfileService::translateService() const { return translateService_; }
+SiteProtectionService *BrowserProfileService::siteProtection() const { return siteProtection_; }
+TrackerStatsStore *BrowserProfileService::trackerStats() const { return trackerStats_; }
+CredentialVaultManager *BrowserProfileService::credentialVault() const {
+  if (!dalinira::tor::isQtServiceAllowedForSession(torSession_, dalinira::tor::TorQtService::LangPasswordVault)) {
+    return nullptr;
+  }
+  return credentialVault_;
+}
+TranslateService *BrowserProfileService::translateService() const {
+  if (!dalinira::tor::isQtServiceAllowedForSession(torSession_, dalinira::tor::TorQtService::TranslationService)) {
+    return nullptr;
+  }
+  return translateService_;
+}
 
 QString BrowserProfileService::downloadDirectory() const {
+  if (privateMode_ && downloadSettingsSource_) return downloadSettingsSource_->downloadDirectory();
   const QString configured = preferences_.value(QStringLiteral("downloads/directory")).toString();
   if (!configured.isEmpty() && QFileInfo(configured).isDir()) return configured;
   return QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
 }
 
-void BrowserProfileService::handleDownload(QWebEngineDownloadRequest *download) {
-  if (!download || !policy_ || !policy_->allowsDownloadPrompt()) { if (download) download->cancel(); return; }
-  const QString safeFileName = BrowserSecurity::sanitizeDownloadFileName(download->suggestedFileName());
-  const QString suggested = QDir(downloadDirectory()).filePath(safeFileName);
-  const bool ask = preferences_.value(QStringLiteral("downloads/askLocation"), true).toBool();
-  QString target = suggested;
-  if (ask) target = QFileDialog::getSaveFileName(QApplication::activeWindow(), I18n::text(QStringLiteral("downloads.save_download_title")), suggested);
-  if (target.isEmpty()) { download->cancel(); return; }
-  const QFileInfo info(target);
-  if (generalDownloadManager_ && !download->isSavePageDownload()
-      && GeneralDownloadManager::canHandleUrl(download->url())) {
-    GeneralDownloadRequest request;
-    request.sourceEngine = dalinira::engine::EngineType::Chromium;
-    request.url = download->url();
-    request.suggestedFileName = info.fileName();
-    request.targetDirectory = info.absolutePath();
-    request.mimeType = download->mimeType();
-    request.expectedBytes = download->totalBytes();
-    request.connectionCount = 4;
-    request.allowParallel = true;
-    // The native dialog already obtained explicit overwrite consent for this
-    // exact path. The old file remains intact until atomic finalization.
-    request.overwriteExisting = true;
-    request.userAgent = profile_ ? profile_->httpUserAgent().toUtf8() : QByteArray("DaliNira/8.0.2");
-    if (download->page()) {
-      request.referrer = download->page()->url().toEncoded(QUrl::FullyEncoded);
-      request.pageUrl = download->page()->url();
-    }
-    request.isPrivate = profile_ && profile_->isOffTheRecord();
-    const QString host = request.url.host().toLower();
-    const QString path = request.url.path().isEmpty() ? QStringLiteral("/") : request.url.path();
-    for (const QNetworkCookie &cookie : std::as_const(cookies_)) {
-      QString domain = cookie.domain().toLower();
-      if (domain.startsWith(QLatin1Char('.'))) domain.remove(0, 1);
-      const bool domainMatches = host == domain || host.endsWith(QLatin1Char('.') + domain);
-      const bool pathMatches = path.startsWith(cookie.path().isEmpty()
-          ? QStringLiteral("/") : cookie.path());
-      if (domainMatches && pathMatches && (!cookie.isSecure() || request.url.scheme() == QLatin1String("https")))
-        request.cookies.append(cookie);
-    }
-    if (!generalDownloadManager_->enqueue(request).isNull()) {
-      download->cancel();
-      return;
-    }
-  }
-  download->setDownloadDirectory(info.absolutePath());
-  download->setDownloadFileName(info.fileName());
-  // Saving a page needs the live page until the file is written: the tab
-  // must not be put to sleep meanwhile. Other downloads run in the browser
-  // process and do not depend on the tab.
-  if (download->isSavePageDownload() && download->page()) {
-    const QPointer<QWebEnginePage> page(download->page());
-    emit pageSaveActiveChanged(page.data(), true);
-    connect(download, &QWebEngineDownloadRequest::isFinishedChanged, this, [this, page] {
-      if (page) emit pageSaveActiveChanged(page.data(), false);
-    });
-  }
-  download->accept();
-  downloads_.prepend({info.fileName(), info.absoluteFilePath(), I18n::text(QStringLiteral("downloads.state_downloading"))});
-  while (downloads_.size() > 30) downloads_.removeLast();
-  emit downloadsChanged();
-  connect(download, &QWebEngineDownloadRequest::stateChanged, this, [this, path = info.absoluteFilePath()](QWebEngineDownloadRequest::DownloadState state) {
-    for (BrowserDownloadEntry &entry : downloads_) {
-      if (entry.path != path) continue;
-      switch (state) {
-        case QWebEngineDownloadRequest::DownloadCompleted: entry.state = I18n::text(QStringLiteral("downloads.state_completed")); break;
-        case QWebEngineDownloadRequest::DownloadCancelled: entry.state = I18n::text(QStringLiteral("downloads.state_cancelled")); break;
-        case QWebEngineDownloadRequest::DownloadInterrupted: entry.state = I18n::text(QStringLiteral("downloads.state_interrupted")); break;
-        default: entry.state = I18n::text(QStringLiteral("downloads.state_downloading")); break;
-      }
-      emit downloadsChanged();
-      return;
-    }
-  });
-}
-
 void BrowserProfileService::handleDownloadContext(const dalinira::engine::EngineDownloadContext &context) {
+  if (!dalinira::tor::isQtServiceAllowedForSession(torSession_, dalinira::tor::TorQtService::DirectDownloadManager)) {
+    return;
+  }
   if (!context.url.isValid() || !policy_ || !policy_->allowsDownloadPrompt()) return;
 
   const QString rawName = context.suggestedName.isEmpty() ? QFileInfo(context.url.path()).fileName() : context.suggestedName;
   const QString safeFileName = BrowserSecurity::sanitizeDownloadFileName(rawName.isEmpty() ? QStringLiteral("download") : rawName);
   const QString suggested = QDir(downloadDirectory()).filePath(safeFileName);
-  const bool ask = preferences_.value(QStringLiteral("downloads/askLocation"), true).toBool();
+  const bool ask = asksDownloadLocation();
   QString target = suggested;
   if (ask) target = QFileDialog::getSaveFileName(QApplication::activeWindow(), I18n::text(QStringLiteral("downloads.save_download_title")), suggested);
   if (target.isEmpty()) return;
@@ -432,7 +228,7 @@ void BrowserProfileService::handleDownloadContext(const dalinira::engine::Engine
     request.connectionCount = 4;
     request.allowParallel = true;
     request.overwriteExisting = true;
-    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/8.0.2 (WebKit)");
+    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.0.0 (Gecko)");
     request.referrer = context.referrer;
     request.cookies = context.cookies;
     request.isPrivate = context.isPrivate;
@@ -450,7 +246,7 @@ void BrowserProfileService::handleDownloadContext(const dalinira::engine::Engine
 void BrowserProfileService::handleDownloadRequest(const QUrl &url, const QString &suggestedName,
                                                   const QString &mimeType, qint64 totalBytes) {
   dalinira::engine::EngineDownloadContext ctx;
-  ctx.sourceEngine = dalinira::engine::EngineType::WebKit;
+  ctx.sourceEngine = dalinira::engine::EngineType::Gecko;
   ctx.url = url;
   ctx.suggestedName = suggestedName;
   ctx.mimeType = mimeType;
@@ -459,41 +255,40 @@ void BrowserProfileService::handleDownloadRequest(const QUrl &url, const QString
 }
 
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-QString BrowserProfileService::permissionKeyFromType(QWebEnginePermission::PermissionType type) {
+QString BrowserProfileService::permissionKeyFromType(SitePermission::PermissionType type) {
   switch (type) {
-    case QWebEnginePermission::PermissionType::Geolocation: return QStringLiteral("geolocation");
-    case QWebEnginePermission::PermissionType::MediaVideoCapture: return QStringLiteral("camera");
-    case QWebEnginePermission::PermissionType::MediaAudioCapture: return QStringLiteral("microphone");
-    case QWebEnginePermission::PermissionType::MediaAudioVideoCapture: return QStringLiteral("cameraMicrophone");
-    case QWebEnginePermission::PermissionType::Notifications: return QStringLiteral("notifications");
-    case QWebEnginePermission::PermissionType::ClipboardReadWrite: return QStringLiteral("clipboard");
-    case QWebEnginePermission::PermissionType::LocalFontsAccess: return QStringLiteral("localFonts");
-    case QWebEnginePermission::PermissionType::MouseLock: return QStringLiteral("mouseLock");
-    case QWebEnginePermission::PermissionType::DesktopVideoCapture:
-    case QWebEnginePermission::PermissionType::DesktopAudioVideoCapture: return QStringLiteral("screenShare");
+    case SitePermission::PermissionType::Geolocation: return QStringLiteral("geolocation");
+    case SitePermission::PermissionType::MediaVideoCapture: return QStringLiteral("camera");
+    case SitePermission::PermissionType::MediaAudioCapture: return QStringLiteral("microphone");
+    case SitePermission::PermissionType::MediaAudioVideoCapture: return QStringLiteral("cameraMicrophone");
+    case SitePermission::PermissionType::Notifications: return QStringLiteral("notifications");
+    case SitePermission::PermissionType::ClipboardReadWrite: return QStringLiteral("clipboard");
+    case SitePermission::PermissionType::LocalFontsAccess: return QStringLiteral("localFonts");
+    case SitePermission::PermissionType::MouseLock: return QStringLiteral("mouseLock");
+    case SitePermission::PermissionType::DesktopVideoCapture:
+    case SitePermission::PermissionType::DesktopAudioVideoCapture: return QStringLiteral("screenShare");
     default: return {};
   }
 }
 
-QWebEnginePermission::PermissionType BrowserProfileService::permissionTypeFromKey(const QString &key) {
-  if (key == QStringLiteral("geolocation")) return QWebEnginePermission::PermissionType::Geolocation;
-  if (key == QStringLiteral("camera")) return QWebEnginePermission::PermissionType::MediaVideoCapture;
-  if (key == QStringLiteral("microphone")) return QWebEnginePermission::PermissionType::MediaAudioCapture;
-  if (key == QStringLiteral("cameraMicrophone")) return QWebEnginePermission::PermissionType::MediaAudioVideoCapture;
-  if (key == QStringLiteral("notifications")) return QWebEnginePermission::PermissionType::Notifications;
-  if (key == QStringLiteral("clipboard")) return QWebEnginePermission::PermissionType::ClipboardReadWrite;
-  if (key == QStringLiteral("localFonts")) return QWebEnginePermission::PermissionType::LocalFontsAccess;
-  if (key == QStringLiteral("mouseLock")) return QWebEnginePermission::PermissionType::MouseLock;
-  if (key == QStringLiteral("screenShare")) return QWebEnginePermission::PermissionType::DesktopVideoCapture;
-  return QWebEnginePermission::PermissionType::Unsupported;
+SitePermission::PermissionType BrowserProfileService::permissionTypeFromKey(const QString &key) {
+  if (key == QStringLiteral("geolocation")) return SitePermission::PermissionType::Geolocation;
+  if (key == QStringLiteral("camera")) return SitePermission::PermissionType::MediaVideoCapture;
+  if (key == QStringLiteral("microphone")) return SitePermission::PermissionType::MediaAudioCapture;
+  if (key == QStringLiteral("cameraMicrophone")) return SitePermission::PermissionType::MediaAudioVideoCapture;
+  if (key == QStringLiteral("notifications")) return SitePermission::PermissionType::Notifications;
+  if (key == QStringLiteral("clipboard")) return SitePermission::PermissionType::ClipboardReadWrite;
+  if (key == QStringLiteral("localFonts")) return SitePermission::PermissionType::LocalFontsAccess;
+  if (key == QStringLiteral("mouseLock")) return SitePermission::PermissionType::MouseLock;
+  if (key == QStringLiteral("screenShare")) return SitePermission::PermissionType::DesktopVideoCapture;
+  return SitePermission::PermissionType::Unsupported;
 }
 
 BrowserProfileService::OriginPolicyResult BrowserProfileService::evaluatePermissionPolicy(
-    const QUrl &origin, QWebEnginePermission::PermissionType type) const {
-  if (type == QWebEnginePermission::PermissionType::MediaAudioVideoCapture) {
-    const auto camResult = evaluatePermissionPolicy(origin, QWebEnginePermission::PermissionType::MediaVideoCapture);
-    const auto micResult = evaluatePermissionPolicy(origin, QWebEnginePermission::PermissionType::MediaAudioCapture);
+    const QUrl &origin, SitePermission::PermissionType type) const {
+  if (type == SitePermission::PermissionType::MediaAudioVideoCapture) {
+    const auto camResult = evaluatePermissionPolicy(origin, SitePermission::PermissionType::MediaVideoCapture);
+    const auto micResult = evaluatePermissionPolicy(origin, SitePermission::PermissionType::MediaAudioCapture);
     if (camResult == OriginPolicyResult::Deny || micResult == OriginPolicyResult::Deny) {
       return OriginPolicyResult::Deny;
     }
@@ -557,59 +352,6 @@ BrowserProfileService::OriginPolicyResult BrowserProfileService::evaluatePermiss
   return OriginPolicyResult::Prompt;
 }
 
-void BrowserProfileService::sanitizeStoredPermissions() {
-  if (!profile_) return;
-  const auto all = profile_->listAllPermissions();
-  for (const auto &perm : all) {
-    if (!perm.isValid()) continue;
-    const QString permKey = permissionKeyFromType(perm.permissionType());
-    if (permKey.isEmpty()) {
-      perm.reset();
-      continue;
-    }
-    const QString canon = canonicalOrigin(perm.origin());
-    const QString host = perm.origin().host().toLower();
-    const QString disp = perm.origin().toDisplayString();
-    const QStringList allowed = allowedOrigins(permKey);
-    const QStringList denied = deniedOrigins(permKey);
-    bool hasPermanent = false;
-    for (const QString &item : allowed) {
-      if (item.compare(canon, Qt::CaseInsensitive) == 0 ||
-          item.compare(host, Qt::CaseInsensitive) == 0 ||
-          item.compare(disp, Qt::CaseInsensitive) == 0) {
-        hasPermanent = true;
-        break;
-      }
-    }
-    if (!hasPermanent) {
-      for (const QString &item : denied) {
-        if (item.compare(canon, Qt::CaseInsensitive) == 0 ||
-            item.compare(host, Qt::CaseInsensitive) == 0 ||
-            item.compare(disp, Qt::CaseInsensitive) == 0) {
-          hasPermanent = true;
-          break;
-        }
-      }
-    }
-    if (!hasPermanent) {
-      perm.reset();
-    }
-  }
-}
-
-void BrowserProfileService::handlePermission(const QWebEnginePermission &permission) {
-  if (!permission.isValid()) return;
-  if (permission.state() == QWebEnginePermission::State::Granted || permission.state() == QWebEnginePermission::State::Denied) return;
-
-  const OriginPolicyResult result = evaluatePermissionPolicy(permission.origin(), permission.permissionType());
-  if (result == OriginPolicyResult::Allow) {
-    permission.grant();
-  } else if (result == OriginPolicyResult::Deny) {
-    permission.deny();
-  }
-}
-#endif
-
 QString BrowserProfileService::canonicalOrigin(const QUrl &url) {
   if (!url.isValid()) return {};
   const QString scheme = url.scheme().toLower();
@@ -636,7 +378,32 @@ bool BrowserProfileService::isTrustedInternalScheme(const QUrl &url) {
   return url.scheme().toLower() == QLatin1String("dalinira");
 }
 
+namespace {
+// Settings > Third-party cookies > "Allowed sites" is the blocker's per-site
+// cookie policy "allow_all" (the value the shield's selector writes and every
+// engine enforces). The old customPermissions/thirdPartyCookies list was read
+// by no engine; its entries are left in place, unapplied.
+bool isSiteCookieKey(const QString &permissionKey) {
+  return permissionKey == QLatin1String("thirdPartyCookies");
+}
+QString siteCookieHost(QString text) {
+  text = text.trimmed();
+  if (text.startsWith(QLatin1String("[*.]"))) text.remove(0, 4);  // a site rule covers subdomains
+  const QUrl url = QUrl::fromUserInput(text.contains(QLatin1String("://")) ? text : QStringLiteral("https://") + text);
+  if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))) return {};
+  return SiteProtectionSettings::normalizeSiteHost(url.host());
+}
+}  // namespace
+
 QStringList BrowserProfileService::allowedOrigins(const QString &permissionKey) const {
+  if (isSiteCookieKey(permissionKey) && siteProtection_) {
+    QStringList hosts;
+    const auto policies = siteProtection_->settings()->sitePolicies();
+    for (auto it = policies.cbegin(); it != policies.cend(); ++it)
+      if (it.value().cookiePolicy == QLatin1String("allow_all")) hosts.append(it.key());
+    hosts.sort();
+    return hosts;
+  }
   return preferences_.value(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/allowed")).toStringList();
 }
 
@@ -645,6 +412,16 @@ QStringList BrowserProfileService::deniedOrigins(const QString &permissionKey) c
 }
 
 bool BrowserProfileService::addSitePermissionRule(const QString &permissionKey, const QString &origin, bool allow) {
+  if (isSiteCookieKey(permissionKey) && siteProtection_) {
+    const QString host = siteCookieHost(origin);
+    if (host.isEmpty() || !allow) return false;
+    auto *settings = siteProtection_->settings();
+    SiteProtectionPolicy policy = settings->sitePolicy(host);
+    if (policy.cookiePolicy == QLatin1String("allow_all") && settings->sitePolicies().contains(host)) return true;
+    policy.cookiePolicy = QStringLiteral("allow_all");
+    settings->setSitePolicy(host, policy);  // engines follow the settings signals
+    return true;
+  }
   QString clean = origin.trimmed();
   if (clean.isEmpty()) return false;
 
@@ -669,26 +446,23 @@ bool BrowserProfileService::addSitePermissionRule(const QString &permissionKey, 
   preferences_.setValue(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/denied"), denied);
   preferences_.sync();
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  if (profile_) {
-    const QUrl targetUrl(clean.startsWith(QStringLiteral("http")) ? clean : QStringLiteral("https://") + clean);
-    if (targetUrl.isValid()) {
-      const QWebEnginePermission::PermissionType pType = permissionTypeFromKey(permissionKey);
-      if (pType != QWebEnginePermission::PermissionType::Unsupported) {
-        QWebEnginePermission perm = profile_->queryPermission(targetUrl, pType);
-        if (perm.isValid()) {
-          if (allow) perm.grant(); else perm.deny();
-        }
-      }
-    }
-  }
-#endif
 
   emit permissionsPolicyChanged();
   return true;
 }
 
 bool BrowserProfileService::removeSitePermissionRule(const QString &permissionKey, const QString &origin) {
+  if (isSiteCookieKey(permissionKey) && siteProtection_) {
+    const QString host = siteCookieHost(origin);
+    auto *settings = siteProtection_->settings();
+    const auto policies = settings->sitePolicies();
+    const auto it = policies.constFind(host);
+    if (host.isEmpty() || it == policies.constEnd() || it.value().cookiePolicy != QLatin1String("allow_all")) return false;
+    SiteProtectionPolicy policy = it.value();
+    policy.cookiePolicy = QStringLiteral("global");
+    settings->setSitePolicy(host, policy);
+    return true;
+  }
   QString clean = origin.trimmed();
   if (clean.isEmpty()) return false;
   QStringList allowed = allowedOrigins(permissionKey);
@@ -699,20 +473,6 @@ bool BrowserProfileService::removeSitePermissionRule(const QString &permissionKe
   preferences_.setValue(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/denied"), denied);
   preferences_.sync();
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  if (profile_) {
-    const QUrl targetUrl(clean.startsWith(QStringLiteral("http")) ? clean : QStringLiteral("https://") + clean);
-    if (targetUrl.isValid()) {
-      const QWebEnginePermission::PermissionType pType = permissionTypeFromKey(permissionKey);
-      if (pType != QWebEnginePermission::PermissionType::Unsupported) {
-        const QWebEnginePermission permission = profile_->queryPermission(targetUrl, pType);
-        if (permission.isValid()) {
-          permission.reset();
-        }
-      }
-    }
-  }
-#endif
 
   emit permissionsPolicyChanged();
   return true;
@@ -795,44 +555,32 @@ void BrowserProfileService::setAutoRevokeUnusedPermissions(bool enabled) {
 }
 
 void BrowserProfileService::revokeUnusedPermissionsNow() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  if (!profile_) return;
-  const auto permissions = sitePermissions();
-  if (permissions.isEmpty()) return;
-  const auto history = recentHistory();
-  QSet<QString> activeHosts;
-  const QDateTime threshold = QDateTime::currentDateTimeUtc().addDays(-30);
-  for (const auto &entry : history) {
-    if (entry.visitedAt >= threshold) {
-      activeHosts.insert(entry.url.host().toLower());
-    }
-  }
-  for (const auto &perm : permissions) {
-    if (!perm.isValid()) continue;
-    const QString host = perm.origin().host().toLower();
-    if (!host.isEmpty() && !activeHosts.contains(host)) {
-      perm.reset();
-    }
-  }
-#endif
+  // Gecko keeps no permission store of its own that outlives a tab (decisions
+  // are the profile's rules and per-tab session grants), so there is nothing
+  // unused to revoke; the user's explicit site rules are never removed.
 }
 
 QString BrowserProfileService::cookiePolicy() const {
-  return preferences_.value(QStringLiteral("content/cookiePolicy"), QStringLiteral("third_party")).toString();
+  const QString value =
+      preferences_.value(dalinira::privacy::cookiePolicyKey(), dalinira::privacy::defaultCookiePolicy()).toString().trimmed().toLower();
+  if (value == QLatin1String("partition_foreign") || value == QLatin1String("reject_trackers") ||
+      value == QLatin1String("third_party") || value == QLatin1String("block_all") ||
+      value == QLatin1String("allow_all")) {
+    return value;
+  }
+  return dalinira::privacy::defaultCookiePolicy();
 }
 
 void BrowserProfileService::setCookiePolicy(const QString &policy) {
-  if (cookiePolicy() == policy) return;
-  preferences_.setValue(QStringLiteral("content/cookiePolicy"), policy);
-  preferences_.sync();
-  if (profile_) {
-    if (policy == QStringLiteral("block_all")) {
-      profile_->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
-      clearCookies();
-    } else {
-      profile_->setPersistentCookiesPolicy(QWebEngineProfile::ForcePersistentCookies);
-    }
+  const QString normalized = policy.trimmed().toLower();
+  if (normalized != QLatin1String("partition_foreign") && normalized != QLatin1String("reject_trackers") &&
+      normalized != QLatin1String("third_party") && normalized != QLatin1String("block_all") &&
+      normalized != QLatin1String("allow_all")) {
+    return;
   }
+  if (cookiePolicy() == normalized) return;
+  preferences_.setValue(dalinira::privacy::cookiePolicyKey(), normalized);
+  preferences_.sync();
   emit contentSettingsChanged();
 }
 
@@ -844,9 +592,6 @@ void BrowserProfileService::setJavascriptEnabled(bool enabled) {
   if (isJavascriptEnabled() == enabled) return;
   preferences_.setValue(QStringLiteral("content/javascriptEnabled"), enabled);
   preferences_.sync();
-  if (profile_ && profile_->settings()) {
-    profile_->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, enabled);
-  }
   emit contentSettingsChanged();
 }
 
@@ -858,9 +603,6 @@ void BrowserProfileService::setAutoLoadImagesEnabled(bool enabled) {
   if (isAutoLoadImagesEnabled() == enabled) return;
   preferences_.setValue(QStringLiteral("content/autoLoadImages"), enabled);
   preferences_.sync();
-  if (profile_ && profile_->settings()) {
-    profile_->settings()->setAttribute(QWebEngineSettings::AutoLoadImages, enabled);
-  }
   emit contentSettingsChanged();
 }
 
@@ -872,10 +614,6 @@ void BrowserProfileService::setPopupsAllowed(bool allowed) {
   if (arePopupsAllowed() == allowed) return;
   preferences_.setValue(QStringLiteral("content/popupsAllowed"), allowed);
   preferences_.sync();
-  if (profile_ && profile_->settings()) {
-    profile_->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, allowed);
-    profile_->settings()->setAttribute(QWebEngineSettings::AllowWindowActivationFromJavaScript, allowed);
-  }
   emit contentSettingsChanged();
 }
 
@@ -890,6 +628,25 @@ void BrowserProfileService::setSoundAllowed(bool allowed) {
   emit contentSettingsChanged();
 }
 
+QString BrowserProfileService::autoplayPolicy() const {
+  const QString policy =
+      preferences_.value(QStringLiteral("content/autoplayPolicy"), QStringLiteral("block_audio")).toString().trimmed().toLower();
+  if (policy == QLatin1String("allow") || policy == QLatin1String("block_audio") || policy == QLatin1String("block_all"))
+    return policy;
+  return QStringLiteral("block_audio");
+}
+
+void BrowserProfileService::setAutoplayPolicy(const QString &policy) {
+  const QString normalized = policy.trimmed().toLower();
+  if (normalized != QLatin1String("allow") && normalized != QLatin1String("block_audio") &&
+      normalized != QLatin1String("block_all"))
+    return;
+  if (autoplayPolicy() == normalized) return;
+  preferences_.setValue(QStringLiteral("content/autoplayPolicy"), normalized);
+  preferences_.sync();
+  emit contentSettingsChanged();
+}
+
 bool BrowserProfileService::openPdfInBrowser() const {
   return preferences_.value(QStringLiteral("content/openPdfInBrowser"), true).toBool();
 }
@@ -898,9 +655,6 @@ void BrowserProfileService::setOpenPdfInBrowser(bool enabled) {
   if (openPdfInBrowser() == enabled) return;
   preferences_.setValue(QStringLiteral("content/openPdfInBrowser"), enabled);
   preferences_.sync();
-  if (profile_ && profile_->settings()) {
-    profile_->settings()->setAttribute(QWebEngineSettings::PdfViewerEnabled, enabled);
-  }
   emit contentSettingsChanged();
 }
 
@@ -915,21 +669,21 @@ void BrowserProfileService::setProtectedContentEnabled(bool enabled) {
 }
 
 QString BrowserProfileService::insecureContentPolicy() const {
-  return preferences_.value(QStringLiteral("content/insecureContentPolicy"), QStringLiteral("block")).toString();
+  return preferences_.value(dalinira::privacy::insecureContentPolicyKey(), dalinira::privacy::defaultInsecureContentPolicy()).toString();
 }
 
 void BrowserProfileService::setInsecureContentPolicy(const QString &policy) {
-  preferences_.setValue(QStringLiteral("content/insecureContentPolicy"), policy);
+  preferences_.setValue(dalinira::privacy::insecureContentPolicyKey(), policy);
   preferences_.sync();
   emit contentSettingsChanged();
 }
 
 QString BrowserProfileService::siteDataPolicy() const {
-  return preferences_.value(QStringLiteral("content/siteDataPolicy"), QStringLiteral("allow")).toString();
+  return preferences_.value(dalinira::privacy::siteDataPolicyKey(), dalinira::privacy::defaultSiteDataPolicy()).toString();
 }
 
 void BrowserProfileService::setSiteDataPolicy(const QString &policy) {
-  preferences_.setValue(QStringLiteral("content/siteDataPolicy"), policy);
+  preferences_.setValue(dalinira::privacy::siteDataPolicyKey(), policy);
   preferences_.sync();
   emit contentSettingsChanged();
 }
@@ -951,36 +705,193 @@ bool BrowserProfileService::isAutoFullscreenAllowed() const {
 void BrowserProfileService::setAutoFullscreenAllowed(bool allowed) {
   preferences_.setValue(QStringLiteral("content/autoFullscreenAllowed"), allowed);
   preferences_.sync();
-  if (profile_ && profile_->settings()) {
-    profile_->settings()->setAttribute(QWebEngineSettings::FullScreenSupportEnabled, allowed);
-  }
   emit contentSettingsChanged();
 }
 
 bool BrowserProfileService::stripsTrackingParameters() const {
-  return preferences_.value(QStringLiteral("privacy/stripTrackingParameters"), true).toBool();
+  return preferences_.value(dalinira::privacy::stripTrackingParametersKey(), dalinira::privacy::kDefaultStripTrackingParameters).toBool();
 }
 
 void BrowserProfileService::setStripsTrackingParameters(bool enabled) {
   if (stripsTrackingParameters() == enabled) return;
-  preferences_.setValue(QStringLiteral("privacy/stripTrackingParameters"), enabled);
-  if (blockerService_) blockerService_->setTrackingParameterStrippingEnabled(enabled);
+  preferences_.setValue(dalinira::privacy::stripTrackingParametersKey(), enabled);
+  if (siteProtection_) siteProtection_->setTrackingParameterStrippingEnabled(enabled);
   preferences_.sync();
   emit trackingProtectionChanged();
 }
 
+QString BrowserProfileService::etpMode() const {
+  // The default (key never stored) is shared with the Gecko host's projection.
+  return dalinira::privacy::etpModeFrom(preferences_);
+}
+
+void BrowserProfileService::setEtpMode(const QString &mode) {
+  const QString normalized = mode.trimmed().toLower();
+  if (!dalinira::privacy::isEtpMode(normalized)) return;
+  if (etpMode() == normalized) return;
+  preferences_.setValue(dalinira::privacy::etpModeKey(), normalized);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+QString BrowserProfileService::etpCustomTrackers() const {
+  const QString mode =
+      preferences_.value(dalinira::privacy::etpCustomTrackersKey(), dalinira::privacy::defaultEtpCustomTrackers()).toString().trimmed().toLower();
+  if (mode == QLatin1String("all") || mode == QLatin1String("pbm_only") || mode == QLatin1String("off"))
+    return mode;
+  return dalinira::privacy::defaultEtpCustomTrackers();
+}
+
+void BrowserProfileService::setEtpCustomTrackers(const QString &mode) {
+  const QString normalized = mode.trimmed().toLower();
+  if (normalized != QLatin1String("all") && normalized != QLatin1String("pbm_only") &&
+      normalized != QLatin1String("off"))
+    return;
+  if (etpCustomTrackers() == normalized) return;
+  preferences_.setValue(dalinira::privacy::etpCustomTrackersKey(), normalized);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+bool BrowserProfileService::etpCustomCryptominers() const {
+  return preferences_.value(dalinira::privacy::etpCustomCryptominersKey(), dalinira::privacy::kDefaultEtpCustomCryptominers).toBool();
+}
+
+void BrowserProfileService::setEtpCustomCryptominers(bool enabled) {
+  if (etpCustomCryptominers() == enabled) return;
+  preferences_.setValue(dalinira::privacy::etpCustomCryptominersKey(), enabled);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+bool BrowserProfileService::etpCustomKnownFingerprinters() const {
+  return preferences_.value(dalinira::privacy::etpCustomKnownFingerprintersKey(), dalinira::privacy::kDefaultEtpCustomKnownFingerprinters).toBool();
+}
+
+void BrowserProfileService::setEtpCustomKnownFingerprinters(bool enabled) {
+  if (etpCustomKnownFingerprinters() == enabled) return;
+  preferences_.setValue(dalinira::privacy::etpCustomKnownFingerprintersKey(), enabled);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+QString BrowserProfileService::etpCustomSuspectedFingerprinters() const {
+  const QString mode =
+      preferences_.value(dalinira::privacy::etpCustomSuspectedFingerprintersKey(), dalinira::privacy::defaultEtpCustomSuspectedFingerprinters())
+          .toString()
+          .trimmed()
+          .toLower();
+  if (mode == QLatin1String("all") || mode == QLatin1String("pbm_only") || mode == QLatin1String("off"))
+    return mode;
+  return dalinira::privacy::defaultEtpCustomSuspectedFingerprinters();
+}
+
+void BrowserProfileService::setEtpCustomSuspectedFingerprinters(const QString &mode) {
+  const QString normalized = mode.trimmed().toLower();
+  if (normalized != QLatin1String("all") && normalized != QLatin1String("pbm_only") &&
+      normalized != QLatin1String("off"))
+    return;
+  if (etpCustomSuspectedFingerprinters() == normalized) return;
+  preferences_.setValue(dalinira::privacy::etpCustomSuspectedFingerprintersKey(), normalized);
+  preferences_.sync();
+  if (siteProtection_ && siteProtection_->settings()) {
+    if (normalized == QLatin1String("all")) siteProtection_->settings()->setFingerprintProtection(true);
+    else if (normalized == QLatin1String("off")) siteProtection_->settings()->setFingerprintProtection(false);
+  }
+  emit trackingProtectionChanged();
+}
+
+QString BrowserProfileService::httpsOnlyMode() const {
+  const QString mode =
+      preferences_.value(dalinira::privacy::httpsOnlyModeKey(), dalinira::privacy::defaultHttpsOnlyMode()).toString().trimmed().toLower();
+  if (mode == QLatin1String("off") || mode == QLatin1String("pbm_only") || mode == QLatin1String("all"))
+    return mode;
+  return dalinira::privacy::defaultHttpsOnlyMode();
+}
+
+void BrowserProfileService::setHttpsOnlyMode(const QString &mode) {
+  const QString normalized = mode.trimmed().toLower();
+  if (normalized != QLatin1String("off") && normalized != QLatin1String("pbm_only") &&
+      normalized != QLatin1String("all"))
+    return;
+  if (httpsOnlyMode() == normalized) return;
+  preferences_.setValue(dalinira::privacy::httpsOnlyModeKey(), normalized);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+bool BrowserProfileService::isGlobalPrivacyControlEnabled() const {
+  return preferences_.value(dalinira::privacy::globalPrivacyControlKey(), dalinira::privacy::kDefaultGlobalPrivacyControl).toBool();
+}
+
+void BrowserProfileService::setGlobalPrivacyControlEnabled(bool enabled) {
+  if (isGlobalPrivacyControlEnabled() == enabled) return;
+  preferences_.setValue(dalinira::privacy::globalPrivacyControlKey(), enabled);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+bool BrowserProfileService::isStrictResistFingerprintingEnabled() const {
+  return dalinira::privacy::resistFingerprintingFrom(preferences_);
+}
+
+void BrowserProfileService::setStrictResistFingerprintingEnabled(bool enabled) {
+  if (isStrictResistFingerprintingEnabled() == enabled) return;
+  preferences_.setValue(dalinira::privacy::resistFingerprintingKey(), enabled);
+  preferences_.sync();
+  emit trackingProtectionChanged();
+}
+
+bool BrowserProfileService::isStandardFontsKatiEnabled() const {
+  return dalinira::privacy::standardFontsKatiFrom(preferences_);
+}
+
+void BrowserProfileService::setStandardFontsKatiEnabled(bool enabled) {
+  // Stored even when it equals the resolved value: a default (or the legacy
+  // key) turned into the user's explicit choice. The legacy key is left alone.
+  if (preferences_.contains(dalinira::privacy::standardFontsKatiKey()) && isStandardFontsKatiEnabled() == enabled) return;
+  const bool changed = isStandardFontsKatiEnabled() != enabled;
+  preferences_.setValue(dalinira::privacy::standardFontsKatiKey(), enabled);
+  preferences_.sync();
+  if (changed) emit trackingProtectionChanged();
+}
+
+bool BrowserProfileService::isStandardFontsSikiEnabled() const {
+  return dalinira::privacy::standardFontsSikiFrom(preferences_);
+}
+
+void BrowserProfileService::setStandardFontsSikiEnabled(bool enabled) {
+  if (preferences_.contains(dalinira::privacy::standardFontsSikiKey()) && isStandardFontsSikiEnabled() == enabled) return;
+  const bool changed = isStandardFontsSikiEnabled() != enabled;
+  preferences_.setValue(dalinira::privacy::standardFontsSikiKey(), enabled);
+  preferences_.sync();
+  if (changed) emit trackingProtectionChanged();
+}
+
 bool BrowserProfileService::isAdultContentProtectionEnabled() const {
-  return preferences_.value(QStringLiteral("privacy/adultContentProtection"), true).toBool();
+  return preferences_.value(dalinira::privacy::adultContentProtectionKey(), dalinira::privacy::kDefaultAdultContentProtection).toBool();
 }
 
 void BrowserProfileService::setAdultContentProtectionEnabled(bool enabled) {
   if (isAdultContentProtectionEnabled() == enabled) return;
-  preferences_.setValue(QStringLiteral("privacy/adultContentProtection"), enabled);
+  preferences_.setValue(dalinira::privacy::adultContentProtectionKey(), enabled);
   preferences_.sync();
   emit adultContentProtectionChanged(enabled);
 }
 
+bool BrowserProfileService::isPasswordAutofillEnabled() const {
+  return preferences_.value(QStringLiteral("passwords/autofillEnabled"), true).toBool();
+}
+
+void BrowserProfileService::setPasswordAutofillEnabled(bool enabled) {
+  if (isPasswordAutofillEnabled() == enabled) return;
+  preferences_.setValue(QStringLiteral("passwords/autofillEnabled"), enabled);
+  preferences_.sync();
+  emit passwordAutofillChanged(enabled);
+}
+
 QString BrowserProfileService::configuredDownloadDirectory() const {
+  if (privateMode_ && downloadSettingsSource_) return downloadSettingsSource_->configuredDownloadDirectory();
   return preferences_.value(QStringLiteral("downloads/directory")).toString();
 }
 
@@ -989,11 +900,15 @@ void BrowserProfileService::setDownloadDirectory(const QString &directory) {
   if (!info.isDir()) return;
   preferences_.setValue(QStringLiteral("downloads/directory"), info.absoluteFilePath());
   preferences_.sync();
-  if (profile_) profile_->setDownloadPath(info.absoluteFilePath());
 }
 
 bool BrowserProfileService::asksDownloadLocation() const {
+  if (privateMode_ && downloadSettingsSource_) return downloadSettingsSource_->asksDownloadLocation();
   return preferences_.value(QStringLiteral("downloads/askLocation"), true).toBool();
+}
+
+void BrowserProfileService::setDownloadSettingsSource(BrowserProfileService *source) {
+  if (privateMode_ && source != this && (!source || !source->isPrivate())) downloadSettingsSource_ = source;
 }
 
 void BrowserProfileService::setAsksDownloadLocation(bool enabled) {
@@ -1001,67 +916,90 @@ void BrowserProfileService::setAsksDownloadLocation(bool enabled) {
   preferences_.sync();
 }
 
-void BrowserProfileService::clearHttpCache() { if (profile_) profile_->clearHttpCache(); }
+bool BrowserProfileService::supportsProfileWideDataClearing() const {
+  if (privateMode_) return false;
+  auto *backend = dalinira::engine::EngineBackend::instance();
+  return backend && backend->supportsProfileWideDataClearing();
+}
+
+void BrowserProfileService::querySiteDataUsage(
+    std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) {
+  if (!done) return;
+  if (privateMode_) {
+    done(false, {}, QStringLiteral("private-profile"));
+    return;
+  }
+  auto *backend = dalinira::engine::EngineBackend::instance();
+  if (!backend) {
+    done(false, {}, QStringLiteral("engine-unavailable"));
+    return;
+  }
+  backend->querySiteDataUsage(std::move(done));
+}
+
+void BrowserProfileService::clearBrowsingData(
+    bool cookies, bool siteData, bool cache, const QString &timeRange,
+    std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) {
+  if (privateMode_) {
+    if (done) done(false, {}, QStringLiteral("private-profile"));
+    return;
+  }
+  auto *backend = dalinira::engine::EngineBackend::instance();
+  if (!backend) {
+    if (done) done(false, {}, QStringLiteral("engine-unavailable"));
+    return;
+  }
+  backend->clearBrowsingData(cookies, siteData, cache, timeRange, std::move(done));
+}
+
+void BrowserProfileService::clearSiteDataScoped(
+    const QString &host, bool cookies, bool siteData, bool cache,
+    std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) {
+  if (privateMode_) {
+    if (done) done(false, {}, QStringLiteral("private-profile"));
+    return;
+  }
+  const QString cleanHost = SiteProtectionSettings::normalizeSiteHost(host);
+  if (cleanHost.isEmpty()) {
+    if (done) done(false, {}, QStringLiteral("invalid-argument"));
+    return;
+  }
+  auto *backend = dalinira::engine::EngineBackend::instance();
+  if (!backend) {
+    if (done) done(false, {}, QStringLiteral("engine-unavailable"));
+    return;
+  }
+  backend->clearSiteDataScoped(cleanHost, cookies, siteData, cache, std::move(done));
+}
+
+void BrowserProfileService::clearHttpCache() {
+  clearBrowsingData(false, false, true, QStringLiteral("all"), nullptr);
+}
 
 void BrowserProfileService::clearCookies() {
-  cookies_.clear();
-  if (profile_ && profile_->cookieStore()) profile_->cookieStore()->deleteAllCookies();
+  clearBrowsingData(true, true, false, QStringLiteral("all"), nullptr);
 }
 
 int BrowserProfileService::cookiesCountForHost(const QString &host) const {
-  const QString cleanHost = host.trimmed().toLower();
-  if (cleanHost.isEmpty()) return 0;
-  int count = 0;
-  for (const auto &c : cookies_) {
-    QString d = c.domain().toLower();
-    if (d.startsWith(QLatin1Char('.'))) d.remove(0, 1);
-    if (d == cleanHost || cleanHost.endsWith(QLatin1Char('.') + d) || d.endsWith(QLatin1Char('.') + cleanHost)) {
-      ++count;
-    }
-  }
-  return count;
+  Q_UNUSED(host);
+  return 0;
 }
 
 void BrowserProfileService::clearCookiesForHost(const QString &host) {
-  const QString cleanHost = host.trimmed().toLower();
-  if (cleanHost.isEmpty() || !profile_ || !profile_->cookieStore()) return;
-  QList<QNetworkCookie> toDelete;
-  for (int i = cookies_.size() - 1; i >= 0; --i) {
-    const auto &c = cookies_.at(i);
-    QString d = c.domain().toLower();
-    if (d.startsWith(QLatin1Char('.'))) d.remove(0, 1);
-    if (d == cleanHost || cleanHost.endsWith(QLatin1Char('.') + d) || d.endsWith(QLatin1Char('.') + cleanHost)) {
-      toDelete.append(c);
-      cookies_.removeAt(i);
-    }
-  }
-  for (const auto &c : toDelete) {
-    profile_->cookieStore()->deleteCookie(c);
-  }
+  const QString cleanHost = SiteProtectionSettings::normalizeSiteHost(host);
+  if (cleanHost.isEmpty() || privateMode_) return;
+  if (auto *backend = dalinira::engine::EngineBackend::instance()) backend->clearSiteData(cleanHost);
 }
 
 void BrowserProfileService::expireSiteDataForHost(const QString &host) {
-  const QString cleanHost = DaliNiraBlockerSettings::normalizeSiteHost(host);
+  const QString cleanHost = SiteProtectionSettings::normalizeSiteHost(host);
   if (cleanHost.isEmpty()) return;
-  if (dalinira::engine::EngineBackend::selectedEngineType() == dalinira::engine::EngineType::WebKit) {
-    if (auto *backend = dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::WebKit))
-      backend->clearSiteData(cleanHost);
-    return;
-  }
-  // Qt WebEngine has no origin-scoped website-data API. Delete the origin's
-  // cookies natively; the document-start/pagehide listener clears its
-  // script-visible storage while the renderer still owns that origin.
-  if (!profile_ || forgetHosts_.size() >= 128) return;
-  forgetHosts_.insert(cleanHost);
-  clearCookiesForHost(cleanHost);
-  if (profile_->cookieStore()) profile_->cookieStore()->loadAllCookies();
-  QTimer::singleShot(5000, this, [this, cleanHost] { forgetHosts_.remove(cleanHost); });
+  // Gecko clears the site in its own profile.
+  if (auto *backend = dalinira::engine::EngineBackend::instance()) backend->clearSiteData(cleanHost);
 }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-QList<QWebEnginePermission> BrowserProfileService::sitePermissions() const {
-  if (!profile_) return {};
-  QList<QWebEnginePermission> result;
+QList<SitePermission> BrowserProfileService::sitePermissions() const {
+  QList<SitePermission> result;
   QSet<QString> seenKeys;
 
   static const QStringList kAllPermissionKeys = {
@@ -1077,59 +1015,27 @@ QList<QWebEnginePermission> BrowserProfileService::sitePermissions() const {
   };
 
   for (const QString &key : kAllPermissionKeys) {
-    const QWebEnginePermission::PermissionType pType = permissionTypeFromKey(key);
-    if (pType == QWebEnginePermission::PermissionType::Unsupported) continue;
-
-    const QStringList allowed = allowedOrigins(key);
-    for (const QString &originStr : allowed) {
-      const QString trimmed = originStr.trimmed();
-      if (trimmed.isEmpty()) continue;
-      const QUrl url(trimmed.startsWith(QStringLiteral("http")) ? trimmed : QStringLiteral("https://") + trimmed);
-      if (!url.isValid()) continue;
-      const QString uniqueKey = QStringLiteral("%1|%2").arg(url.toDisplayString(), QString::number(static_cast<int>(pType)));
-      if (seenKeys.contains(uniqueKey)) continue;
-      seenKeys.insert(uniqueKey);
-
-      QWebEnginePermission perm = profile_->queryPermission(url, pType);
-      if (perm.isValid()) {
-        if (perm.state() != QWebEnginePermission::State::Granted) {
-          perm.grant();
-        }
-        result.append(perm);
-      }
-    }
-
-    const QStringList denied = deniedOrigins(key);
-    for (const QString &originStr : denied) {
-      const QString trimmed = originStr.trimmed();
-      if (trimmed.isEmpty()) continue;
-      const QUrl url(trimmed.startsWith(QStringLiteral("http")) ? trimmed : QStringLiteral("https://") + trimmed);
-      if (!url.isValid()) continue;
-      const QString uniqueKey = QStringLiteral("%1|%2").arg(url.toDisplayString(), QString::number(static_cast<int>(pType)));
-      if (seenKeys.contains(uniqueKey)) continue;
-      seenKeys.insert(uniqueKey);
-
-      QWebEnginePermission perm = profile_->queryPermission(url, pType);
-      if (perm.isValid()) {
-        if (perm.state() != QWebEnginePermission::State::Denied) {
-          perm.deny();
-        }
-        result.append(perm);
+    const SitePermission::PermissionType pType = permissionTypeFromKey(key);
+    if (pType == SitePermission::PermissionType::Unsupported) continue;
+    for (const auto &[origins, state] : {std::pair{allowedOrigins(key), SitePermission::State::Granted},
+                                         std::pair{deniedOrigins(key), SitePermission::State::Denied}}) {
+      for (const QString &originStr : origins) {
+        const QString trimmed = originStr.trimmed();
+        if (trimmed.isEmpty()) continue;
+        const QUrl url(trimmed.startsWith(QStringLiteral("http")) ? trimmed : QStringLiteral("https://") + trimmed);
+        if (!url.isValid() || url.host().isEmpty()) continue;
+        const QString uniqueKey = QStringLiteral("%1|%2").arg(url.toDisplayString(), QString::number(static_cast<int>(pType)));
+        if (seenKeys.contains(uniqueKey)) continue;
+        seenKeys.insert(uniqueKey);
+        result.append(SitePermission(url, pType, state));
       }
     }
   }
-
   return result;
 }
 
-bool BrowserProfileService::resetSitePermission(const QUrl &origin, QWebEnginePermission::PermissionType type) {
+bool BrowserProfileService::resetSitePermission(const QUrl &origin, SitePermission::PermissionType type) {
   if (!origin.isValid()) return false;
-  if (profile_) {
-    const QWebEnginePermission permission = profile_->queryPermission(origin, type);
-    if (permission.isValid()) {
-      permission.reset();
-    }
-  }
   const QString permKey = permissionKeyFromType(type);
   if (!permKey.isEmpty()) {
     QStringList allowed = allowedOrigins(permKey);
@@ -1153,10 +1059,28 @@ bool BrowserProfileService::resetSitePermission(const QUrl &origin, QWebEnginePe
   emit permissionsPolicyChanged();
   return true;
 }
-#endif
+
+void BrowserProfileService::resetAllSitePermissions() {
+  static const QStringList kAllPermissionKeys = {
+      QStringLiteral("geolocation"),
+      QStringLiteral("camera"),
+      QStringLiteral("microphone"),
+      QStringLiteral("cameraMicrophone"),
+      QStringLiteral("notifications"),
+      QStringLiteral("clipboard"),
+      QStringLiteral("localFonts"),
+      QStringLiteral("mouseLock"),
+      QStringLiteral("screenShare")};
+  for (const QString &key : kAllPermissionKeys) {
+    preferences_.remove(QStringLiteral("customPermissions/") + key + QStringLiteral("/allowed"));
+    preferences_.remove(QStringLiteral("customPermissions/") + key + QStringLiteral("/denied"));
+  }
+  preferences_.sync();
+  emit permissionsPolicyChanged();
+}
 
 void BrowserProfileService::recordHistory(const QUrl &url, const QString &title, bool isTyped, const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return;
+  if (privateMode_) return;
   const QUrl persistentUrl = BrowserSecurity::sanitizeUrlForPersistence(url);
   if (!persistentUrl.isValid() || (persistentUrl.scheme() != QLatin1String("http") && persistentUrl.scheme() != QLatin1String("https"))) return;
   if (dalinira::core::frequent_sites::isExcludedUrl(persistentUrl)) return;
@@ -1194,7 +1118,7 @@ void BrowserProfileService::recordHistory(const QUrl &url, const QString &title,
   const QString scopeKey = frequentSitesStorageKey(scope);
   QHash<QString, QJsonObject> sites;
   QJsonDocument frequentDocument = QJsonDocument::fromJson(preferences_.value(scopeKey).toByteArray());
-  if (!frequentDocument.isArray() && scope == QLatin1String("chromium")) {
+  if (!frequentDocument.isArray() && ownsLegacyUnscopedData(scope)) {
     frequentDocument = QJsonDocument::fromJson(preferences_.value(QStringLiteral("history/frequentSites")).toByteArray());
   }
   if (frequentDocument.isArray()) {
@@ -1203,8 +1127,8 @@ void BrowserProfileService::recordHistory(const QUrl &url, const QString &title,
       const QString key = site.value(QStringLiteral("key")).toString();
       if (!key.isEmpty()) sites.insert(key, site);
     }
-  } else if (scope == QLatin1String("chromium")) {
-    // Seed the new counter from history created by older builds for chromium only
+  } else if (ownsLegacyUnscopedData(scope)) {
+    // Seed the counter from history recorded by builds without one.
     for (const QJsonValue &value : values) {
       const QJsonObject historyItem = value.toObject();
       const QUrl historyUrl(historyItem.value(QStringLiteral("url")).toString());
@@ -1277,7 +1201,7 @@ void BrowserProfileService::recordHistory(const QUrl &url, const QString &title,
   const qsizetype maxCount = std::min<qsizetype>(100, orderedSites.size());
   for (qsizetype i = 0; i < maxCount; ++i) frequentValues.append(orderedSites.at(i));
   preferences_.setValue(scopeKey, QJsonDocument(frequentValues).toJson(QJsonDocument::Compact));
-  if (scope == QLatin1String("chromium")) {
+  if (ownsLegacyUnscopedData(scope)) {
     preferences_.setValue(QStringLiteral("history/frequentSites"), QJsonDocument(frequentValues).toJson(QJsonDocument::Compact));
   }
   preferences_.sync();
@@ -1286,7 +1210,7 @@ void BrowserProfileService::recordHistory(const QUrl &url, const QString &title,
 
 void BrowserProfileService::importHistoryEntries(const QList<HistoryImportEntry> &entries,
                                                  const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord()) || entries.isEmpty()) return;
+  if (privateMode_ || entries.isEmpty()) return;
 
   QHash<QString, QJsonObject> historyByUrl;
   const QJsonDocument existingHistory = QJsonDocument::fromJson(
@@ -1389,7 +1313,7 @@ void BrowserProfileService::importHistoryEntries(const QList<HistoryImportEntry>
   preferences_.setValue(QStringLiteral("history/entries"),
                         QJsonDocument(historyValues).toJson(QJsonDocument::Compact));
   preferences_.setValue(scopeKey, QJsonDocument(frequentValues).toJson(QJsonDocument::Compact));
-  if (scope == QLatin1String("chromium")) {
+  if (ownsLegacyUnscopedData(scope)) {
     preferences_.setValue(QStringLiteral("history/frequentSites"),
                           QJsonDocument(frequentValues).toJson(QJsonDocument::Compact));
   }
@@ -1432,7 +1356,8 @@ bool BrowserProfileService::updateHistoryTitle(const QUrl &url, const QString &t
   if (!siteKey.isEmpty()) {
     const QStringList keys = {QStringLiteral("history/frequentSites"),
                               QStringLiteral("newtab/chromium/frequentSites"),
-                              QStringLiteral("newtab/webkit/frequentSites")};
+                              QStringLiteral("newtab/webkit/frequentSites"),
+                               QStringLiteral("newtab/gecko/frequentSites")};
     for (const QString &k : keys) {
       const QJsonDocument frequentDoc = QJsonDocument::fromJson(preferences_.value(k).toByteArray());
       if (frequentDoc.isArray()) {
@@ -1488,7 +1413,7 @@ QList<BrowserFrequentSite> BrowserProfileService::frequentSites(int limit, const
   const QString scope = normalizeEngineScope(engine);
   const QString scopeKey = frequentSitesStorageKey(scope);
   QJsonDocument document = QJsonDocument::fromJson(preferences_.value(scopeKey).toByteArray());
-  if (!document.isArray() && scope == QLatin1String("chromium")) {
+  if (!document.isArray() && ownsLegacyUnscopedData(scope)) {
     document = QJsonDocument::fromJson(preferences_.value(QStringLiteral("history/frequentSites")).toByteArray());
   }
   if (document.isArray()) {
@@ -1503,7 +1428,7 @@ QList<BrowserFrequentSite> BrowserProfileService::frequentSites(int limit, const
                     iconLookupUrl.isValid() ? iconLookupUrl : url, visitCount, typedCount,
                     QDateTime::fromString(item.value(QStringLiteral("lastVisitedAt")).toString(), Qt::ISODate)});
     }
-  } else if (scope == QLatin1String("chromium")) {
+  } else if (ownsLegacyUnscopedData(scope)) {
     QHash<QString, BrowserFrequentSite> migrated;
     for (const BrowserHistoryEntry &entry : recentHistory()) {
       const QString key = frequentSiteKey(entry.url);
@@ -1542,7 +1467,7 @@ QStringList BrowserProfileService::hiddenFrequentSites(const QString &engine) co
   if (preferences_.contains(scopeKey)) {
     return preferences_.value(scopeKey).toStringList();
   }
-  if (scope == QLatin1String("chromium")) {
+  if (ownsLegacyUnscopedData(scope)) {
     if (preferences_.contains(QStringLiteral("newtab/hiddenFrequentSites"))) {
       return preferences_.value(QStringLiteral("newtab/hiddenFrequentSites")).toStringList();
     }
@@ -1556,7 +1481,7 @@ bool BrowserProfileService::hideFrequentSite(const QUrl &url) {
 }
 
 bool BrowserProfileService::hideFrequentSite(const QUrl &url, const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return false;
+  if (privateMode_) return false;
   QUrl normalizedUrl = url;
   if (normalizedUrl.scheme().isEmpty() && !normalizedUrl.path().isEmpty()) {
     normalizedUrl = QUrl::fromUserInput(url.toString());
@@ -1577,7 +1502,7 @@ bool BrowserProfileService::hideFrequentSite(const QUrl &url, const QString &eng
     hidden.append(key);
     preferences_.setValue(scopeKey, hidden);
     dalinira::ui_profile::setVisualValue(QStringLiteral("browser/%1/hiddenFrequentSites").arg(scope), hidden);
-    if (scope == QLatin1String("chromium")) {
+    if (ownsLegacyUnscopedData(scope)) {
       preferences_.setValue(QStringLiteral("newtab/hiddenFrequentSites"), hidden);
       dalinira::ui_profile::setVisualValue(QStringLiteral("browser/hiddenFrequentSites"), hidden);
     }
@@ -1593,12 +1518,12 @@ bool BrowserProfileService::restoreHiddenFrequentSites() {
 }
 
 bool BrowserProfileService::restoreHiddenFrequentSites(const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return false;
+  if (privateMode_) return false;
   const QString scope = normalizeEngineScope(engine);
   const QString scopeKey = hiddenFrequentSitesStorageKey(scope);
   preferences_.remove(scopeKey);
   dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/%1/hiddenFrequentSites").arg(scope));
-  if (scope == QLatin1String("chromium")) {
+  if (ownsLegacyUnscopedData(scope)) {
     preferences_.remove(QStringLiteral("newtab/hiddenFrequentSites"));
     dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/hiddenFrequentSites"));
   }
@@ -1641,7 +1566,11 @@ QList<BrowserProfileService::QuickAccessItem> BrowserProfileService::quickAccess
     }
     return items;
   }
-  if (scope == QLatin1String("chromium")) {
+  // The retired default engine's Quick Access started from the root bookmarks;
+  // Gecko inherits that data (ownsLegacyUnscopedData) and starts the same way
+  // until it stores a list of its own. The Gecko-only migration had dropped
+  // this seeding with the old chromium branch (smart_omnibox_phase2_1_test).
+  if (ownsLegacyUnscopedData(scope)) {
     for (const auto &bm : bookmarkItems()) {
       if (bm.folder.isEmpty()) {
         items.append({bm.url, bm.title.isEmpty() ? bm.url.host() : bm.title});
@@ -1683,7 +1612,7 @@ bool BrowserProfileService::toggleQuickAccess(const QUrl &url, const QString &ti
 }
 
 bool BrowserProfileService::moveQuickAccess(const QUrl &url, int toIndex, const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return false;
+  if (privateMode_) return false;
   const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
   if (!safe.isValid()) return false;
   const QString scope = normalizeEngineScope(engine);
@@ -1706,13 +1635,13 @@ bool BrowserProfileService::moveQuickAccess(const QUrl &url, int toIndex, const 
   list.insert(to, moved);
   preferences_.setValue(quickAccessStorageKey(scope), QJsonDocument(list).toJson(QJsonDocument::Compact));
   preferences_.sync();
-  emit bookmarksChanged();
+  emit quickAccessChanged();
   emit historyChanged();
   return true;
 }
 
 bool BrowserProfileService::addQuickAccess(const QUrl &url, const QString &title, const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return false;
+  if (privateMode_) return false;
   const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
   if (!safe.isValid()) return false;
   const QString scope = normalizeEngineScope(engine);
@@ -1720,7 +1649,7 @@ bool BrowserProfileService::addQuickAccess(const QUrl &url, const QString &title
   QJsonArray list;
   if (preferences_.contains(scopeKey)) {
     list = QJsonDocument::fromJson(preferences_.value(scopeKey).toByteArray()).array();
-  } else if (scope == QLatin1String("chromium")) {
+  } else if (ownsLegacyUnscopedData(scope)) {
     for (const auto &b : quickAccessItems(scope)) {
       list.append(QJsonObject{{QStringLiteral("url"), b.url.toString(QUrl::FullyEncoded)}, {QStringLiteral("title"), b.title}});
     }
@@ -1734,13 +1663,13 @@ bool BrowserProfileService::addQuickAccess(const QUrl &url, const QString &title
   list.append(QJsonObject{{QStringLiteral("url"), encoded}, {QStringLiteral("title"), t}});
   preferences_.setValue(scopeKey, QJsonDocument(list).toJson(QJsonDocument::Compact));
   preferences_.sync();
-  emit bookmarksChanged();
+  emit quickAccessChanged();
   emit historyChanged();
   return true;
 }
 
 bool BrowserProfileService::removeQuickAccess(const QUrl &url, const QString &engine) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return false;
+  if (privateMode_) return false;
   const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
   if (!safe.isValid()) return false;
   const QString scope = normalizeEngineScope(engine);
@@ -1748,7 +1677,7 @@ bool BrowserProfileService::removeQuickAccess(const QUrl &url, const QString &en
   QJsonArray list;
   if (preferences_.contains(scopeKey)) {
     list = QJsonDocument::fromJson(preferences_.value(scopeKey).toByteArray()).array();
-  } else if (scope == QLatin1String("chromium")) {
+  } else if (ownsLegacyUnscopedData(scope)) {
     for (const auto &b : quickAccessItems(scope)) {
       if (b.url != safe) {
         list.append(QJsonObject{{QStringLiteral("url"), b.url.toString(QUrl::FullyEncoded)}, {QStringLiteral("title"), b.title}});
@@ -1756,7 +1685,7 @@ bool BrowserProfileService::removeQuickAccess(const QUrl &url, const QString &en
     }
     preferences_.setValue(scopeKey, QJsonDocument(list).toJson(QJsonDocument::Compact));
     preferences_.sync();
-    emit bookmarksChanged();
+    emit quickAccessChanged();
     emit historyChanged();
     return true;
   }
@@ -1773,7 +1702,7 @@ bool BrowserProfileService::removeQuickAccess(const QUrl &url, const QString &en
   if (removed) {
     preferences_.setValue(scopeKey, QJsonDocument(updated).toJson(QJsonDocument::Compact));
     preferences_.sync();
-    emit bookmarksChanged();
+    emit quickAccessChanged();
     emit historyChanged();
     return true;
   }
@@ -1782,7 +1711,9 @@ bool BrowserProfileService::removeQuickAccess(const QUrl &url, const QString &en
 
 void BrowserProfileService::recordSearch(const QString &query) {
   const QString cleanQuery = query.simplified().left(256);
-  if (cleanQuery.isEmpty() || (profile_ && profile_->isOffTheRecord())) return;
+  // A private window keeps no search history (restored: this guarded the
+  // retired off-the-record engine profile before the Gecko-only migration).
+  if (cleanQuery.isEmpty() || privateMode_) return;
 
   QJsonArray existingValues;
   const QJsonDocument existing = QJsonDocument::fromJson(
@@ -1818,7 +1749,7 @@ void BrowserProfileService::recordSearch(const QString &query) {
 
 QStringList BrowserProfileService::recentSearches(const QString &query, int limit) const {
   QStringList result;
-  if (limit <= 0 || (profile_ && profile_->isOffTheRecord())) return result;
+  if (limit <= 0 || privateMode_) return result;
   const QString needle = query.simplified();
   const QJsonDocument document = QJsonDocument::fromJson(
       preferences_.value(QStringLiteral("search/history")).toByteArray());
@@ -1833,10 +1764,8 @@ QStringList BrowserProfileService::recentSearches(const QString &query, int limi
 }
 
 bool BrowserProfileService::removeSearchHistory(const QString &query) {
-  // The WebKit backend has no QWebEngineProfile; its regular profile is never off the record.
-  if (profile_ && profile_->isOffTheRecord()) return false;
   const QString cleanQuery = query.simplified().left(256);
-  if (cleanQuery.isEmpty()) return false;
+  if (cleanQuery.isEmpty() || privateMode_) return false;
   const QJsonDocument document = QJsonDocument::fromJson(
       preferences_.value(QStringLiteral("search/history")).toByteArray());
   if (!document.isArray()) return false;
@@ -1868,6 +1797,28 @@ void BrowserProfileService::clearHistory() {
   preferences_.remove(QStringLiteral("history/entries"));
   preferences_.remove(QStringLiteral("history/frequentSites"));
   preferences_.remove(QStringLiteral("search/history"));
+  preferences_.sync();
+  emit historyChanged();
+}
+
+void BrowserProfileService::clearHistorySince(const QDateTime &sinceUtc) {
+  if (!sinceUtc.isValid()) {
+    clearHistory();
+    return;
+  }
+  const QJsonDocument existing = QJsonDocument::fromJson(
+      preferences_.value(QStringLiteral("history/entries")).toByteArray());
+  if (existing.isArray()) {
+    QJsonArray kept;
+    for (const QJsonValue &val : existing.array()) {
+      const QJsonObject obj = val.toObject();
+      const QDateTime dt = QDateTime::fromString(obj.value(QStringLiteral("visitedAt")).toString(), Qt::ISODate);
+      if (!dt.isValid() || dt.toUTC() < sinceUtc.toUTC()) {
+        kept.append(val);
+      }
+    }
+    preferences_.setValue(QStringLiteral("history/entries"), QJsonDocument(kept).toJson(QJsonDocument::Compact));
+  }
   preferences_.sync();
   emit historyChanged();
 }
@@ -1914,11 +1865,9 @@ std::optional<ClosedTabEntry> BrowserProfileService::takeClosedTab(int index) {
   return entry;
 }
 
-#if defined(DALINIRA_BUILD_GECKO)
 QString BrowserProfileService::configuredSearchEngineId() const {
   return preferences_.value(QStringLiteral("browser/searchEngine"), QStringLiteral("DuckDuckGo")).toString();
 }
-#endif
 
 QString BrowserProfileService::searchEngine() const {
   const QString stored = preferences_.value(QStringLiteral("browser/searchEngine"), QStringLiteral("DuckDuckGo")).toString();
@@ -1931,14 +1880,6 @@ QString BrowserProfileService::searchEngine() const {
   if (builtIns.contains(stored)) return stored;
   for (const auto &custom : customSearchEngines()) if (custom.name == stored) return stored;
   return QStringLiteral("DuckDuckGo");
-}
-
-quint64 BrowserProfileService::totalBlockedCount() const {
-  return blockerService_ ? blockerService_->totalBlockedCount() : 0;
-}
-
-quint64 BrowserProfileService::sessionBlockedCount() const {
-  return blockerService_ ? blockerService_->sessionBlockedCount() : 0;
 }
 
 void BrowserProfileService::setSearchEngine(const QString &engine) {
@@ -2060,9 +2001,9 @@ QList<QUrl> BrowserProfileService::bookmarks() const {
 }
 
 bool BrowserProfileService::isBookmarked(const QUrl &url) const {
-  const QString normalized = BrowserSecurity::sanitizeUrlForPersistence(url).adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded);
+  const QString normalized = BrowserSecurity::sanitizeUrlForPersistence(url).toString(QUrl::FullyEncoded);
   for (const QUrl &bookmark : bookmarks()) {
-    if (bookmark.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded) == normalized) return true;
+    if (bookmark.toString(QUrl::FullyEncoded) == normalized) return true;
   }
   return false;
 }
@@ -2124,50 +2065,22 @@ void BrowserProfileService::sanitizeStoredPersistentUrls() {
   if (changed || frequentChanged) preferences_.sync();
 }
 
-SearchSuggestionService *BrowserProfileService::searchSuggestions() const { return searchSuggestions_; }
+SearchSuggestionService *BrowserProfileService::searchSuggestions() const {
+  if (!dalinira::tor::isQtServiceAllowedForSession(torSession_, dalinira::tor::TorQtService::SearchSuggestions)) {
+    return nullptr;
+  }
+  return searchSuggestions_;
+}
 void BrowserProfileService::setSearchSuggestionsEnabled(bool enabled) {
-  if (privateMode_ || (profile_ && profile_->isOffTheRecord())) return;
+  if (privateMode_) return;
   QSettings().setValue(QStringLiteral("browser/searchSuggestionsEnabled"), enabled);
   searchSuggestions_->setEnabled(enabled);
   emit searchSuggestionsChanged(enabled);
 }
 
-void BrowserProfileService::refreshPrivacyShield() {
-  if (!profile_ || !blockerService_) return;
-  static const QString kName = QStringLiteral("dalinira-privacy-shield");
-  QWebEngineScriptCollection *scripts = profile_->scripts();
-  for (const QWebEngineScript &installed : scripts->find(kName)) scripts->remove(installed);
-  QWebEngineScript script;
-  script.setName(kName);
-  script.setInjectionPoint(QWebEngineScript::DocumentCreation);
-  script.setWorldId(QWebEngineScript::MainWorld);
-  script.setRunsOnSubFrames(true);
-  script.setSourceCode(blockerService_->privacyShieldScript());
-  scripts->insert(script);
-}
-
 void BrowserProfileService::applyEngineCookiePolicy() {
   if (privateMode_) return;
-  if (auto *backend = dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::WebKit))
-    backend->setCookiePolicy(cookiePolicy());
-}
-
-void BrowserProfileService::refreshCookieFilter() {
-  applyEngineCookiePolicy();
-  if (!profile_ || !blockerService_) return;
-  // Qt invokes the filter on its IO thread: capture immutable policy values.
-  const auto policies = blockerService_->settings()->sitePolicies();
-  const bool protection = blockerService_->settings()->protectionEnabled();
-  const QString global = cookiePolicy();
-  profile_->cookieStore()->setCookieFilter([policies,protection,global](const QWebEngineCookieStore::FilterRequest &request) {
-    QString effective = global;
-    if (protection) {
-      const auto policy = DaliNiraBlockerSettings::findSitePolicy(request.firstPartyUrl.host(), policies);
-      if (policy && !policy->whitelisted) effective = policy->cookiePolicy;
-    }
-    if (effective == QLatin1String("block_all")) return false;
-    return effective == QLatin1String("allow_all") || !request.thirdParty;
-  });
+  if (auto *backend = dalinira::engine::EngineBackend::instance()) backend->setCookiePolicy(cookiePolicy());
 }
 
 QList<BrowserHistoryEntry> BrowserProfileService::searchHistory(const QString &query, int maxResults) const {
@@ -2255,7 +2168,8 @@ bool BrowserProfileService::removeHistoryEntry(const QUrl &url, const QDateTime 
     if (!hasRemaining) {
       for (const QString &key : {QStringLiteral("history/frequentSites"),
                                  QStringLiteral("newtab/chromium/frequentSites"),
-                                 QStringLiteral("newtab/webkit/frequentSites")}) {
+                                 QStringLiteral("newtab/webkit/frequentSites"),
+                               QStringLiteral("newtab/gecko/frequentSites")}) {
         const QJsonDocument freqDoc = QJsonDocument::fromJson(preferences_.value(key).toByteArray());
         if (freqDoc.isArray()) {
           QJsonArray nextFreq;
@@ -2283,7 +2197,7 @@ bool BrowserProfileService::removeHistoryEntriesForUrl(const QUrl &url) {
 }
 
 bool BrowserProfileService::removeSuggestion(const QString &type, const QString &text, const QUrl &url) {
-  if (isPrivate() || (profile_ && profile_->isOffTheRecord())) return false;
+  if (isPrivate()) return false;
   if (type == QLatin1String("search-history")) return removeSearchHistory(text);
   if (type != QLatin1String("history") && type != QLatin1String("frequent")) return false;
   if (!url.isValid() || !url.userInfo().isEmpty() || url.host().isEmpty() ||
@@ -2294,7 +2208,8 @@ bool BrowserProfileService::removeSuggestion(const QString &type, const QString 
   if (type == QLatin1String("frequent")) {
     for (const QString &key : {QStringLiteral("history/frequentSites"),
                                QStringLiteral("newtab/chromium/frequentSites"),
-                               QStringLiteral("newtab/webkit/frequentSites")}) {
+                               QStringLiteral("newtab/webkit/frequentSites"),
+                               QStringLiteral("newtab/gecko/frequentSites")}) {
       const auto document = QJsonDocument::fromJson(preferences_.value(key).toByteArray());
       if (!document.isArray()) continue;
       QJsonArray kept;
@@ -2309,395 +2224,341 @@ bool BrowserProfileService::removeSuggestion(const QString &type, const QString 
   return removed;
 }
 
+namespace {
+QString bookmarkKey(const QUrl &url) {
+  return BrowserSecurity::sanitizeUrlForPersistence(url).toString(QUrl::FullyEncoded);
+}
+QString bookmarkPath(QString path) {
+  path = path.trimmed();
+  if (path.isEmpty()) return QStringLiteral("toolbar");
+  if (!BrowserProfileService::bookmarkRoots().contains(path.section('/', 0, 0)))
+    path.prepend(QStringLiteral("toolbar/"));
+  const auto parts = path.split('/', Qt::SkipEmptyParts);
+  for (const auto &part : parts) if (part.trimmed().isEmpty() || part == "." || part == "..") return {};
+  return parts.join('/');
+}
+bool inBookmarkFolder(const QString &path, const QString &parent) {
+  return path == parent || path.startsWith(parent + '/');
+}
+}
+
+QStringList BrowserProfileService::bookmarkRoots() {
+  return {QStringLiteral("toolbar"), QStringLiteral("menu"), QStringLiteral("other")};
+}
+QString BrowserProfileService::bookmarkFolderLabel(const QString &folder) {
+  const QString root = folder.section('/', 0, 0);
+  const QString label = I18n::text(QStringLiteral("library.root.") + root);
+  return folder.contains('/') ? label + QStringLiteral(" / ") + folder.section('/', 1).replace('/', QStringLiteral(" / ")) : label;
+}
+
+void BrowserProfileService::migrateBookmarks() {
+  if (preferences_.value(QStringLiteral("bookmarks/schema"), 0).toInt() >= 2) return;
+  // Freeze the old New Tab projection once, before any bookmark mutation.
+  // Even an empty projection is saved, so later bookmarks cannot create pins.
+  const QString quickKey = quickAccessStorageKey(QStringLiteral("gecko"));
+  if (!preferences_.contains(quickKey)) {
+    QJsonArray shortcuts;
+    const auto legacy = bookmarkItems();
+    for (const auto &item : legacy)
+      if (item.folder.isEmpty()) shortcuts.append(QJsonObject{{"url", item.url.toString(QUrl::FullyEncoded)}, {"title", item.title}});
+    if (shortcuts.isEmpty())
+      for (const auto &url : bookmarks()) shortcuts.append(QJsonObject{{"url", url.toString(QUrl::FullyEncoded)}, {"title", url.host()}});
+    preferences_.setValue(quickKey, QJsonDocument(shortcuts).toJson(QJsonDocument::Compact));
+  }
+  auto items = bookmarkItems();
+  for (auto &item : items) item.folder = QStringLiteral("toolbar") + (item.folder.isEmpty() ? QString() : '/' + item.folder);
+  QStringList folders;
+  for (const auto &folder : preferences_.value(QStringLiteral("bookmarks/folders")).toStringList())
+    if (!folder.trimmed().isEmpty()) folders.append(QStringLiteral("toolbar/") + folder);
+  preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
+  preferences_.setValue(QStringLiteral("bookmarks/schema"), 2);
+  saveBookmarkItems(items);
+}
+
 QList<BrowserProfileService::BookmarkItem> BrowserProfileService::bookmarkItems() const {
   QList<BookmarkItem> result;
-  QSet<QString> urlsSeen;
-
-  const QJsonDocument doc = QJsonDocument::fromJson(preferences_.value(QStringLiteral("bookmarks/items")).toByteArray());
-  if (doc.isArray()) {
-    for (const QJsonValue &val : doc.array()) {
-      const QJsonObject obj = val.toObject();
-      const QUrl url = BrowserSecurity::sanitizeUrlForPersistence(QUrl(obj.value(QStringLiteral("url")).toString()));
-      if (url.isValid() && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))) {
-        BookmarkItem item;
-        item.url = url;
-        item.title = obj.value(QStringLiteral("title")).toString();
-        if (item.title.isEmpty()) item.title = url.host();
-        item.folder = obj.value(QStringLiteral("folder")).toString();
-        item.dateAdded = QDateTime::fromString(obj.value(QStringLiteral("dateAdded")).toString(), Qt::ISODate);
-        if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::currentDateTimeUtc();
-        result.append(item);
-        urlsSeen.insert(url.toString(QUrl::FullyEncoded));
-      }
-    }
+  QSet<QString> seen;
+  const auto array = QJsonDocument::fromJson(preferences_.value(QStringLiteral("bookmarks/items")).toByteArray()).array();
+  for (const auto &value : array) {
+    const auto obj = value.toObject();
+    const QUrl url = BrowserSecurity::sanitizeUrlForPersistence(QUrl(obj.value("url").toString()));
+    if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https")) continue;
+    BookmarkItem item;
+    item.url = url; item.title = obj.value("title").toString(url.host()); item.folder = obj.value("folder").toString();
+    item.dateAdded = QDateTime::fromString(obj.value("dateAdded").toString(), Qt::ISODate);
+    if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::fromSecsSinceEpoch(0, QTimeZone::UTC);
+    for (const auto &tag : obj.value("tags").toArray()) item.tags.append(tag.toString());
+    result.append(item); seen.insert(url.toString(QUrl::FullyEncoded));
   }
-
-  for (const QUrl &bmUrl : bookmarks()) {
-    const QString encoded = bmUrl.toString(QUrl::FullyEncoded);
-    if (!urlsSeen.contains(encoded)) {
-      BookmarkItem item;
-      item.url = bmUrl;
-      item.title = bmUrl.host();
-      item.folder = QString();
-      item.dateAdded = QDateTime::currentDateTimeUtc();
-      result.append(item);
-      urlsSeen.insert(encoded);
-    }
+  for (const auto &url : bookmarks()) {
+    if (seen.contains(url.toString(QUrl::FullyEncoded))) continue;
+    BookmarkItem item{url.host(), url, QString{}, QDateTime::fromSecsSinceEpoch(0, QTimeZone::UTC), {}};
+    if (preferences_.value(QStringLiteral("bookmarks/schema")).toInt() >= 2) item.folder = QStringLiteral("toolbar");
+    result.append(item); seen.insert(url.toString(QUrl::FullyEncoded));
   }
-
   return result;
 }
 
-bool BrowserProfileService::addBookmark(const QUrl &url, const QString &title, const QString &folder) {
-  const QUrl persistentUrl = BrowserSecurity::sanitizeUrlForPersistence(url);
-  if (!persistentUrl.isValid() || (persistentUrl.scheme() != QLatin1String("http") && persistentUrl.scheme() != QLatin1String("https"))) return false;
-
-  const QString normalized = persistentUrl.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded);
-  const QString effectiveTitle = title.isEmpty() ? persistentUrl.host() : title;
-
-  QStringList urls = preferences_.value(QStringLiteral("bookmarks/urls")).toStringList();
-  if (!urls.contains(normalized)) {
-    urls.append(normalized);
-    preferences_.setValue(QStringLiteral("bookmarks/urls"), urls);
-  }
-
-  QList<BookmarkItem> items = bookmarkItems();
-  bool found = false;
-  for (auto &item : items) {
-    if (item.url.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded) == normalized) {
-      item.title = effectiveTitle;
-      item.folder = folder;
-      found = true;
-      break;
-    }
-  }
-  if (!found) {
-    BookmarkItem newItem;
-    newItem.url = persistentUrl;
-    newItem.title = effectiveTitle;
-    newItem.folder = folder;
-    newItem.dateAdded = QDateTime::currentDateTimeUtc();
-    items.append(newItem);
-  }
-
-  QJsonArray arr;
+void BrowserProfileService::saveBookmarkItems(const QList<BookmarkItem> &items) {
+  QJsonArray array;
+  QStringList urls;
   for (const auto &item : items) {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("url"), item.url.toString(QUrl::FullyEncoded));
-    obj.insert(QStringLiteral("title"), item.title);
-    obj.insert(QStringLiteral("folder"), item.folder);
-    obj.insert(QStringLiteral("dateAdded"), item.dateAdded.toUTC().toString(Qt::ISODate));
-    arr.append(obj);
-  }
-  preferences_.setValue(QStringLiteral("bookmarks/items"), QJsonDocument(arr).toJson(QJsonDocument::Compact));
-  preferences_.sync();
-  emit bookmarksChanged();
-  return true;
-}
-
-bool BrowserProfileService::removeBookmark(const QUrl &url) {
-  const QUrl persistentUrl = BrowserSecurity::sanitizeUrlForPersistence(url);
-  if (!persistentUrl.isValid()) return false;
-  const QString normalized = persistentUrl.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded);
-
-  QStringList urls = preferences_.value(QStringLiteral("bookmarks/urls")).toStringList();
-  const int removedCount = urls.removeAll(normalized);
-
-  const QJsonDocument doc = QJsonDocument::fromJson(preferences_.value(QStringLiteral("bookmarks/items")).toByteArray());
-  QJsonArray nextArr;
-  if (doc.isArray()) {
-    for (const QJsonValue &val : doc.array()) {
-      const QJsonObject obj = val.toObject();
-      const QString itemUrl = obj.value(QStringLiteral("url")).toString();
-      if (itemUrl != normalized && QUrl(itemUrl).adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded) != normalized) {
-        nextArr.append(val);
-      }
-    }
+    urls.append(item.url.toString(QUrl::FullyEncoded));
+    array.append(QJsonObject{{"url", item.url.toString(QUrl::FullyEncoded)}, {"title", item.title},
+        {"folder", item.folder}, {"dateAdded", item.dateAdded.toUTC().toString(Qt::ISODate)},
+        {"tags", QJsonArray::fromStringList(item.tags)}});
   }
   preferences_.setValue(QStringLiteral("bookmarks/urls"), urls);
-  preferences_.setValue(QStringLiteral("bookmarks/items"), QJsonDocument(nextArr).toJson(QJsonDocument::Compact));
+  preferences_.setValue(QStringLiteral("bookmarks/items"), QJsonDocument(array).toJson(QJsonDocument::Compact));
   preferences_.sync();
   emit bookmarksChanged();
-  return removedCount > 0;
 }
 
-bool BrowserProfileService::createBookmarkFolder(const QString &folderName) {
-  const QString clean = folderName.trimmed();
-  if (clean.isEmpty()) return false;
-  QStringList folders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
-  if (!folders.contains(clean)) {
-    folders.append(clean);
-    folders.sort();
-    preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
-    preferences_.sync();
-    emit bookmarksChanged();
-    return true;
+bool BrowserProfileService::updateBookmark(const QUrl &original, const QUrl &url, const QString &title,
+                                           const QString &folder, const QStringList &tags) {
+  const auto safe = BrowserSecurity::sanitizeUrlForPersistence(url);
+  const auto path = bookmarkPath(folder);
+  if (!safe.isValid() || (safe.scheme() != "http" && safe.scheme() != "https") || path.isEmpty()) return false;
+  auto items = bookmarkItems();
+  int index = -1;
+  for (int i = 0; i < items.size(); ++i) {
+    if (!original.isEmpty() && bookmarkKey(items[i].url) == bookmarkKey(original)) index = i;
+    if (bookmarkKey(items[i].url) == bookmarkKey(safe) && bookmarkKey(items[i].url) != bookmarkKey(original)) return false;
   }
+  if (!original.isEmpty() && index < 0) return false;
+  BookmarkItem item = index >= 0 ? items[index] : BookmarkItem{};
+  item.url = safe; item.title = title.trimmed().isEmpty() ? safe.host() : title.trimmed(); item.folder = path;
+  if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::currentDateTimeUtc();
+  item.tags.clear();
+  for (const auto &tag : tags) if (!tag.trimmed().isEmpty() && !item.tags.contains(tag.trimmed())) item.tags.append(tag.trimmed());
+  // Commit parent and item together: observers must never see a missing row.
+  auto folders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
+  if (path.contains('/') && !folders.contains(path)) folders.append(path);
+  preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
+  if (index < 0) items.append(item); else items[index] = item;
+  saveBookmarkItems(items); return true;
+}
+
+bool BrowserProfileService::addBookmark(const QUrl &url, const QString &title, const QString &folder) {
+  QStringList tags;
+  for (const auto &item : bookmarkItems()) if (bookmarkKey(item.url) == bookmarkKey(url)) tags = item.tags;
+  return updateBookmark(isBookmarked(url) ? url : QUrl{}, url, title, folder, tags);
+}
+bool BrowserProfileService::removeBookmark(const QUrl &url) {
+  auto items = bookmarkItems();
+  const auto count = items.size();
+  items.erase(std::remove_if(items.begin(), items.end(), [&](const auto &item) { return bookmarkKey(item.url) == bookmarkKey(url); }), items.end());
+  if (count == items.size()) return false;
+  saveBookmarkItems(items); return true;
+}
+bool BrowserProfileService::moveBookmark(const QUrl &url, int index) {
+  auto items = bookmarkItems();
+  QList<int> siblings;
+  int from = -1;
+  for (int i = 0; i < items.size(); ++i) if (bookmarkKey(items[i].url) == bookmarkKey(url)) from = i;
+  if (from < 0) return false;
+  for (int i = 0; i < items.size(); ++i) if (items[i].folder == items[from].folder) siblings.append(i);
+  index = std::clamp(index, 0, int(siblings.size()) - 1);
+  const auto item = items.takeAt(from);
+  int to = siblings[index];
+  items.insert(to, item);
+  saveBookmarkItems(items); return true;
+}
+bool BrowserProfileService::createBookmarkFolder(const QString &folderName) {
+  const auto path = bookmarkPath(folderName);
+  if (path.isEmpty() || bookmarkRoots().contains(path) || bookmarkFolders().contains(path)) return false;
+  auto folders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
+  folders.append(path); preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
+  preferences_.sync(); emit bookmarksChanged(); return true;
+}
+bool BrowserProfileService::removeBookmarkFolder(const QString &folderName, bool deleteContents) {
+  const auto path = bookmarkPath(folderName);
+  if (path.isEmpty() || bookmarkRoots().contains(path) || !bookmarkFolders().contains(path)) return false;
+  auto folders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
+  folders.removeIf([&](const QString &f) { return inBookmarkFolder(f, path); });
+  preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
+  auto items = bookmarkItems();
+  if (deleteContents) items.removeIf([&](const auto &item) { return inBookmarkFolder(item.folder, path); });
+  else for (auto &item : items) if (inBookmarkFolder(item.folder, path)) item.folder = path.section('/', 0, -2);
+  saveBookmarkItems(items); return true;
+}
+bool BrowserProfileService::moveBookmarkToFolder(const QUrl &url, const QString &targetFolder) {
+  for (const auto &item : bookmarkItems()) if (bookmarkKey(item.url) == bookmarkKey(url))
+    return updateBookmark(url, item.url, item.title, targetFolder, item.tags);
   return false;
 }
-
-bool BrowserProfileService::removeBookmarkFolder(const QString &folderName, bool deleteContents) {
-  const QString clean = folderName.trimmed();
-  if (clean.isEmpty()) return false;
-  QStringList folders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
-  folders.removeAll(clean);
-  preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
-
-  QList<BookmarkItem> items = bookmarkItems();
-  QList<BookmarkItem> nextItems;
-  QStringList urls = preferences_.value(QStringLiteral("bookmarks/urls")).toStringList();
-
-  for (auto item : items) {
-    if (item.folder.trimmed() == clean) {
-      if (deleteContents) {
-        urls.removeAll(item.url.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded));
-        continue;
-      } else {
-        item.folder = QString();
-        nextItems.append(item);
-      }
-    } else {
-      nextItems.append(item);
-    }
-  }
-
-  QJsonArray arr;
-  for (const auto &item : nextItems) {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("url"), item.url.toString(QUrl::FullyEncoded));
-    obj.insert(QStringLiteral("title"), item.title);
-    obj.insert(QStringLiteral("folder"), item.folder);
-    obj.insert(QStringLiteral("dateAdded"), item.dateAdded.toUTC().toString(Qt::ISODate));
-    arr.append(obj);
-  }
-  preferences_.setValue(QStringLiteral("bookmarks/urls"), urls);
-  preferences_.setValue(QStringLiteral("bookmarks/items"), QJsonDocument(arr).toJson(QJsonDocument::Compact));
-  preferences_.sync();
-  emit bookmarksChanged();
-  return true;
-}
-
-bool BrowserProfileService::moveBookmarkToFolder(const QUrl &url, const QString &targetFolder) {
-  const QUrl persistentUrl = BrowserSecurity::sanitizeUrlForPersistence(url);
-  if (!persistentUrl.isValid()) return false;
-  const QString normalized = persistentUrl.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded);
-
-  QList<BookmarkItem> items = bookmarkItems();
-  bool found = false;
-  for (auto &item : items) {
-    if (item.url.adjusted(QUrl::RemoveFragment).toString(QUrl::FullyEncoded) == normalized) {
-      item.folder = targetFolder.trimmed();
-      found = true;
-      break;
-    }
-  }
-  if (!found) return false;
-
-  if (!targetFolder.trimmed().isEmpty()) {
-    createBookmarkFolder(targetFolder.trimmed());
-  }
-
-  QJsonArray arr;
-  for (const auto &item : items) {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("url"), item.url.toString(QUrl::FullyEncoded));
-    obj.insert(QStringLiteral("title"), item.title);
-    obj.insert(QStringLiteral("folder"), item.folder);
-    obj.insert(QStringLiteral("dateAdded"), item.dateAdded.toUTC().toString(Qt::ISODate));
-    arr.append(obj);
-  }
-  preferences_.setValue(QStringLiteral("bookmarks/items"), QJsonDocument(arr).toJson(QJsonDocument::Compact));
-  preferences_.sync();
-  emit bookmarksChanged();
-  return true;
-}
-
 bool BrowserProfileService::renameBookmarkFolder(const QString &oldName, const QString &newName) {
-  const QString cleanOld = oldName.trimmed();
-  const QString cleanNew = newName.trimmed();
-  if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return false;
-
-  QStringList folders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
-  folders.removeAll(cleanOld);
-  if (!folders.contains(cleanNew)) folders.append(cleanNew);
-  folders.sort();
+  const auto from = bookmarkPath(oldName), to = bookmarkPath(newName);
+  if (from.isEmpty() || to.isEmpty() || bookmarkRoots().contains(from) || bookmarkRoots().contains(to) ||
+      !bookmarkFolders().contains(from) || bookmarkFolders().contains(to) || inBookmarkFolder(to, from)) return false;
+  auto folders = bookmarkFolders();
+  for (auto &folder : folders) if (inBookmarkFolder(folder, from)) folder = to + folder.mid(from.size());
+  folders.removeAll(QStringLiteral("toolbar")); folders.removeAll(QStringLiteral("menu")); folders.removeAll(QStringLiteral("other"));
   preferences_.setValue(QStringLiteral("bookmarks/folders"), folders);
-
-  QList<BookmarkItem> items = bookmarkItems();
-  for (auto &item : items) {
-    if (item.folder.trimmed() == cleanOld) {
-      item.folder = cleanNew;
-    }
-  }
-
-  QJsonArray arr;
-  for (const auto &item : items) {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("url"), item.url.toString(QUrl::FullyEncoded));
-    obj.insert(QStringLiteral("title"), item.title);
-    obj.insert(QStringLiteral("folder"), item.folder);
-    obj.insert(QStringLiteral("dateAdded"), item.dateAdded.toUTC().toString(Qt::ISODate));
-    arr.append(obj);
-  }
-  preferences_.setValue(QStringLiteral("bookmarks/items"), QJsonDocument(arr).toJson(QJsonDocument::Compact));
-  preferences_.sync();
-  emit bookmarksChanged();
-  return true;
+  auto items = bookmarkItems();
+  for (auto &item : items) if (inBookmarkFolder(item.folder, from)) item.folder = to + item.folder.mid(from.size());
+  saveBookmarkItems(items); return true;
 }
-
 QStringList BrowserProfileService::bookmarkFolders() const {
   QSet<QString> folders;
-  const QStringList savedFolders = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
-  for (const QString &f : savedFolders) {
-    if (!f.trimmed().isEmpty()) folders.insert(f.trimmed());
-  }
-  for (const auto &item : bookmarkItems()) {
-    if (!item.folder.trimmed().isEmpty()) {
-      folders.insert(item.folder.trimmed());
+  for (const auto &root : bookmarkRoots()) folders.insert(root);
+  QStringList paths = preferences_.value(QStringLiteral("bookmarks/folders")).toStringList();
+  for (const auto &item : bookmarkItems()) paths.append(item.folder);
+  for (const auto &path : paths) {
+    QString current = bookmarkPath(path);
+    while (!current.isEmpty()) {
+      folders.insert(current);
+      const auto slash = current.lastIndexOf('/');
+      current = slash < 0 ? QString{} : current.left(slash);
     }
   }
-  QStringList list = folders.values();
-  list.sort();
-  return list;
+  auto list = folders.values(); list.sort(); return list;
 }
 
 QString BrowserProfileService::exportBookmarksToHtml() const {
-  QString html = QStringLiteral("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
-                                "<!-- This is an automatically generated file. -->\n"
-                                "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
-                                "<TITLE>Bookmarks</TITLE>\n"
-                                "<H1>Bookmarks</H1>\n"
-                                "<DL><p>\n");
+  QString html = QStringLiteral("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n");
+  const auto folders = bookmarkFolders();
   const auto items = bookmarkItems();
-  QMap<QString, QList<BookmarkItem>> grouped;
-  for (const auto &item : items) {
-    grouped[item.folder].append(item);
-  }
-  const QStringList allFolders = bookmarkFolders();
-  for (const QString &f : allFolders) {
-    if (!grouped.contains(f)) grouped[f] = {};
-  }
-
-  if (grouped.contains(QString())) {
-    for (const auto &item : grouped.value(QString())) {
-      const qint64 ts = item.dateAdded.isValid() ? item.dateAdded.toSecsSinceEpoch() : QDateTime::currentSecsSinceEpoch();
-      html += QStringLiteral("    <DT><A HREF=\"%1\" ADD_DATE=\"%2\">%3</A>\n")
-                  .arg(item.url.toString(QUrl::FullyEncoded).toHtmlEscaped())
-                  .arg(ts)
-                  .arg(item.title.toHtmlEscaped());
+  std::function<void(const QString &)> writeFolder = [&](const QString &path) {
+    const bool root = bookmarkRoots().contains(path);
+    const QString attributes = root ? QStringLiteral(" DATA-DALINIRA-ROOT=\"%1\"%2").arg(path, path == "toolbar" ? QStringLiteral(" PERSONAL_TOOLBAR_FOLDER=\"true\"") : QString{}) : QString{};
+    html += QStringLiteral("<DT><H3%1>%2</H3>\n<DL><p>\n").arg(attributes, (root ? bookmarkFolderLabel(path) : path.section('/', -1)).toHtmlEscaped());
+    for (const auto &child : folders)
+      if (child.startsWith(path + '/') && child.count('/') == path.count('/') + 1) writeFolder(child);
+    for (const auto &item : items) {
+      if (item.folder != path) continue;
+      html += QStringLiteral("<DT><A HREF=\"%1\" ADD_DATE=\"%2\" TAGS=\"%3\">%4</A>\n")
+          .arg(item.url.toString(QUrl::FullyEncoded).toHtmlEscaped()).arg(item.dateAdded.toSecsSinceEpoch())
+          .arg(item.tags.join(',').toHtmlEscaped(), item.title.toHtmlEscaped());
     }
-  }
-
-  for (auto it = grouped.begin(); it != grouped.end(); ++it) {
-    if (it.key().isEmpty()) continue;
-    html += QStringLiteral("    <DT><H3 ADD_DATE=\"%1\">%2</H3>\n    <DL><p>\n")
-                .arg(QDateTime::currentSecsSinceEpoch())
-                .arg(it.key().toHtmlEscaped());
-    for (const auto &item : it.value()) {
-      const qint64 ts = item.dateAdded.isValid() ? item.dateAdded.toSecsSinceEpoch() : QDateTime::currentSecsSinceEpoch();
-      html += QStringLiteral("        <DT><A HREF=\"%1\" ADD_DATE=\"%2\">%3</A>\n")
-                  .arg(item.url.toString(QUrl::FullyEncoded).toHtmlEscaped())
-                  .arg(ts)
-                  .arg(item.title.toHtmlEscaped());
-    }
-    html += QStringLiteral("    </DL><p>\n");
-  }
-
-  html += QStringLiteral("</DL><p>\n");
-  return html;
+    html += QStringLiteral("</DL><p>\n");
+  };
+  for (const auto &root : bookmarkRoots()) writeFolder(root);
+  html += QStringLiteral("</DL><p>\n"); return html;
 }
 
 int BrowserProfileService::importBookmarksFromHtml(const QString &htmlContent) {
-  int importedCount = 0;
-  QString currentFolder;
-  const QStringList lines = htmlContent.split(QLatin1Char('\n'));
-  static const QRegularExpression folderRegex(QStringLiteral("<H3[^>]*>([^<]+)</H3>"), QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression bookmarkRegex(QStringLiteral("<A\\s+[^>]*HREF=[\"']([^\"']+)[\"'][^>]*>([^<]*)</A>"), QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression closeDlRegex(QStringLiteral("</DL>"), QRegularExpression::CaseInsensitiveOption);
-
-  for (const QString &line : lines) {
-    const QString trimmed = line.trimmed();
-    auto folderMatch = folderRegex.match(trimmed);
-    if (folderMatch.hasMatch()) {
-      currentFolder = folderMatch.captured(1).trimmed();
-      if (!currentFolder.isEmpty()) {
-        createBookmarkFolder(currentFolder);
-      }
+  // Tokenize Netscape bookmark HTML independent of line breaks and attribute
+  // order. The folder stack mirrors DL nesting; parsing never executes HTML.
+  static const QRegularExpression tokens(QStringLiteral(R"(<(H3|A)\b([^>]*)>([\s\S]*?)</\1\s*>|<(\/?)DL\b[^>]*>)"), QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression attributes(QStringLiteral(R"attr(([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))attr"));
+  const auto decode = [](const QString &text) { return QTextDocumentFragment::fromHtml(text).toPlainText(); };
+  auto items = bookmarkItems(); auto folders = bookmarkFolders(); QSet<QString> seen;
+  for (const auto &item : items) seen.insert(bookmarkKey(item.url));
+  QString current = QStringLiteral("other"), pending; QStringList stack; int count = 0;
+  auto matches = tokens.globalMatch(htmlContent);
+  while (matches.hasNext()) {
+    const auto match = matches.next();
+    if (match.captured(1).isEmpty()) {
+      if (match.captured(4).isEmpty()) { stack.append(current); if (!pending.isEmpty()) current = pending; pending.clear(); }
+      else if (!stack.isEmpty()) current = stack.takeLast();
       continue;
     }
-    if (closeDlRegex.match(trimmed).hasMatch()) {
-      currentFolder.clear();
+    QMap<QString, QString> attrs; auto attrMatches = attributes.globalMatch(match.captured(2));
+    while (attrMatches.hasNext()) { const auto a = attrMatches.next(); attrs[a.captured(1).toLower()] = decode(a.captured(2).isNull() ? (a.captured(3).isNull() ? a.captured(4) : a.captured(3)) : a.captured(2)); }
+    const auto title = decode(match.captured(3)).trimmed();
+    if (match.captured(1).compare(QStringLiteral("H3"), Qt::CaseInsensitive) == 0) {
+      QString root = attrs.value(QStringLiteral("data-dalinira-root"));
+      if (!bookmarkRoots().contains(root)) root.clear();
+      if (attrs.value(QStringLiteral("personal_toolbar_folder")).compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) root = QStringLiteral("toolbar");
+      if (root.isEmpty() && stack.size() <= 1) {
+        if (title == QStringLiteral("Bookmarks Menu")) root = QStringLiteral("menu");
+        if (title == QStringLiteral("Other Bookmarks")) root = QStringLiteral("other");
+        if (title == QStringLiteral("Bookmarks Toolbar")) root = QStringLiteral("toolbar");
+      }
+      pending = !root.isEmpty() ? root : bookmarkPath(current + '/' + title);
+      if (!title.isEmpty() && !pending.isEmpty() && !folders.contains(pending)) folders.append(pending);
       continue;
     }
-    auto bmMatch = bookmarkRegex.match(trimmed);
-    if (bmMatch.hasMatch()) {
-      const QUrl url(bmMatch.captured(1).trimmed());
-      QString title = bmMatch.captured(2).trimmed();
-      if (title.isEmpty()) title = url.host();
-      if (url.isValid() && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))) {
-        if (addBookmark(url, title, currentFolder)) {
-          importedCount++;
-        }
-      }
-    }
+    const auto url = BrowserSecurity::sanitizeUrlForPersistence(QUrl(attrs.value(QStringLiteral("href"))));
+    if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https") || seen.contains(bookmarkKey(url))) continue;
+    BookmarkItem item; item.url = url; item.title = title.isEmpty() ? url.host() : title; item.folder = current;
+    bool validDate = false; const auto seconds = attrs.value(QStringLiteral("add_date")).toLongLong(&validDate);
+    item.dateAdded = validDate ? QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::UTC) : QDateTime::currentDateTimeUtc();
+    if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::currentDateTimeUtc();
+    for (const auto &tag : attrs.value(QStringLiteral("tags")).split(',')) if (!tag.trimmed().isEmpty() && !item.tags.contains(tag.trimmed())) item.tags.append(tag.trimmed());
+    items.append(item); seen.insert(bookmarkKey(url)); ++count;
   }
-  return importedCount;
+  preferences_.setValue(QStringLiteral("bookmarks/folders"), folders); saveBookmarkItems(items); return count;
 }
 
 QString BrowserProfileService::secureDnsMode() const {
-  return preferences_.value(QStringLiteral("security/secureDnsMode"), QStringLiteral("system")).toString();
+  return preferences_.value(dalinira::privacy::secureDnsModeKey(), dalinira::privacy::defaultSecureDnsMode()).toString();
 }
 
 void BrowserProfileService::setSecureDnsMode(const QString &mode) {
-  preferences_.setValue(QStringLiteral("security/secureDnsMode"), mode);
+  preferences_.setValue(dalinira::privacy::secureDnsModeKey(), mode);
   preferences_.sync();
   applySecureDnsSettings();
   emit secureDnsChanged();
 }
 
 QString BrowserProfileService::secureDnsTemplate() const {
-  return preferences_.value(QStringLiteral("security/secureDnsTemplate"), QStringLiteral("https://cloudflare-dns.com/dns-query")).toString();
+  return preferences_.value(dalinira::privacy::secureDnsTemplateKey(), dalinira::privacy::defaultSecureDnsTemplate()).toString();
 }
 
 void BrowserProfileService::setSecureDnsTemplate(const QString &templateUrl) {
-  preferences_.setValue(QStringLiteral("security/secureDnsTemplate"), templateUrl);
+  preferences_.setValue(dalinira::privacy::secureDnsTemplateKey(), templateUrl);
   preferences_.sync();
   applySecureDnsSettings();
   emit secureDnsChanged();
 }
 
-void BrowserProfileService::applySecureDnsSettings() {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-  const QString mode = secureDnsMode();
-  QWebEngineGlobalSettings::DnsMode dnsMode;
-  if (mode == QLatin1String("secure")) {
-    dnsMode.secureMode = QWebEngineGlobalSettings::SecureDnsMode::SecureOnly;
-    const QString templ = secureDnsTemplate().trimmed();
-    if (!templ.isEmpty()) {
-      dnsMode.serverTemplates = QStringList{templ};
-    }
-  } else if (mode == QLatin1String("fallback")) {
-    dnsMode.secureMode = QWebEngineGlobalSettings::SecureDnsMode::SecureWithFallback;
-    const QString templ = secureDnsTemplate().trimmed();
-    if (!templ.isEmpty()) {
-      dnsMode.serverTemplates = QStringList{templ};
-    }
-  } else {
-    // "System default": use DNS-over-HTTPS with fallback to system DNS.
-    // Providing a valid serverTemplate ensures QWebEngineGlobalSettings::setDnsMode succeeds
-    // and enables DoH (which resolves HTTPS/SVCB records for ECH).
-    dnsMode.secureMode = QWebEngineGlobalSettings::SecureDnsMode::SecureWithFallback;
-    const QString templ = secureDnsTemplate().trimmed();
-    if (!templ.isEmpty()) {
-      dnsMode.serverTemplates = QStringList{templ};
-    }
+// Secure DNS (DNS over HTTPS) is a Gecko host preference set; the host does
+// not take DaliNira's mode yet, so the stored choice is kept for it.
+void BrowserProfileService::applySecureDnsSettings() {}
+
+BrowserProfileService::PrivacyResetResult BrowserProfileService::resetPrivacySecurityDefaults() {
+  namespace privacy = dalinira::privacy;
+  PrivacyResetResult result;
+  const privacy::StandardFontsInputs fontsBefore = privacy::standardFontsInputsFrom(preferences_);
+  const bool adultBefore = isAdultContentProtectionEnabled();
+  const QString dnsBefore = secureDnsMode();
+
+  // "Never stored" is the default of every key here: removing it lets a later
+  // default change apply too.
+  for (const QString &key : privacy::resettablePreferenceKeys()) {
+    if (!preferences_.contains(key)) continue;
+    preferences_.remove(key);
+    result.removedKeys.append(key);
   }
-  if (!QWebEngineGlobalSettings::setDnsMode(dnsMode) &&
-      dnsMode.secureMode == QWebEngineGlobalSettings::SecureDnsMode::SecureWithFallback && dnsMode.serverTemplates.isEmpty()) {
-    dnsMode.secureMode = QWebEngineGlobalSettings::SecureDnsMode::SystemOnly;
-    QWebEngineGlobalSettings::setDnsMode(dnsMode);
+  preferences_.sync();
+
+  // The global site-protection switches: stored explicitly (an absent key
+  // would fall back to a migrated legacy blocker file). The master switch
+  // last, so its reload request sees the reset auto-reload choice.
+  if (SiteProtectionSettings *site = siteProtection_ ? siteProtection_->settings() : nullptr) {
+    const auto reset = [&result](const char *name, bool current, bool value, const std::function<void(bool)> &set) {
+      if (current == value) return;
+      set(value);
+      result.changedSiteProtection.append(QString::fromLatin1(name));
+    };
+    reset("autoReload", site->autoReload(), privacy::kDefaultSiteProtectionAutoReload,
+          [site](bool v) { site->setAutoReload(v); });
+    reset("httpsByDefault", site->httpsByDefault(), privacy::kDefaultHttpsByDefault,
+          [site](bool v) { site->setHttpsByDefault(v); });
+    reset("fingerprintProtection", site->fingerprintProtection(), privacy::kDefaultFingerprintProtection,
+          [site](bool v) { site->setFingerprintProtection(v); });
+    reset("hideCookieNotices", site->hidesCookieNotices(), privacy::kDefaultHideCookieNotices,
+          [site](bool v) { site->setHidesCookieNotices(v); });
+    reset("protectionEnabled", site->protectionEnabled(), privacy::kDefaultSiteProtectionEnabled,
+          [site](bool v) { site->setProtectionEnabled(v); });
   }
-#endif
+  if (siteProtection_) siteProtection_->setTrackingParameterStrippingEnabled(stripsTrackingParameters());
+
+  const privacy::StandardFontsInputs fontsAfter = privacy::standardFontsInputsFrom(preferences_);
+  result.resistFingerprintingChanged = fontsBefore.resistFingerprinting != fontsAfter.resistFingerprinting;
+  result.standardFontsWantedAfter = privacy::standardFontsWanted(fontsAfter);
+  result.standardFontsWantedChanged = privacy::standardFontsWanted(fontsBefore) != result.standardFontsWantedAfter;
+
+  // The signals each setter would have sent: the Gecko host's live
+  // preferences, its cookie policy and the page follow them.
+  emit trackingProtectionChanged();
+  emit contentSettingsChanged();
+  if (secureDnsMode() != dnsBefore) applySecureDnsSettings();
+  emit secureDnsChanged();
+  if (isAdultContentProtectionEnabled() != adultBefore) emit adultContentProtectionChanged(isAdultContentProtectionEnabled());
+  return result;
 }
 
 bool BrowserProfileService::isOnboardingCompleted() const {

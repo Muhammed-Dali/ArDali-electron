@@ -1,21 +1,36 @@
 <?xml version="1.0"?>
-<!-- DaliNira Gecko Host: the only chrome document. It holds a stack of remote
-     content browsers. All visible tabs and navigation controls belong to Qt. -->
+<!-- DaliNira Gecko Host session controller. Loaded into a windowless chrome
+     browser (DaliNiraHostRegistry.sys.mjs), so it is never displayed on any
+     display backend. It owns the embedder IPC, the tab registry and policy;
+     the remote browsers live in display windows (display.xhtml). -->
 
 <?csp default-src chrome: resource:; script-src chrome:; style-src chrome: resource: 'unsafe-inline'; object-src 'none'; ?>
 
 <window
-  id="dng-host-window"
-  windowtype="dalinira:geckohost"
-  title="DaliNira Gecko Host"
-  width="1280"
-  height="800"
+  id="dng-host-controller"
+  windowtype="dalinira:geckocontroller"
+  title="DaliNira Gecko Host controller"
   xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
 >
   <script type="application/javascript" src="chrome://dng/content/ipc.js" />
+  <script type="application/javascript" src="chrome://dng/content/displays.js" />
+  <script type="application/javascript" src="chrome://dng/content/letterbox.js" />
   <script type="application/javascript" src="chrome://dng/content/tabs.js" />
   <script type="application/javascript" src="chrome://dng/content/keys.js" />
   <script type="application/javascript" src="chrome://dng/content/newtab.js" />
+  <script type="application/javascript" src="chrome://dng/content/core.js" />
+  <!-- <dng-test-hooks> -->
+  <script type="application/javascript" src="chrome://dng/content/netprobe.js" />
+  <!-- </dng-test-hooks> -->
+  <script type="application/javascript" src="chrome://dng/content/network.js" />
+  <script type="application/javascript" src="chrome://dng/content/extensions.js" />
+  <script type="application/javascript" src="chrome://dng/content/privacy.js" />
+  <script type="application/javascript" src="chrome://dng/content/contextmenu.js" />
+  <script type="application/javascript" src="chrome://dng/content/webapp.js" />
+  <script type="application/javascript" src="chrome://dng/content/fullscreen.js" />
+  <script type="application/javascript" src="chrome://dng/content/page-operations.js" />
+  <script type="application/javascript" src="chrome://dng/content/page-tools.js" />
+  <script type="application/javascript" src="chrome://dng/content/login.js" />
+  <script type="application/javascript" src="chrome://dng/content/lifecycle.js" />
   <script type="application/javascript" src="chrome://dng/content/host.js" />
-  <stack id="browser-stack" flex="1" />
 </window>

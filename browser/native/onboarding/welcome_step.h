@@ -2,9 +2,13 @@
 
 #include "onboarding_step.h"
 
+#include <QList>
+
 class QLabel;
 class QPushButton;
 class QComboBox;
+class QFrame;
+class QGridLayout;
 class QResizeEvent;
 
 namespace dalinira::onboarding {
@@ -34,28 +38,36 @@ class WelcomeStep final : public OnboardingStep {
 
  private:
   struct FeatureCardWidgets {
-    QWidget *card = nullptr;
+    QFrame *card = nullptr;
     QLabel *titleLabel = nullptr;
     QLabel *descLabel = nullptr;
   };
 
   void setupUi();
+  void relayoutFeatureCards(bool force = false);
   // Word-wrapped labels do not grow a box-layout row; size the cards from
   // their text at the current width so no translation is clipped.
   void fitFeatureCards();
-  QWidget *createDualEngineCard(const QString &title, const QString &description, FeatureCardWidgets &outWidgets);
-  QWidget *createFeatureCard(const QString &title, const QString &description,
-                             const QString &svgName, const QColor &accentColor,
-                             FeatureCardWidgets &outWidgets);
+  QFrame *createEngineCard(const QString &title, const QString &description, FeatureCardWidgets &outWidgets);
+  QFrame *createFeatureCard(const QString &title, const QString &description,
+                            const QString &svgName, const QColor &accentColor,
+                            bool tintIcon, const QString &cardKind,
+                            FeatureCardWidgets &outWidgets);
 
+  QFrame *mainCard_ = nullptr;
   QLabel *titleLabel_ = nullptr;
   QLabel *subtitleLabel_ = nullptr;
+  QGridLayout *featuresGrid_ = nullptr;
+  int currentGridMode_ = 0;  // 4 = 4+3, 3 = 3+3+1, 2 = 2+2+2+1
+
   QLabel *langLabel_ = nullptr;
   QComboBox *langCombo_ = nullptr;
   bool updatingLangCombo_ = false;
 
-  FeatureCardWidgets cardDualEngine_;
+  FeatureCardWidgets cardEngine_;
   FeatureCardWidgets cardPrivacy_;
+  FeatureCardWidgets cardTor_;
+  FeatureCardWidgets cardUblock_;
   FeatureCardWidgets cardAudio_;
   FeatureCardWidgets cardPulse_;
   FeatureCardWidgets cardDownload_;

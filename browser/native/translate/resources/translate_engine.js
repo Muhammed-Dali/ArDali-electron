@@ -1,5 +1,7 @@
-(function () {
-  if (window.__daliniraTranslate) return;
+(function (window, installHistoryHooks = true, canAccessDocument = () => true) {
+  if (window.__daliniraTranslate) return window.__daliniraTranslate;
+  const { document, NodeFilter, MutationObserver, history } = window;
+  const setTimeout = window.setTimeout.bind(window);
 
   const originalTexts = new WeakMap(); // Node/Element -> string (for text node) or { [attr]: string } (for element)
   const nodeMeta = new WeakMap(); // Text Node -> { state: 'original'|'pending'|'translated', originalText: string, translatedText: string, targetLang: string }
@@ -178,7 +180,7 @@
       if (root.tagName === 'IFRAME') {
         try {
           const doc = root.contentDocument;
-          if (doc && doc.body) {
+          if (doc && canAccessDocument(doc) && doc.body) {
             traverseNode(doc.body, collectList);
           }
         } catch (e) {
@@ -302,6 +304,7 @@
   }
 
   window.__daliniraTranslate = {
+    notifyNavigation: handleSpaNavigation,
     detect: function () {
       const html = document.documentElement;
       const htmlLang = html ? (html.getAttribute('lang') || html.getAttribute('xml:lang') || '') : '';
@@ -529,7 +532,7 @@
   };
 
   // Setup SPA pushState / replaceState / popstate hooks
-  if (typeof history !== 'undefined' && history.pushState && !history.__dalinira_patched) {
+  if (installHistoryHooks && typeof history !== 'undefined' && history.pushState && !history.__dalinira_patched) {
     history.__dalinira_patched = true;
     const origPush = history.pushState;
     history.pushState = function () {
@@ -549,4 +552,5 @@
       handleSpaNavigation();
     });
   }
-})();
+  return window.__daliniraTranslate;
+})(window);

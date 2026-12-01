@@ -1,6 +1,6 @@
 /* Browser shortcuts while a page has keyboard focus.
  *
- * Keys typed into a page reach this chrome window first: Gecko dispatches a
+ * Keys typed into a page reach its display window first: Gecko dispatches a
  * key event to the chrome document before it forwards it to the page's
  * content process, and a preventDefault() by chrome stops the forwarding
  * (WidgetEvent::PreventDefault, widget/BasicEvents.h). The embedder sends the
@@ -82,7 +82,9 @@ const DngKeys = (() => {
     if (!shortcut) return;
     event.preventDefault();
     event.stopPropagation();
-    const tab = DngTabs.tabForBrowser(event.target) || DngTabs.tabs.get(DngTabs.activeId);
+    // The page's tab, else the selected tab of the display window it was typed in.
+    const display = DngDisplays.all().find(item => item.window === event.currentTarget);
+    const tab = DngTabs.tabForBrowser(event.target) || DngTabs.tabs.get(display?.activeTabId);
     ipcTabSend(tab, "shortcut", { shortcut, repeat: event.repeat });
   }
 
@@ -99,12 +101,13 @@ const DngKeys = (() => {
     if (typeof msg.key !== "string" || !msg.key || msg.key.length > 32 || typeof msg.code !== "string" ||
         msg.code.length > 32 || !Array.isArray(msg.modifiers) || msg.modifiers.length > 3 ||
         msg.modifiers.some(modifier => !Object.hasOwn(MODIFIER_CODES, modifier)) ||
-        new Set(msg.modifiers).size !== msg.modifiers.length || tab.id !== DngTabs.activeId) {
+        new Set(msg.modifiers).size !== msg.modifiers.length || !DngTabs.isActive(tab)) {
       throw new Error("invalid-argument");
     }
     tab.browser.focus();
     const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
-    if (!tip.beginInputTransactionForTests(window)) throw new Error("command-failed");
+    // The tab's own display window, where its key events start.
+    if (!tip.beginInputTransactionForTests(tab.display.window)) throw new Error("command-failed");
     const modifier = key => new KeyboardEvent("", { key, code: MODIFIER_CODES[key] });
     for (const key of msg.modifiers) tip.keydown(modifier(key));
     const key = new KeyboardEvent("", { key: msg.key, code: msg.code });
@@ -113,8 +116,9 @@ const DngKeys = (() => {
     for (const key of [...msg.modifiers].reverse()) tip.keyup(modifier(key));
   }
 
-  function install() {
-    window.addEventListener("keydown", onKeyDown, { capture: true });
+  // Per display window: keys typed into a page reach that window's chrome first.
+  function install(win) {
+    win.addEventListener("keydown", onKeyDown, { capture: true });
   }
 
   return { install, setShortcuts, testKey, get testInput() { return TEST_INPUT; } };

@@ -22,14 +22,19 @@ QString localizedLanguageName(const QString &code) {
 }
 
 TranslateBubblePopup::TranslateBubblePopup(QWidget *parent)
-    : QFrame(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint
-                         | Qt::WindowDoesNotAcceptFocus) {
+    : QFrame(parent, Qt::ToolTip | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
   setAttribute(Qt::WA_TranslucentBackground, true);
   setAttribute(Qt::WA_StyledBackground, false);
   // Qt::Popup installs a native popup grab: wheel and pointer events outside
   // its rectangle are redirected to the popup until it closes. Translation is
-  // a persistent browser overlay, not a modal menu, so keep it as a transient
-  // non-activating tool window that only receives input inside its own bounds.
+  // a persistent browser overlay, not a modal menu, so keep it a non-activating
+  // window that only receives input inside its own bounds.
+  // Not Qt::Tool either: that is a window-manager-managed toplevel, and KWin
+  // flags a non-activating managed window as demanding attention (Plasma then
+  // reveals its auto-hiding panel). Qt::ToolTip is override-redirect on X11,
+  // like the tab hover card: no activation, no attention flag, no taskbar entry.
+  // It still receives clicks; BrowserWindow hides and re-anchors it because the
+  // window manager no longer does.
   setAttribute(Qt::WA_ShowWithoutActivating, true);
 #if defined(Q_OS_UNIX)
   setAttribute(Qt::WA_X11DoNotAcceptFocus, true);
@@ -254,6 +259,7 @@ void TranslateBubblePopup::setupMoreMenu() {
       } else {
         translator_->service()->removeAutoTranslateLanguage(translator_->sourceLanguage());
       }
+      translator_->service()->savePreferences();
     }
   });
 
@@ -261,6 +267,7 @@ void TranslateBubblePopup::setupMoreMenu() {
   connect(neverLangAct, &QAction::triggered, this, [this] {
     if (translator_ && translator_->service() && !translator_->sourceLanguage().isEmpty()) {
       translator_->service()->addNeverTranslateLanguage(translator_->sourceLanguage());
+      translator_->service()->savePreferences();
     }
     close();
   });

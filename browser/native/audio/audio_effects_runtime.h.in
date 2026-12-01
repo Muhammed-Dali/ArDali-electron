@@ -1,0 +1,3 @@
+#pragma once
+// The reference script and the packaged native actor share this template.
+inline constexpr const char kDaliNiraAudioRuntime[] = R"DNG_AUDIO(@DALINIRA_AUDIO_RUNTIME@)DNG_AUDIO";

@@ -214,8 +214,10 @@ QWidget *DetachedTabWindowController::createDetachedWindow(
   platformBackend_->moveWindow(detachedWindow_, targetTopLeft);
   platformBackend_->bringToFront(detachedWindow_);
 
+  // Qt's Wayland plugin cannot set a window's opacity (it only warns).
   const bool useOpacityTrick =
       qgetenv("QT_QPA_PLATFORM") != "offscreen" &&
+      !QGuiApplication::platformName().startsWith(QLatin1String("wayland")) &&
       TabAnimationMetrics::animationsEnabled();
 
   if (useOpacityTrick) {
@@ -268,7 +270,8 @@ void DetachedTabWindowController::moveDetachedWindow(
 void DetachedTabWindowController::finalizeDetachedWindow() {
   if (detachedWindow_) {
     detachedWindow_->unsetCursor();
-    if (qgetenv("QT_QPA_PLATFORM") != "offscreen") {
+    if (qgetenv("QT_QPA_PLATFORM") != "offscreen" &&
+        !QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
       detachedWindow_->setWindowOpacity(1.0);
     }
     detachedWindow_->setProperty("daliniraDragCaptureShell", false);

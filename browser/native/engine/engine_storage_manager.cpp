@@ -16,15 +16,7 @@ QString EngineStorageManager::sharedDir() const {
 }
 
 QString EngineStorageManager::engineDir(EngineType type) const {
-  switch (type) {
-    case EngineType::Chromium:
-      return baseDataDir_ + QStringLiteral("/chromium");
-    case EngineType::WebKit:
-      return baseDataDir_ + QStringLiteral("/webkit");
-    case EngineType::Gecko:
-      return baseDataDir_ + QStringLiteral("/gecko");
-  }
-  return baseDataDir_ + QStringLiteral("/unknown");
+  return baseDataDir_ + QLatin1Char('/') + engineKey(type);
 }
 
 QString EngineStorageManager::cookiesPath(EngineType type) const {

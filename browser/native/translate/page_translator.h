@@ -5,7 +5,6 @@
 #include <QString>
 #include <QTimer>
 #include <QUrl>
-#include <QWebEngineView>
 #include <functional>
 #include "engine/engine_view.h"
 
@@ -24,7 +23,6 @@ class PageTranslator : public QObject {
   };
   Q_ENUM(State)
 
-  PageTranslator(QWebEngineView *view, TranslateService *service, QObject *parent = nullptr);
   PageTranslator(dalinira::engine::EngineView *view, TranslateService *service,
                  QObject *parent = nullptr);
   ~PageTranslator() override;
@@ -34,7 +32,6 @@ class PageTranslator : public QObject {
   QString targetLanguage() const;
   QString lastError() const;
   uint64_t currentGeneration() const;
-  QWebEngineView *view() const { return view_.data(); }
   dalinira::engine::EngineView *engineView() const { return engineView_.data(); }
   TranslateService *service() const { return service_; }
 
@@ -67,8 +64,12 @@ class PageTranslator : public QObject {
   QUrl pageUrl() const;
   void runJavaScript(const QString &script,
                      std::function<void(const QVariant &)> callback = {});
+  void requestTranslationData(bool extract, std::function<void(const QVariant &)> callback);
+  void requestTranslationOperation(const QString &operation, const QJsonObject &arguments,
+                                   std::function<void(const QVariant &)> callback);
+  void finishTranslation(uint64_t generation);
+  void pageOperationFailed(uint64_t generation);
 
-  QPointer<QWebEngineView> view_;
   QPointer<dalinira::engine::EngineView> engineView_;
   TranslateService *service_ = nullptr;
   State state_ = State::Idle;
@@ -80,4 +81,5 @@ class PageTranslator : public QObject {
   QTimer *mutationPollTimer_ = nullptr;
   bool isDynamicTranslating_ = false;
   QString pendingManualTarget_;
+  const QString operationClient_;
 };

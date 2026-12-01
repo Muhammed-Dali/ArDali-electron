@@ -44,7 +44,8 @@ QVector<TabGeometry> TabLayoutModel::computeLayout(
     int draggedIndex,
     int insertionSlot,
     std::optional<QPoint> draggedTabTopLeft,
-    const QFont &font) const {
+    const QFont &font,
+    int scrollOffset) const {
   QVector<TabGeometry> result;
   const int count = items.size();
   if (count <= 0) return result;
@@ -75,7 +76,9 @@ QVector<TabGeometry> TabLayoutModel::computeLayout(
       itemWidth = unpinnedWidth;
     }
 
-    slotRects[slot] = QRect(currentX, 0, itemWidth, tabHeight);
+    // Pinned slots are fixed; unpinned slots scroll with the offset.
+    const int shift = slot < pinnedCount ? 0 : scrollOffset;
+    slotRects[slot] = QRect(currentX - shift, 0, itemWidth, tabHeight);
     currentX += itemWidth;
   }
 
@@ -97,6 +100,7 @@ QVector<TabGeometry> TabLayoutModel::computeLayout(
     geom.isAudible = items[i].isAudible;
     geom.isLoading = items[i].isLoading;
     geom.isSleeping = items[i].isSleeping;
+    geom.isTor = items[i].isTor;
     geom.isActive = (i == activeIndex);
     geom.isDragged = (i == draggedIndex);
 
@@ -225,7 +229,8 @@ int TabLayoutModel::computeInsertionSlot(
     int availableWidth,
     const QVector<TabModelItem> &items,
     int draggedIndex,
-    const QPoint &draggedLocalPoint) const {
+    const QPoint &draggedLocalPoint,
+    int scrollOffset) const {
   const int count = items.size();
   if (count <= 1) return 0;
 
@@ -250,7 +255,9 @@ int TabLayoutModel::computeInsertionSlot(
     currentX += itemWidth;
   }
 
-  const int cursorX = draggedLocalPoint.x();
+  // Viewport x -> content x: pinned tabs are fixed, unpinned ones scrolled.
+  int cursorX = draggedLocalPoint.x();
+  if (cursorX >= pinnedCount * metrics_.pinnedTabWidth) cursorX += scrollOffset;
 
   // Find slot using midpoints between adjacent slot centers as transition boundaries
   int targetSlot = count - 1;
@@ -269,7 +276,8 @@ int TabLayoutModel::computeExternalInsertionIndex(
     int availableWidth,
     const QVector<TabModelItem> &items,
     bool draggedTabPinned,
-    const QPoint &draggedLocalPoint) const {
+    const QPoint &draggedLocalPoint,
+    int scrollOffset) const {
   const int count = items.size();
   if (count == 0) return 0;
 
@@ -283,16 +291,76 @@ int TabLayoutModel::computeExternalInsertionIndex(
   const int minIndex = draggedTabPinned ? 0 : pinnedCount;
   const int maxIndex = draggedTabPinned ? pinnedCount : count;
 
+  int cursorX = draggedLocalPoint.x();
+  if (cursorX >= pinnedCount * metrics_.pinnedTabWidth) cursorX += scrollOffset;
+
   int currentX = 0;
   for (int slot = 0; slot < count; ++slot) {
     const int width = slot < pinnedCount ? metrics_.pinnedTabWidth
                                          : unpinnedWidth;
-    if (draggedLocalPoint.x() < currentX + width / 2) {
+    if (cursorX < currentX + width / 2) {
       return std::clamp(slot, minIndex, maxIndex);
     }
     currentX += width;
   }
   return maxIndex;
+}
+
+namespace {
+int countPinned(const QVector<TabModelItem> &items) {
+  int pinned = 0;
+  for (const auto &item : items) {
+    if (item.isPinned) ++pinned;
+  }
+  return pinned;
+}
+}  // namespace
+
+int TabLayoutModel::computePinnedWidth(const QVector<TabModelItem> &items) const {
+  return countPinned(items) * metrics_.pinnedTabWidth;
+}
+
+int TabLayoutModel::computeViewportWidth(int availableWidth, const QVector<TabModelItem> &items) const {
+  const int reservedForNewTab = metrics_.newTabButtonWidth + metrics_.newTabButtonGap + 4;
+  return std::max(0, availableWidth - computePinnedWidth(items) - reservedForNewTab);
+}
+
+int TabLayoutModel::computeContentWidth(int availableWidth, const QVector<TabModelItem> &items) const {
+  const int pinned = countPinned(items);
+  const int unpinned = items.size() - pinned;
+  if (unpinned <= 0) return 0;
+  return unpinned * computeUnpinnedTabWidth(availableWidth, pinned, unpinned);
+}
+
+int TabLayoutModel::computeMaxScrollOffset(int availableWidth, const QVector<TabModelItem> &items) const {
+  return std::max(0, computeContentWidth(availableWidth, items) - computeViewportWidth(availableWidth, items));
+}
+
+int TabLayoutModel::clampScrollOffset(int offset, int availableWidth, const QVector<TabModelItem> &items) const {
+  return std::clamp(offset, 0, computeMaxScrollOffset(availableWidth, items));
+}
+
+int TabLayoutModel::computeRevealOffset(int availableWidth, const QVector<TabModelItem> &items,
+                                        int activeIndex, int currentOffset, int margin) const {
+  const int clamped = clampScrollOffset(currentOffset, availableWidth, items);
+  const int pinned = countPinned(items);
+  if (activeIndex < pinned || activeIndex >= items.size()) return clamped;  // fixed, or no tab
+
+  const int unpinned = items.size() - pinned;
+  const int width = computeUnpinnedTabWidth(availableWidth, pinned, unpinned);
+  const int viewport = computeViewportWidth(availableWidth, items);
+  const int left = (activeIndex - pinned) * width;
+  const int right = left + width;
+  const int content = unpinned * width;
+
+  int offset = clamped;
+  // Keep `margin` px of neighbour content next to the tab (the active tab's
+  // shoulders and the edge fade), except at the very ends of the content.
+  const int needRight = std::min(right + margin, content);
+  const int needLeft = std::max(left - margin, 0);
+  if (needRight > offset + viewport) offset = needRight - viewport;
+  if (needLeft < offset) offset = needLeft;  // the tab's left edge wins when it cannot all fit
+  return clampScrollOffset(offset, availableWidth, items);
 }
 
 void TabLayoutModel::applyVisualRect(
@@ -331,7 +399,11 @@ bool TabLayoutModel::isOutsideDetachBoundary(const QPoint &localPoint, const QSi
 QRect TabLayoutModel::computeNewTabButtonRect(int visualTabsRight, const QSize &stripSize) const {
   const int btnW = metrics_.newTabButtonWidth;
   const int btnH = metrics_.newTabButtonWidth;
-  const int x = visualTabsRight + 1 + metrics_.newTabButtonGap;
+  // After the last tab, but never past the strip's end: with more tabs than
+  // fit, the "+" stays fully inside the strip and the tabs are clipped instead.
+  constexpr int kTrailingMargin = 4;
+  const int x = std::max(0, std::min(visualTabsRight + 1 + metrics_.newTabButtonGap,
+                                     stripSize.width() - btnW - kTrailingMargin));
   const int y = std::max(0, (stripSize.height() - btnH) / 2);
   return QRect(x, y, btnW, btnH);
 }

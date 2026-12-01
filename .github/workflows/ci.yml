@@ -1,8 +1,9 @@
 name: Linux CI
 
 # Normal pushes and pull requests run the build and the non-GUI test tier
-# (unit + integration, Qt offscreen platform, no display server). The GUI tier
-# (real windows, WebKit and QtWebEngine processes) runs only when requested:
+# (engine-free unit + integration tests, Qt offscreen platform, no display
+# server, no Gecko engine session). The GUI tier (real windows) runs only when
+# requested:
 # Actions > Linux CI > Run workflow > gui_tests. Packages are built and
 # fresh-install tested by packages.yml.
 on:
@@ -63,10 +64,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential ca-certificates cmake ffmpeg git ninja-build nodejs \
             libssl-dev libpsl-dev pkg-config qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-webengine-dev dbus \
-            libwebkit2gtk-4.1-dev libgstreamer1.0-dev gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
-            gstreamer1.0-gl gstreamer1.0-alsa
+            qt6-declarative-dev libglib2.0-dev dbus
 
       - name: Install Fedora build dependencies
         if: ${{ matrix.package_family == 'dnf' }}
@@ -76,9 +74,7 @@ jobs:
             cmake ffmpeg-free gcc-c++ git ninja-build nodejs openssl-devel \
             libpsl-devel pkgconf-pkg-config \
             qt6-qtbase-devel qt6-qtimageformats qt6-qtsvg-devel \
-            qt6-qtwebengine-devel dbus \
-            webkit2gtk4.1-devel gstreamer1-devel gstreamer1-plugins-base \
-            gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav
+            qt6-qtdeclarative-devel glib2-devel dbus
 
       - name: Install Arch build dependencies
         if: ${{ matrix.package_family == 'pacman' }}
@@ -86,9 +82,8 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             cmake ffmpeg git ninja nodejs openssl libpsl pkgconf \
-            qt6-base qt6-imageformats qt6-svg qt6-webengine \
-            dbus \
-            webkit2gtk-4.1 gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+            qt6-base qt6-declarative qt6-imageformats qt6-svg glib2 libsecret \
+            dbus
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,11 +91,9 @@ jobs:
           submodules: false
 
       - name: Configure
-        # Test-only: CI cannot build the private WebKitGTK runtime for every
-        # push, so this job compiles WebKit against the system WebKitGTK.
-        # Such a build cannot be installed or packaged (CMakeLists.txt);
-        # packages.yml always builds against the private runtime SDK.
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDALINIRA_ALLOW_SYSTEM_WEBKIT_FOR_TESTS=ON -DDALINIRA_PHASE22D_TEST_TIMEOUT=${{ matrix.package_family == 'pacman' && '180' || '120' }}
+        # Gecko only. No Gecko runtime on the runner: the engine-free tests
+        # run, and tests that start the real engine are excluded below.
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDALINIRA_PHASE22D_TEST_TIMEOUT=${{ matrix.package_family == 'pacman' && '180' || '120' }}
 
       - name: Build
         run: cmake --build build --parallel 2
@@ -142,14 +135,12 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QPA_PLATFORM_PLUGIN_PATH: ${{ matrix.package_family == 'apt' && '/usr/lib/x86_64-linux-gnu/qt6/plugins' || (matrix.package_family == 'dnf' && '/usr/lib64/qt6/plugins' || '/usr/lib/qt6/plugins') }}
-          QTWEBENGINE_DISABLE_SANDBOX: "1"
-          QTWEBENGINE_CHROMIUM_FLAGS: --no-sandbox --disable-gpu --disable-web-resources
           DBUS_SYSTEM_BUS_ADDRESS: unix:path=/run/dbus/system_bus_socket
-          DALINIRA_SLOW_WEBENGINE_CI: ${{ matrix.package_family == 'pacman' && '1' || '0' }}
         run: |
           # Verify D-Bus one more time
           ls -la /run/dbus/system_bus_socket || echo "Warning: D-Bus socket not found"
-          ctest --test-dir build --output-on-failure -LE gui \
+          ctest --test-dir build --output-on-failure -LE 'gui|live' \
+            -E 'real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|newtab-security' \
             --timeout ${{ matrix.package_family == 'pacman' && '180' || '120' }}
 
       - name: Install Xvfb for the GUI tier
@@ -167,10 +158,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: xcb
           QT_QPA_PLATFORM_PLUGIN_PATH: ${{ matrix.package_family == 'apt' && '/usr/lib/x86_64-linux-gnu/qt6/plugins' || (matrix.package_family == 'dnf' && '/usr/lib64/qt6/plugins' || '/usr/lib/qt6/plugins') }}
-          QTWEBENGINE_DISABLE_SANDBOX: "1"
-          QTWEBENGINE_CHROMIUM_FLAGS: --no-sandbox --disable-gpu --disable-web-resources
           DBUS_SYSTEM_BUS_ADDRESS: unix:path=/run/dbus/system_bus_socket
-          DALINIRA_SLOW_WEBENGINE_CI: ${{ matrix.package_family == 'pacman' && '1' || '0' }}
           DALINIRA_GUI_TESTS: "1"
           # CI runners have no GPU; keep every GL user on Mesa's software
           # rasterizer. Desktops use scripts/safe-gui-test.sh instead.

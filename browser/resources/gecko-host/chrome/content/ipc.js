@@ -18,8 +18,13 @@ const DngIpc = (() => {
   let commandSequence = 0;
   let negotiatedProtocol = 1;
   const MAX_FRAME = 64 * 1024;
-  const COMMANDS = new Set(["load_internal_page", "internal_state", "commit_internal_action", "retire_internal", "load", "back", "forward", "reload", "stop", "shutdown", "create_tab", "close_tab", "activate_tab", "load_url", "list_tabs", "cancel_request", "recover_tab", "set_shortcuts",
-    ...(Services.env.get("DNG_TEST_INPUT") === "1" ? ["test_key", "test_newtab"] : [])]);
+  const COMMANDS = new Set(["present_window", "save_link", "print_pdf", "print_document", "snapshot", "set_muted", "set_cookie_policy", "set_preferences", "create_window", "close_window", "move_tab", "network_response", "worker_network_response", "set_privacy_policy", "clear_site_data", "get_site_data_usage", "clear_browsing_data", "set_zoom", "find", "find_clear", "permission_response", "load_internal_page", "internal_state", "internal_suggestions", "commit_internal_action", "retire_internal", "load", "back", "forward", "reload", "stop", "shutdown", "create_tab", "close_tab", "activate_tab", "load_url", "list_tabs", "cancel_request", "recover_tab", "set_shortcuts",
+    "request_context_menu", "context_menu_edit", "web_app_icon", "exit_fullscreen", "page_operation", "configure_audio", "set_lifecycle", "set_view_active", "set_inactive_media", "fill_login",
+    "extension_action_click", "extension_action_dismiss", "extension_update_install", "extension_manage_ubo", "extensions_list", "extension_manage",
+    // <dng-test-hooks>
+    ...(Services.env.get("DNG_TEST_INPUT") === "1" ? ["test_key", "test_newtab", "test_windows", "test_move_fault", "test_network", "test_context_menu", "test_page_operation", "test_lifecycle", "test_lifecycle_case", "test_ubo_ui"] : []),
+    // </dng-test-hooks>
+  ]);
 
   let input = null;
   let output = null;
@@ -91,7 +96,11 @@ const DngIpc = (() => {
         ![1, 2, 3].includes(msg.protocol) ||
         typeof msg.windowTag !== "string" ||
         !/^[0-9a-f]{32}$/.test(msg.windowTag) ||
-        (msg.protocol === 3 && msg.sessionId !== sessionId)
+        (msg.protocol === 3 && msg.sessionId !== sessionId) ||
+        // The first display window's id: exactly when multi-window-v1 was accepted.
+        (Array.isArray(msg.features) && msg.features.includes(DngDisplays.feature)
+          ? typeof msg.windowId !== "string" || !/^win-[0-9a-f]{32}$/.test(msg.windowId) || msg.protocol !== 3
+          : "windowId" in msg)
       ) {
         close("first frame from embedder was not a valid welcome");
         return;
@@ -99,12 +108,24 @@ const DngIpc = (() => {
       negotiatedProtocol = msg.protocol;
       welcomed = true;
       DngNewTab.negotiate(msg.features);
-      handlers.onWelcome(msg.windowTag);
+      DngCore.negotiate(msg.features);
+      DngNetwork.negotiate(msg.features);
+      DngPrivacy.negotiate(msg.features);
+      DngContextMenu.negotiate(msg.features);
+      DngWebApp.negotiate(msg.features);
+      DngFullscreen.negotiate(msg.features);
+      DngPageOperations.negotiate(msg.features);
+      DngPageTools.negotiate(msg.features);
+      DngLogin.negotiate(msg.features);
+      DngLifecycle.negotiate(msg.features);
+      DngDisplays.negotiate(msg.features);
+      handlers.onWelcome(msg.windowTag, msg.windowId);
       return;
     }
     if (negotiatedProtocol === 3) {
       if (msg.sessionId !== sessionId || !Number.isSafeInteger(msg.commandSequence) ||
           msg.commandSequence <= commandSequence) {
+        if (msg && typeof msg === "object") { delete msg.username; delete msg.password; }
         send("error", { code: "invalid-session-or-sequence", command: String(msg.type).slice(0, 64),
           ...(typeof msg.requestId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(msg.requestId) ? { requestId: msg.requestId } : {}) });
         return;
@@ -113,6 +134,7 @@ const DngIpc = (() => {
     }
     if (!COMMANDS.has(msg.type) || (negotiatedProtocol === 1 &&
         !["load", "back", "forward", "reload", "stop", "shutdown"].includes(msg.type))) {
+      if (msg && typeof msg === "object") { delete msg.username; delete msg.password; }
       send("error", { code: "unknown-command", command: String(msg.type).slice(0, 64),
         ...(typeof msg.requestId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(msg.requestId) ? { requestId: msg.requestId } : {}) });
       return;
@@ -120,7 +142,9 @@ const DngIpc = (() => {
     try {
       handlers.onCommand(msg);
     } catch (e) {
-      send("error", { code: "command-failed", command: msg.type, message: String(e).slice(0, 200) });
+      if (msg && typeof msg === "object") { delete msg.username; delete msg.password; }
+      send("error", { code: "command-failed", command: msg.type,
+        ...(msg.type === "fill_login" ? {} : { message: String(e).slice(0, 200) }) });
     }
   }
 
@@ -151,11 +175,14 @@ const DngIpc = (() => {
           break;
         }
         const body = inBuf.subarray(4, 4 + len);
-        inBuf = inBuf.slice(4 + len);
         let msg;
         try {
-          msg = JSON.parse(decoder.decode(body));
+          const text = decoder.decode(body);
+          body.fill(0);
+          inBuf = inBuf.slice(4 + len);
+          msg = JSON.parse(text);
         } catch (e) {
+          body.fill(0);
           close("malformed frame");
           return;
         }
@@ -193,7 +220,9 @@ const DngIpc = (() => {
     input = transport.openInputStream(0, 0, 0).QueryInterface(Ci.nsIAsyncInputStream);
     binIn = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
     binIn.setInputStream(input);
-    send("hello", { protocol: PROTOCOL, supportedProtocols: [1, 2, 3], features: [DngNewTab.feature], sessionId, token, pid: Services.appinfo.processID });
+    send("hello", { protocol: PROTOCOL, supportedProtocols: [1, 2, 3], features: [DngNewTab.feature, DngCore.feature, DngNetwork.feature, DngNetwork.workerFeature, DngPrivacy.feature, DngPrivacy.overrideFeature, DngPrivacy.cookieNoticesFeature, DngPrivacy.dataFeature, DngContextMenu.feature, DngContextMenu.editFeature, DngWebApp.feature, DngFullscreen.feature, DngPageOperations.feature, DngLifecycle.feature,
+      DngWebApp.identityFeature, DngNetwork.webAppNavigationFeature, DngLifecycle.discardFeature, DngPageOperations.translationFeature, DngPageOperations.audioFeature, DngPageTools.feature, DngLogin.feature,
+      DngDisplays.feature, DngDisplays.embeddedFeature, DngDisplays.embeddedSizeFeature, DngDisplays.tabMoveFeature, DngDisplays.privateFeature], sessionId, token, pid: Services.appinfo.processID });
     input.asyncWait({ onInputStreamReady: onReadable }, 0, 0, Services.tm.mainThread);
   }
 

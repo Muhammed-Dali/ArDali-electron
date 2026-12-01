@@ -10,6 +10,11 @@
 #include <QMouseEvent>
 #include <QScreen>
 #include <QSet>
+#include <QScopedValueRollback>
+#include <QTimer>
+#include <QCursor>
+#include <QPointer>
+#include <QWindow>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -23,6 +28,9 @@ static bool isDiagnosticsEnabled() {
                                   "DALINIRA_TAB_DIAGNOSTICS") == 1;
   return enabled;
 }
+
+// Diagnostics only: why the next cancelDrag() runs (GUI thread).
+static const char *g_cancelReason = "unspecified";
 
 static void logDetachGeometry(
     const TabLayoutModel &layoutModel,
@@ -136,8 +144,30 @@ void TabDragController::endPointerCapture() {
 }
 
 bool TabDragController::eventFilter(QObject *watched, QEvent *event) {
-  Q_UNUSED(watched);
-  if (!session_.isActive()) return QObject::eventFilter(watched, event);
+  if (!session_.isActive() || finishingDrag_) return QObject::eventFilter(watched, event);
+  if (event->type() == QEvent::ApplicationDeactivate ||
+      (event->type() == QEvent::FocusOut && watched == pointerCaptureOwner_)) {
+    g_cancelReason = event->type() == QEvent::ApplicationDeactivate ? "ApplicationDeactivate"
+                                                                     : "FocusOut(captureOwner)";
+    cancelDrag(false);
+    return false;
+  }
+  if (event->type() == QEvent::WindowDeactivate && watched == session_.currentWindow()) {
+    // Internal shell/target activation can deactivate the old owner during
+    // transfer. Decide after that handoff; genuine focus elsewhere cancels.
+    // No active window at all is the transient state while a detached
+    // window's only tab is attached elsewhere and that window goes away; the
+    // application losing focus is handled by ApplicationDeactivate above.
+    const auto id = session_.sessionId();
+    QTimer::singleShot(0, this, [this, id] {
+      if (!session_.isActive() || finishingDrag_ || session_.sessionId() != id) return;
+      QWidget *active = QApplication::activeWindow();
+      if (active && active != session_.currentWindow() && active != session_.sourceWindow()) {
+        g_cancelReason = "WindowDeactivate(activeElsewhere)";
+        cancelDrag(false);
+      }
+    });
+  }
 
   if (event->type() == QEvent::MouseMove) {
     auto *mouse = static_cast<QMouseEvent *>(event);
@@ -211,6 +241,11 @@ void TabDragController::handleMousePress(
 
 void TabDragController::handleMouseMove(const QPoint &globalPos) {
   if (!session_.isActive()) return;
+  if (!resolveDraggedTab()) {
+    g_cancelReason = "resolveDraggedTab(move)";
+    cancelDrag();
+    return;
+  }
 
   const DragState currentState = session_.state();
 
@@ -262,12 +297,14 @@ void TabDragController::handleMouseRelease(const QPoint &globalPos) {
   }
 
   handleMouseMove(globalPos);
+  if (!session_.isActive()) return;
   completeDrag(globalPos);
 }
 
 void TabDragController::handleCancel() {
   if (!session_.isActive()) return;
 
+  g_cancelReason = "handleCancel";
   cancelDrag();
 }
 
@@ -360,7 +397,7 @@ void TabDragController::updateInStripDragAt(
   const int centerAdjustment = draggedRect.width() / 2 - session_.pressOffsetInTab().x();
   const QPoint draggedCenter(localPos.x() + centerAdjustment, localPos.y());
   const int newSlot = layoutModel.computeInsertionSlot(
-      strip->width(), items, currentIndex, draggedCenter);
+      strip->width(), items, currentIndex, draggedCenter, strip->scrollOffset());
   if (newSlot != session_.currentInsertionSlot()) {
     session_.setCurrentInsertionSlot(newSlot);
     if (isDiagnosticsEnabled()) {
@@ -404,7 +441,7 @@ void TabDragController::performDetach(const QPoint &globalPos) {
 
   if (movingLastTab) {
     // The source window IS the dragged window — no new shell, no transfer.
-    // In Chromium, dragging the only tab moves the window itself. If maximized,
+    // Dragging the only tab moves the window itself. If maximized,
     // restore it to normal floating geometry anchored at the grabbed tab.
     if (originWindow && (originWindow->isMaximized() || originWindow->isFullScreen() ||
                          (originWindow->windowState() & (Qt::WindowMaximized | Qt::WindowFullScreen)))) {
@@ -472,6 +509,12 @@ void TabDragController::performDetach(const QPoint &globalPos) {
           0, globalPos, session_.pressOffsetInTab(),
           detachedWindowController_.initialTabX());
       session_.setCurrentStrip(destStrip);
+      // The detached window holds only the moved tab, under its new id.
+      if (destStrip->count() > 0) {
+        auto movedItem = session_.tabItem();
+        movedItem.tabId = destStrip->tabId(0);
+        session_.setTabItem(movedItem);
+      }
     } else {
       session_.setCurrentStrip(nullptr);
     }
@@ -486,6 +529,17 @@ void TabDragController::performDetach(const QPoint &globalPos) {
 
     handoffPointerCapture(detachedWindow);
     Q_ASSERT(session_.sessionId() == initialSessionId_);
+    // Wayland: a client can neither place its windows nor follow the pointer
+    // outside them, so the torn-off window stood still. As Chromium and
+    // Firefox do there, the compositor moves it with the pointer
+    // (xdg_toplevel.move) until the button is released; the drag ends here as
+    // a detached window. Re-attaching by dropping onto another strip is then
+    // done by dragging the tab again.
+    // The move is requested only once the compositor configured the new
+    // window: xdg_toplevel.move on an unconfigured surface is a protocol
+    // error that ends the whole Wayland connection.
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
+      waylandSystemMoveWhenExposed(detachedWindow, session_.sessionId(), 0);
   } else {
     // Transfer failed — stay in strip
     if (isDiagnosticsEnabled()) {
@@ -570,7 +624,7 @@ void TabDragController::attachToTargetAt(
       localPos.x() + draggedWidth / 2 - session_.pressOffsetInTab().x(),
       localPos.y());
   const int targetIndex = targetLayoutModel.computeExternalInsertionIndex(
-      targetStrip->width(), items, session_.tabItem().isPinned, draggedCenter);
+      targetStrip->width(), items, session_.tabItem().isPinned, draggedCenter, targetStrip->scrollOffset());
 
   bool transferred = false;
   QWidget *const oldWindow = session_.currentWindow();
@@ -656,7 +710,29 @@ void TabDragController::performRedetach(const QPoint &globalPos) {
   Q_ASSERT(session_.sessionId() == initialSessionId_);
 }
 
+void TabDragController::waylandSystemMoveWhenExposed(QWidget *window, quint64 sessionId, int attempt) {
+  QPointer<QWidget> guard(window);
+  QTimer::singleShot(attempt == 0 ? 0 : 16, this, [this, guard, sessionId, attempt] {
+    // The drag may have ended (button released, cancelled) or moved on.
+    if (!guard || !session_.isActive() || session_.sessionId() != sessionId ||
+        session_.currentWindow() != guard || session_.state() != DragState::DraggingDetachedWindow)
+      return;
+    QWindow *handle = guard->windowHandle();
+    if (!handle || !handle->isExposed()) {
+      if (attempt < 30) waylandSystemMoveWhenExposed(guard, sessionId, attempt + 1);
+      return;  // never configured in ~0.5 s: the window simply stays where it opened
+    }
+    if (handle->startSystemMove()) completeDrag(QCursor::pos());
+  });
+}
+
 void TabDragController::completeDrag(const QPoint &globalPos) {
+  if (!resolveDraggedTab()) {
+    g_cancelReason = "resolveDraggedTab(complete)";
+    cancelDrag();
+    return;
+  }
+  QScopedValueRollback<bool> finishing(finishingDrag_, true);
   Q_ASSERT(session_.sessionId() == initialSessionId_);
   const DragState endState = session_.state();
 
@@ -701,22 +777,52 @@ void TabDragController::completeDrag(const QPoint &globalPos) {
   emit stateChanged(DragState::Idle);
 }
 
-void TabDragController::cancelDrag() {
-  if (isDiagnosticsEnabled()) {
-    std::fprintf(stderr, "[DRAG] Cancelled drag sessionId=%llu\n",
-                 static_cast<unsigned long long>(session_.sessionId()));
+bool TabDragController::resolveDraggedTab() {
+  auto *strip = session_.currentStrip();
+  if (!strip || !session_.currentWindow()) return false;
+  // Tab ids belong to a strip: a transfer (detach or live attach) gives the
+  // moved tab a new id there, which the session tracks. The id captured at
+  // press time is only valid in the source strip.
+  const uint64_t draggedId = session_.tabItem().tabId;
+  for (int i = 0; i < strip->count(); ++i) {
+    if (strip->tabId(i) == draggedId) {
+      session_.setCurrentTabIndex(i);
+      return true;
+    }
   }
+  session_.setCurrentTabIndex(-1);
+  return false;
+}
+
+void TabDragController::cancelDrag(bool restoreFocus) {
+  if (finishingDrag_) return;
+  QScopedValueRollback<bool> finishing(finishingDrag_, true);
+  if (isDiagnosticsEnabled()) {
+    QWidget *active = QApplication::activeWindow();
+    QWidget *focus = QApplication::focusWidget();
+    QWidget *grabber = QWidget::mouseGrabber();
+    std::fprintf(stderr,
+                 "[DRAG] Cancelled drag sessionId=%llu reason=%s activeWindow=%p focusWidget=%p(%s) "
+                 "mouseGrabber=%p captureOwner=%p currentWindow=%p sourceWindow=%p\n",
+                 static_cast<unsigned long long>(session_.sessionId()), g_cancelReason,
+                 static_cast<void *>(active), static_cast<void *>(focus),
+                 focus ? focus->metaObject()->className() : "-", static_cast<void *>(grabber),
+                 static_cast<void *>(pointerCaptureOwner_.data()),
+                 static_cast<void *>(session_.currentWindow()), static_cast<void *>(session_.sourceWindow()));
+  }
+  g_cancelReason = "unspecified";
 
   auto *currentStrip = session_.currentStrip();
   QWidget *const currentWindow = session_.currentWindow();
   QWidget *const sourceWindow = session_.sourceWindow();
+  const bool tabStillExists = resolveDraggedTab();
   const int currentIndex = session_.currentTabIndex();
   if (currentStrip) {
     currentStrip->controllerFinishDrag(currentIndex, true);
   }
 
   bool restored = true;
-  if (currentWindow && sourceWindow && currentWindow != sourceWindow) {
+  if (tabStillExists && currentWindow && sourceWindow && currentWindow != sourceWindow) {
     restored = transferDelegate_ && transferDelegate_(
         currentWindow, sourceWindow, session_.tabItem().tabId,
         session_.sourceTabIndex());
@@ -724,18 +830,28 @@ void TabDragController::cancelDrag() {
       detachedWindowController_.finalizeDetachedWindow();
       currentWindow->close();
     }
-  } else if (currentWindow == sourceWindow && currentStrip &&
+  } else if (tabStillExists && currentWindow == sourceWindow && currentStrip &&
              currentIndex >= 0 && session_.sourceTabIndex() >= 0 &&
-             currentIndex != session_.sourceTabIndex() && moveDelegate_) {
-    moveDelegate_(sourceWindow, currentIndex, session_.sourceTabIndex());
+             currentIndex != std::clamp(session_.sourceTabIndex(), 0, currentStrip->count() - 1) && moveDelegate_) {
+    moveDelegate_(sourceWindow, currentIndex, std::clamp(session_.sourceTabIndex(), 0, currentStrip->count() - 1));
+  }
+  if (!tabStillExists && currentWindow && currentStrip && currentStrip->count() == 0 &&
+      currentWindow->property("daliniraDragCaptureShell").toBool()) {
+    detachedWindowController_.finalizeDetachedWindow();
+    currentWindow->close();
   }
 
   if (sourceWindow && (session_.sourceWasLastTab() || restored)) {
     if (session_.sourceWasLastTab()) {
       platformBackend_->moveWindow(sourceWindow, session_.sourceWindowTopLeft());
     }
-    if (!sourceWindow->isVisible()) sourceWindow->show();
-    platformBackend_->bringToFront(sourceWindow);
+    if (!sourceWindow->isVisible()) {
+      const bool wasPassive = sourceWindow->testAttribute(Qt::WA_ShowWithoutActivating);
+      if (!restoreFocus) sourceWindow->setAttribute(Qt::WA_ShowWithoutActivating);
+      sourceWindow->show();
+      sourceWindow->setAttribute(Qt::WA_ShowWithoutActivating, wasPassive);
+    }
+    if (restoreFocus) platformBackend_->bringToFront(sourceWindow);
   }
 
   cleanUpCursorState();

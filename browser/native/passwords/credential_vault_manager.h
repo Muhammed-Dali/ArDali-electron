@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QMutex>
 #include <QStringList>
 #include <QVector>
 
@@ -58,12 +59,18 @@ class CredentialVaultManager final : public QObject {
   bool deleteVault(const QString &id);
   bool clearActiveVault();
   bool exportBackup(const QString &filePath, const QString &backupPassword) const;
+  bool exportAuthorizedBackup(const QString &filePath, const QString &backupPassword) const;
   bool importBackup(const QString &filePath, const QString &backupPassword, QStringList *importedVaultNames = nullptr);
 
   bool save(const CredentialSecret &secret, bool *updated = nullptr);
   bool saveToVault(const QString &vaultId, const CredentialSecret &secret, bool *updated = nullptr);
   bool update(const QString &recordId, const CredentialSecret &secret);
   bool changeMasterPassword(const QString &currentPassword, const QString &nextPassword);
+  // Forgot master password: see CredentialVault. A vault without a recovery
+  // key can only be deleted (deleteVault works while it is locked).
+  bool hasRecoveryKey(const QString &vaultId) const;
+  bool createRecoveryKey(const QString &vaultId, QString *recoveryKey);
+  bool resetMasterPasswordWithRecoveryKey(const QString &vaultId, const QString &recoveryKey, const QString &nextPassword);
   bool remove(const QString &recordId);
   bool reset();
   QVector<CredentialMetadata> list() const;
@@ -71,6 +78,16 @@ class CredentialVaultManager final : public QObject {
   QVector<CredentialMetadata> forOrigin(const QUrl &url) const;
   QVector<VaultMetadata> vaultsForOrigin(const QUrl &url) const;
   bool hasMatchingCredential(const QUrl &url) const;
+  // Hash of this profile's data directory, stored as the keyring items'
+  // "profile" attribute.
+  QString keyringProfileTag() const { return profileTag_; }
+  // Removes this profile's keyring items whose vault no longer exists (a vault
+  // folder deleted by hand, an interrupted creation). Touches only items
+  // tagged with this profile, only a well-formed vault id whose vault is
+  // absent from a vault index that loaded cleanly, and only in an unlocked
+  // keyring (never prompts). Returns the number removed, -1 when skipped.
+  // Thread-safe against createVault/importBackup/deleteVault.
+  int sweepOrphanedKeyringItems();
 
  signals:
   void lockStateChanged(bool locked);
@@ -97,4 +114,9 @@ class CredentialVaultManager final : public QObject {
   mutable QString lastError_;
   std::function<qint64()> timeProvider_;
   QHash<QString, qint64> sensitiveAuthorizationExpiry_;
+  void applyKeyringContext(Entry *candidate) const;
+  QString profileTag_;
+  bool indexHealthy_ = false;
+  // Serializes the orphan sweep with every change of the vault list.
+  QMutex vaultListMutex_;
 };

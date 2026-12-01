@@ -26,7 +26,6 @@
 #include <QSettings>
 #include <QStackedWidget>
 #include <QVBoxLayout>
-#include <QWebEngineProfile>
 
 using namespace dalinira::settings_ui;
 
@@ -91,19 +90,38 @@ class AddLanguageDialog : public QDialog {
     setWindowTitle(I18n::text(QStringLiteral("settings.languages.add_language")));
     setMinimumWidth(380);
     setMinimumHeight(440);
+    const QPalette pal = QApplication::palette();
+    const bool light = pal.color(QPalette::Window).lightness() >= 128;
+    const QColor accent = pal.color(QPalette::Highlight).isValid()
+        ? pal.color(QPalette::Highlight)
+        : (light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7")));
+    const QColor accentFg = pal.color(QPalette::HighlightedText).isValid()
+        ? pal.color(QPalette::HighlightedText)
+        : (light ? QColor(Qt::white) : QColor(QStringLiteral("#0b1620")));
+    const QString accentHex = accent.name(QColor::HexRgb);
+    const QString accentHoverHex = (light ? accent.darker(110) : accent.lighter(112)).name(QColor::HexRgb);
+    const QString accentFgHex = accentFg.name(QColor::HexRgb);
     setStyleSheet(QStringLiteral(
-        "QDialog { background: #171e27; color: #e8eef6; }"
-        "QLineEdit { min-height: 32px; background: #111820; color: #e6edf5; border: 1px solid #3a4958; border-radius: 7px; padding: 0 10px; }"
-        "QLineEdit:focus { border: 2px solid #58a6c7; }"
-        "QListWidget { background: #121820; color: #e1e8f0; border: 1px solid #2e3b49; border-radius: 8px; outline: 0; padding: 4px; }"
+        "QDialog { background: %1; color: %2; }"
+        "QLineEdit { min-height: 32px; background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 10px; }"
+        "QLineEdit:focus { border: 2px solid %5; }"
+        "QListWidget { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; outline: 0; padding: 4px; }"
         "QListWidget::item { min-height: 34px; padding: 4px 8px; border-radius: 5px; }"
-        "QListWidget::item:hover { background: #202b36; }"
+        "QListWidget::item:hover { background: %6; }"
         "QPushButton { min-height: 30px; border-radius: 7px; padding: 2px 14px; font-weight: 550; font-size: 12px; }"
-        "#dlg-cancel-btn { background: #253342; color: #edf5fc; border: 1px solid #3c4f63; }"
-        "#dlg-cancel-btn:hover { background: #2f4052; }"
-        "#dlg-add-btn { background: #1a73e8; color: #ffffff; border: 0; }"
-        "#dlg-add-btn:hover { background: #1b66ca; }"
-    ));
+        "#dlg-cancel-btn { background: %6; color: %2; border: 1px solid %4; }"
+        "#dlg-cancel-btn:hover { background: %7; }"
+        "#dlg-add-btn { background: %5; color: %8; border: 0; }"
+        "#dlg-add-btn:hover { background: %9; }"
+    ).arg(light ? QStringLiteral("#ffffff") : QStringLiteral("#171e27"),
+          light ? QStringLiteral("#17212b") : QStringLiteral("#e8eef6"),
+          light ? QStringLiteral("#f4f7fa") : QStringLiteral("#111820"),
+          light ? QStringLiteral("#c7d1dc") : QStringLiteral("#3a4958"),
+          accentHex,
+          light ? QStringLiteral("#edf2f7") : QStringLiteral("#202b36"),
+          light ? QStringLiteral("#e1e8f0") : QStringLiteral("#2c3846"),
+          accentFgHex,
+          accentHoverHex));
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 18, 18, 18);
@@ -168,18 +186,37 @@ class CustomizeSpellCheckDialog : public QDialog {
     setWindowTitle(I18n::text(QStringLiteral("settings.languages.customize_spellcheck")));
     setMinimumWidth(400);
     setMinimumHeight(440);
+    const QPalette pal = QApplication::palette();
+    const bool light = pal.color(QPalette::Window).lightness() >= 128;
+    const QColor accent = pal.color(QPalette::Highlight).isValid()
+        ? pal.color(QPalette::Highlight)
+        : (light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7")));
+    const QColor accentFg = pal.color(QPalette::HighlightedText).isValid()
+        ? pal.color(QPalette::HighlightedText)
+        : (light ? QColor(Qt::white) : QColor(QStringLiteral("#0b1620")));
+    const QString accentHex = accent.name(QColor::HexRgb);
+    const QString accentHoverHex = (light ? accent.darker(110) : accent.lighter(112)).name(QColor::HexRgb);
+    const QString accentFgHex = accentFg.name(QColor::HexRgb);
     setStyleSheet(QStringLiteral(
-        "QDialog { background: #171e27; color: #e8eef6; }"
-        "QLineEdit { min-height: 32px; background: #111820; color: #e6edf5; border: 1px solid #3a4958; border-radius: 7px; padding: 0 10px; }"
-        "QLineEdit:focus { border: 2px solid #58a6c7; }"
-        "QListWidget { background: #121820; color: #e1e8f0; border: 1px solid #2e3b49; border-radius: 8px; outline: 0; padding: 4px; }"
+        "QDialog { background: %1; color: %2; }"
+        "QLineEdit { min-height: 32px; background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 10px; }"
+        "QLineEdit:focus { border: 2px solid %5; }"
+        "QListWidget { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; outline: 0; padding: 4px; }"
         "QListWidget::item { min-height: 34px; padding: 4px 8px; border-radius: 5px; }"
         "QPushButton { min-height: 30px; border-radius: 7px; padding: 2px 14px; font-weight: 550; font-size: 12px; }"
-        "#dlg-add-word-btn { background: #1a73e8; color: #ffffff; border: 0; }"
-        "#dlg-add-word-btn:hover { background: #1b66ca; }"
-        "#dlg-close-btn { background: #253342; color: #edf5fc; border: 1px solid #3c4f63; }"
-        "#dlg-close-btn:hover { background: #2f4052; }"
-    ));
+        "#dlg-add-word-btn { background: %5; color: %8; border: 0; }"
+        "#dlg-add-word-btn:hover { background: %9; }"
+        "#dlg-close-btn { background: %6; color: %2; border: 1px solid %4; }"
+        "#dlg-close-btn:hover { background: %7; }"
+    ).arg(light ? QStringLiteral("#ffffff") : QStringLiteral("#171e27"),
+          light ? QStringLiteral("#17212b") : QStringLiteral("#e8eef6"),
+          light ? QStringLiteral("#f4f7fa") : QStringLiteral("#111820"),
+          light ? QStringLiteral("#c7d1dc") : QStringLiteral("#3a4958"),
+          accentHex,
+          light ? QStringLiteral("#edf2f7") : QStringLiteral("#202b36"),
+          light ? QStringLiteral("#e1e8f0") : QStringLiteral("#2c3846"),
+          accentFgHex,
+          accentHoverHex));
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 18, 18, 18);
@@ -277,7 +314,10 @@ QWidget *SettingsPage::createLanguagesSection() {
 
   auto *translateSvc = profileService_ ? profileService_->translateService() : nullptr;
 
-  auto syncAcceptLanguage = [this](const QStringList &langs) {
+  // The preferred languages as an Accept-Language value. The Gecko host
+  // keeps its own intl.accept_languages for now (the list is DaliNira's
+  // interface and translation preference).
+  auto syncAcceptLanguage = [this](const QStringList &langs, bool notify = true) {
     QStringList parts;
     double q = 1.0;
     for (int i = 0; i < langs.size(); ++i) {
@@ -288,18 +328,17 @@ QWidget *SettingsPage::createLanguagesSection() {
       }
       q = std::max(0.1, q - 0.1);
     }
-    if (profileService_ && profileService_->profile()) {
-      profileService_->profile()->setHttpAcceptLanguage(parts.join(QStringLiteral(",")));
-    }
+    QSettings().setValue(QStringLiteral("spellcheck/acceptLanguage"), parts.join(QStringLiteral(",")));
+    if (notify && profileService_) emit profileService_->contentSettingsChanged();
   };
 
-  syncAcceptLanguage(*preferredLangs);
+  syncAcceptLanguage(*preferredLangs, false);
 
   // =========================================================================
   // 1. TERCİH EDİLEN DİLLER
   // =========================================================================
   auto *prefHeading = new QLabel(I18n::text(QStringLiteral("settings.languages.preferred")), section.page);
-  prefHeading->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 650; color: #f2f6fb; margin-top: 10px; margin-bottom: 6px;"));
+  prefHeading->setObjectName(QStringLiteral("settings-section-subheading"));
   section.layout->addWidget(prefHeading);
 
   auto *prefCard = makeCard(section.page);
@@ -351,13 +390,13 @@ QWidget *SettingsPage::createLanguagesSection() {
   // 2. YAZIM DENETİMİ
   // =========================================================================
   auto *spellHeading = new QLabel(I18n::text(QStringLiteral("settings.languages.spellcheck")), section.page);
-  spellHeading->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 650; color: #f2f6fb; margin-top: 24px; margin-bottom: 6px;"));
+  spellHeading->setObjectName(QStringLiteral("settings-section-subheading"));
   section.layout->addWidget(spellHeading);
 
   auto *spellCard = makeCard(section.page);
 
   auto *spellMasterSwitch = new GlowToggleSwitch(spellCard);
-  const bool initialSpellEnabled = profileService_ && profileService_->profile() ? profileService_->profile()->isSpellCheckEnabled() : true;
+  const bool initialSpellEnabled = QSettings().value(QStringLiteral("spellcheck/enabled"), true).toBool();
   spellMasterSwitch->setChecked(initialSpellEnabled);
   addRow(spellCard, settingRow(spellCard,
                                I18n::text(QStringLiteral("settings.languages.spellcheck_desc")),
@@ -365,7 +404,7 @@ QWidget *SettingsPage::createLanguagesSection() {
                                spellMasterSwitch));
 
   auto *spellSubhead = new QLabel(I18n::text(QStringLiteral("settings.languages.spellcheck_languages")), spellCard);
-  spellSubhead->setStyleSheet(QStringLiteral("color: #91a1b2; font-size: 13px; font-weight: 550; padding: 12px 18px 4px;"));
+  spellSubhead->setObjectName(QStringLiteral("settings-section-caption"));
   cardLayout(spellCard)->addWidget(spellSubhead);
 
   auto *spellLangsContainer = new QWidget(spellCard);
@@ -390,7 +429,7 @@ QWidget *SettingsPage::createLanguagesSection() {
   // 3. DALINIRA ÇEVİRİ
   // =========================================================================
   auto *translateHeading = new QLabel(I18n::text(QStringLiteral("translate.brand")), section.page);
-  translateHeading->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 650; color: #f2f6fb; margin-top: 24px; margin-bottom: 6px;"));
+  translateHeading->setObjectName(QStringLiteral("settings-section-subheading"));
   section.layout->addWidget(translateHeading);
 
   auto *transCard = makeCard(section.page);
@@ -421,8 +460,7 @@ QWidget *SettingsPage::createLanguagesSection() {
   connect(targetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [translateSvc, targetCombo](int idx) {
     if (translateSvc && idx >= 0) {
       translateSvc->setDefaultTargetLanguage(targetCombo->itemData(idx).toString());
-      QSettings s;
-      translateSvc->savePreferences(s);
+      translateSvc->savePreferences();
     }
   });
   addRow(transCard, settingRow(transCard, I18n::text(QStringLiteral("settings.languages.translate_into")), QString{}, targetCombo));
@@ -458,10 +496,7 @@ QWidget *SettingsPage::createLanguagesSection() {
       delete item->widget();
       delete item;
     }
-    QStringList activeSpellLangs;
-    if (profileService_ && profileService_->profile()) {
-      activeSpellLangs = profileService_->profile()->spellCheckLanguages();
-    }
+    const QStringList activeSpellLangs = QSettings().value(QStringLiteral("spellcheck/languages")).toStringList();
     for (const QString &code : *preferredLangs) {
       const QString disp = getLanguageDisplayName(code);
       const QString spellCode = getSpellCheckCode(code);
@@ -476,16 +511,15 @@ QWidget *SettingsPage::createLanguagesSection() {
       auto *toggle = new GlowToggleSwitch(row);
       toggle->setChecked(activeSpellLangs.contains(spellCode, Qt::CaseInsensitive) || activeSpellLangs.contains(code, Qt::CaseInsensitive));
       QObject::connect(toggle, &QCheckBox::toggled, [this, spellCode](bool checked) {
-        if (!profileService_ || !profileService_->profile()) return;
-        QStringList cur = profileService_->profile()->spellCheckLanguages();
+        QSettings s;
+        QStringList cur = s.value(QStringLiteral("spellcheck/languages")).toStringList();
         if (checked) {
           if (!cur.contains(spellCode, Qt::CaseInsensitive)) cur.append(spellCode);
         } else {
           cur.removeAll(spellCode);
         }
-        profileService_->profile()->setSpellCheckLanguages(cur);
-        QSettings s;
         s.setValue(QStringLiteral("spellcheck/languages"), cur);
+        if (profileService_) emit profileService_->contentSettingsChanged();
       });
       h->addWidget(toggle, 0, Qt::AlignVCenter);
       spellLangsLayout->addWidget(row);
@@ -567,7 +601,7 @@ QWidget *SettingsPage::createLanguagesSection() {
           syncAcceptLanguage(*preferredLangs);
           if (translateSvc) {
             translateSvc->setDefaultTargetLanguage(preferredLangs->first());
-            translateSvc->savePreferences(s);
+            translateSvc->savePreferences();
             int idx = targetCombo->findData(preferredLangs->first());
             if (idx >= 0) targetCombo->setCurrentIndex(idx);
           }
@@ -621,8 +655,7 @@ QWidget *SettingsPage::createLanguagesSection() {
             } else {
               translateSvc->addNeverTranslateLanguage(code);
             }
-            QSettings s;
-            translateSvc->savePreferences(s);
+            translateSvc->savePreferences();
           }
         });
 
@@ -663,8 +696,7 @@ QWidget *SettingsPage::createLanguagesSection() {
         QObject::connect(delBtn, &QPushButton::clicked, [translateSvc, code, autoLangsContainer, autoLangsLayout]() {
           if (translateSvc) {
             translateSvc->removeAutoTranslateLanguage(code);
-            QSettings s;
-            translateSvc->savePreferences(s);
+            translateSvc->savePreferences();
             for (int i = 0; i < autoLangsLayout->count(); ++i) {
               auto *w = autoLangsLayout->itemAt(i)->widget();
               if (w) {
@@ -715,8 +747,7 @@ QWidget *SettingsPage::createLanguagesSection() {
         QObject::connect(delBtn, &QPushButton::clicked, [translateSvc, code, neverLangsContainer, neverLangsLayout]() {
           if (translateSvc) {
             translateSvc->removeNeverTranslateLanguage(code);
-            QSettings s;
-            translateSvc->savePreferences(s);
+            translateSvc->savePreferences();
             for (int i = 0; i < neverLangsLayout->count(); ++i) {
               auto *w = neverLangsLayout->itemAt(i)->widget();
               if (w) {
@@ -770,8 +801,7 @@ QWidget *SettingsPage::createLanguagesSection() {
     if (dlg.exec() == QDialog::Accepted) {
       if (translateSvc) {
         for (const QString &c : dlg.selectedCodes()) translateSvc->addAutoTranslateLanguage(c);
-        QSettings s;
-        translateSvc->savePreferences(s);
+        translateSvc->savePreferences();
         refreshAutoTranslateList();
       }
     }
@@ -783,28 +813,24 @@ QWidget *SettingsPage::createLanguagesSection() {
     if (dlg.exec() == QDialog::Accepted) {
       if (translateSvc) {
         for (const QString &c : dlg.selectedCodes()) translateSvc->addNeverTranslateLanguage(c);
-        QSettings s;
-        translateSvc->savePreferences(s);
+        translateSvc->savePreferences();
         refreshNeverTranslateList();
       }
     }
   });
 
   connect(spellMasterSwitch, &QCheckBox::toggled, this, [this, spellLangsContainer, customDictRow](bool checked) {
-    if (profileService_ && profileService_->profile()) {
-      profileService_->profile()->setSpellCheckEnabled(checked);
-    }
     QSettings s;
     s.setValue(QStringLiteral("spellcheck/enabled"), checked);
     spellLangsContainer->setEnabled(checked);
     customDictRow->setEnabled(checked);
+    if (profileService_) emit profileService_->contentSettingsChanged();
   });
 
   connect(transMasterSwitch, &QCheckBox::toggled, this, [translateSvc, targetCombo, addAutoBtn, autoLangsContainer, addNeverBtn, neverLangsContainer](bool checked) {
     if (translateSvc) {
       translateSvc->setEnabled(checked);
-      QSettings s;
-      translateSvc->savePreferences(s);
+      translateSvc->savePreferences();
     }
     targetCombo->setEnabled(checked);
     addAutoBtn->setEnabled(checked);
@@ -831,8 +857,7 @@ QWidget *SettingsPage::createLanguagesSection() {
     currentProviderId = QStringLiteral("google_gtx");
     if (translateSvc) {
       translateSvc->setProvider(currentProviderId);
-      QSettings prefs;
-      translateSvc->savePreferences(prefs);
+      translateSvc->savePreferences();
     }
   }
   int pIdx = providerCombo->findData(currentProviderId);
@@ -958,16 +983,14 @@ QWidget *SettingsPage::createLanguagesSection() {
     updateStack();
     if (translateSvc) {
       translateSvc->setProvider(providerCombo->currentData().toString());
-      QSettings prefs;
-      translateSvc->savePreferences(prefs);
+      translateSvc->savePreferences();
     }
   });
 
   connect(ltUrlEdit, &QLineEdit::textChanged, this, [translateSvc](const QString &text) {
     if (translateSvc) {
       translateSvc->setLibreTranslateEndpoint(QUrl(text.trimmed()));
-      QSettings prefs;
-      translateSvc->savePreferences(prefs);
+      translateSvc->savePreferences();
     }
   });
 
@@ -986,8 +1009,7 @@ QWidget *SettingsPage::createLanguagesSection() {
   connect(deeplPlanCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [translateSvc](int idx) {
     if (translateSvc) {
       translateSvc->setDeepLIsPro(idx == 1);
-      QSettings prefs;
-      translateSvc->savePreferences(prefs);
+      translateSvc->savePreferences();
     }
   });
 

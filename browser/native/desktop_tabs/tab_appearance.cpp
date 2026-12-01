@@ -2,6 +2,10 @@
 
 #include <algorithm>
 
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QPalette>
+
 // The toolbar-connected shoulder geometry and adjacency-aware separator
 // behavior are a Qt adaptation of Chromium HorizontalTabStyleViews concepts.
 // Chromium source: Copyright The Chromium Authors, BSD-style license. The
@@ -51,19 +55,6 @@ TabAppearance chromeAppearance() {
   return result;
 }
 
-TabAppearance daliniraAppearance() {
-  TabAppearance result = chromeAppearance();
-  result.layout.preferredTabWidth = 236;
-  result.surfaceTopInset = 2;
-  result.topCornerRadius = 11.0;
-  result.activeFill = QColor(QStringLiteral("#283541"));
-  result.hoverFill = QColor(66, 165, 245, 34);
-  result.outline = QColor(79, 195, 247, 96);
-  result.separator = QColor(105, 160, 202, 115);
-  result.paintsSignatureAccent = true;
-  return result;
-}
-
 TabAppearance floatingPillAppearance() {
   TabAppearance result = chromeAppearance();
   result.layout.minTabWidth = 112;
@@ -85,84 +76,109 @@ TabAppearance floatingPillAppearance() {
   return result;
 }
 
-TabAppearance daliniraConnectedAppearance() {
-  TabAppearance result = floatingPillAppearance();
-  result.layout.preferredTabWidth = 236;
-  result.surfaceTopInset = 4;
-  result.surfaceSideInset = 4;
-  result.surfaceBottomInset = 4;
-  result.separatorTopInset = 12;
-  result.separatorBottomInset = 11;
-  result.topCornerRadius = 10.0;
-  result.bottomCornerRadius = 10.0;
-  result.hoverCornerRadius = 10.0;
-  result.hoverMaximumOpacity = 1.0;
-  result.activeFill = QColor(QStringLiteral("#393842"));
-  result.hoverFill = QColor(255, 255, 255, 28);
-  result.outline = QColor(138, 180, 248, 190);
-  result.separator = QColor(165, 172, 180, 150);
-  result.activeText = QColor(QStringLiteral("#f1f3f4"));
-  result.inactiveText = QColor(QStringLiteral("#c7cbd1"));
-  result.hoverText = QColor(QStringLiteral("#f0f2f4"));
-  result.connectsToToolbar = false;
-  return result;
-}
-
 } // namespace
 
 TabStyle tabStyleFromPreference(const QString &value) {
   const QString normalized = value.trimmed().toLower();
-  if (normalized == QLatin1String("chrome_curved") ||
-      normalized == QLatin1String("chrome") ||
-      normalized == QLatin1String("standart") ||
-      normalized == QLatin1String("standard")) {
-    return TabStyle::ChromeCurved;
-  }
-  if (normalized == QLatin1String("dalinira_signature")) {
-    return TabStyle::DaliNiraSignature;
-  }
   if (normalized == QLatin1String("floating_pill") ||
       normalized == QLatin1String("modern_pill")) {
     return TabStyle::FloatingPill;
   }
-  if (normalized == QLatin1String("dalinira_connected") ||
-      normalized == QLatin1String("connected") ||
-      normalized == QLatin1String("dalinira_baglantili")) {
-    return TabStyle::DaliNiraConnected;
-  }
-  return TabStyle::DaliNiraConnected;
+  // Standard ("chrome_curved") is the default tab style.
+  // Legacy removed styles ("dalinira_signature", "dalinira_connected",
+  // "connected", "dalinira_baglantili") and empty/invalid values safely
+  // migrate to Standard.
+  return TabStyle::ChromeCurved;
 }
 
 QString tabStylePreferenceValue(TabStyle style) {
   switch (style) {
-  case TabStyle::DaliNiraSignature:
-    return QStringLiteral("dalinira_signature");
   case TabStyle::FloatingPill:
     return QStringLiteral("floating_pill");
-  case TabStyle::DaliNiraConnected:
-    return QStringLiteral("dalinira_connected");
   case TabStyle::ChromeCurved:
     return QStringLiteral("chrome_curved");
   }
   return QStringLiteral("chrome_curved");
 }
 
+// Light theme: the active tab is the white toolbar's surface on the light
+// strip; text and lines are dark.
+TabAppearance lightVariant(TabAppearance result, const QColor &outline, const QColor &separator, const QColor &hover) {
+  result.activeFill = QColor(QStringLiteral("#ffffff"));
+  result.hoverFill = hover;
+  result.outline = outline;
+  result.separator = separator;
+  result.activeText = QColor(QStringLiteral("#17212b"));
+  result.inactiveText = QColor(QStringLiteral("#4b5866"));
+  result.hoverText = QColor(QStringLiteral("#17212b"));
+  return result;
+}
+
+bool tabsUseLightTheme() {
+  return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+         QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+}
+
+struct CustomTabColorOverride {
+  bool enabled = false;
+  QColor activeFill;
+  QColor outline;
+  QColor hoverFill;
+  QColor activeText;
+  QColor inactiveText;
+};
+
+CustomTabColorOverride &customTabColorOverride() {
+  static CustomTabColorOverride state;
+  return state;
+}
+
+void setThemeTabColors(const QColor &activeFill,
+                       const QColor &outline,
+                       const QColor &hoverFill,
+                       const QColor &activeText,
+                       const QColor &inactiveText) {
+  auto &state = customTabColorOverride();
+  state.enabled = true;
+  state.activeFill = activeFill;
+  state.outline = outline;
+  state.hoverFill = hoverFill;
+  state.activeText = activeText;
+  state.inactiveText = inactiveText;
+}
+
+void clearThemeTabColors() {
+  customTabColorOverride().enabled = false;
+}
+
 const TabAppearance &tabAppearance(TabStyle style) {
   static const TabAppearance chrome = chromeAppearance();
-  static const TabAppearance dalinira = daliniraAppearance();
   static const TabAppearance floatingPill = floatingPillAppearance();
-  static const TabAppearance daliniraConnected = daliniraConnectedAppearance();
-  switch (style) {
-  case TabStyle::DaliNiraSignature:
-    return dalinira;
-  case TabStyle::FloatingPill:
-    return floatingPill;
-  case TabStyle::DaliNiraConnected:
-    return daliniraConnected;
-  case TabStyle::ChromeCurved:
-    return chrome;
+  static const TabAppearance lightChrome = lightVariant(chrome, QColor(0, 0, 0, 22), QColor(60, 72, 86, 70), QColor(20, 40, 60, 16));
+  static const TabAppearance lightFloatingPill = lightVariant(floatingPill, QColor(24, 115, 209, 70), QColor(60, 72, 86, 60), QColor(20, 40, 60, 16));
+  const TabAppearance *base = &chrome;
+  if (tabsUseLightTheme()) {
+    switch (style) {
+    case TabStyle::FloatingPill: base = &lightFloatingPill; break;
+    case TabStyle::ChromeCurved: base = &lightChrome; break;
+    }
+  } else {
+    switch (style) {
+    case TabStyle::FloatingPill: base = &floatingPill; break;
+    case TabStyle::ChromeCurved: base = &chrome; break;
+    }
   }
-  return chrome;
+  const auto &ov = customTabColorOverride();
+  if (!ov.enabled) return *base;
+  static TabAppearance themed;
+  themed = *base;
+  themed.activeFill = ov.activeFill;
+  themed.outline = ov.outline;
+  themed.hoverFill = ov.hoverFill;
+  themed.activeText = ov.activeText;
+  themed.inactiveText = ov.inactiveText;
+  themed.hoverText = ov.activeText;
+  return themed;
 }
 
 QRectF tabSurfaceRect(const QRectF &logicalRect, TabStyle style,
@@ -181,36 +197,6 @@ QPainterPath tabSurfacePath(const QRectF &logicalRect, int stripHeight,
   const TabAppearance &appearance = tabAppearance(style);
   const QRectF surface = tabSurfaceRect(logicalRect, style, activeOrDragged);
   QPainterPath path;
-
-  if (style == TabStyle::DaliNiraConnected) {
-    // 1. Clean capsule-like tab body on all tabs
-    path.addRoundedRect(surface, appearance.hoverCornerRadius,
-                        appearance.hoverCornerRadius);
-
-    if (!activeOrDragged) {
-      return path;
-    }
-
-    // 2. Signature active tab connector on the RIGHT side only:
-    // Starts at roughly 50% vertical center of the capsule's right edge,
-    // smoothly transitions outward and curves down to meet the toolbar boundary.
-    const qreal right = surface.right();
-    const qreal centerY = surface.center().y();
-    const qreal stripBottom = qreal(stripHeight);
-    const qreal connectorX = right + 8.2;
-
-    // Visually emerges from the right border at vertical center with an extended neck
-    path.moveTo(right, centerY - 1.0);
-    path.lineTo(right, centerY);
-    path.lineTo(right + 5.2, centerY);
-    // Smooth rounded transition from horizontal emergence to vertical connector
-    path.cubicTo(right + 6.8, centerY,
-                 connectorX, centerY + 0.8,
-                 connectorX, centerY + 2.8);
-    // Vertical connector continuing straight downward to the browser/toolbar separator
-    path.lineTo(connectorX, stripBottom);
-    return path;
-  }
 
   if (!activeOrDragged || !appearance.connectsToToolbar) {
     path.addRoundedRect(surface, appearance.hoverCornerRadius,

@@ -1,0 +1,26 @@
+# Fails the build if the product-style library contains a test hook.
+#   cmake -DNM=<nm> -DPRODUCT=<lib> -DTESTHOOKS=<lib> -P check_no_test_hooks.cmake
+# The test-hooks library must contain them: that proves the pattern matches
+# what the hooks compile to (a check that can never fire proves nothing).
+set(pattern "ForTesting")
+foreach(var NM PRODUCT TESTHOOKS)
+  if(NOT ${var})
+    message(FATAL_ERROR "check_no_test_hooks: ${var} not set")
+  endif()
+endforeach()
+function(symbols lib out)
+  execute_process(COMMAND "${NM}" -C "${lib}" OUTPUT_VARIABLE text RESULT_VARIABLE rc ERROR_QUIET)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "check_no_test_hooks: ${NM} failed on ${lib}")
+  endif()
+  set(${out} "${text}" PARENT_SCOPE)
+endfunction()
+symbols("${TESTHOOKS}" hooked)
+if(NOT hooked MATCHES "${pattern}")
+  message(FATAL_ERROR "check_no_test_hooks: no '${pattern}' symbol in ${TESTHOOKS}: the check is blind")
+endif()
+symbols("${PRODUCT}" product)
+if(product MATCHES "${pattern}")
+  message(FATAL_ERROR "check_no_test_hooks: ${PRODUCT} contains test hooks ('${pattern}')")
+endif()
+message(STATUS "check_no_test_hooks: product library has no test hooks; test library has them")

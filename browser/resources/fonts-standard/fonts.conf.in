@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- DaliNira standard font set: ONLY the bundled fonts. No system/user dirs, no conf.d includes.
+     @DALINIRA_STANDARD_FONTS_DIR@  = the bundle's fonts/ directory (<root>/fonts)
+     @DALINIRA_STANDARD_FONTS_CACHE@ = a private, writable cache directory -->
+<fontconfig>
+  <dir>@DALINIRA_STANDARD_FONTS_DIR@</dir>
+  <cachedir>@DALINIRA_STANDARD_FONTS_CACHE@</cachedir>
+  <config><rescan><int>0</int></rescan></config>
+  <!-- any family name that is not a generic gets sans-serif appended (like conf.d/49-sansserif.conf) -->
+  <match target="pattern">
+    <test qual="all" name="family" compare="not_eq"><string>sans-serif</string></test>
+    <test qual="all" name="family" compare="not_eq"><string>serif</string></test>
+    <test qual="all" name="family" compare="not_eq"><string>monospace</string></test>
+    <edit name="family" mode="append_last"><string>sans-serif</string></edit>
+  </match>
+  <!-- generic families -->
+  <alias><family>sans-serif</family><prefer><family>Noto Sans</family><family>Noto Sans Arabic</family><family>Noto Sans Hebrew</family><family>Noto Sans Devanagari</family><family>Noto Sans Thai</family><family>Noto Sans CJK SC</family><family>Noto Sans Math</family><family>Noto Color Emoji</family></prefer></alias>
+  <alias><family>serif</family><prefer><family>Noto Serif</family><family>Noto Naskh Arabic</family><family>Noto Sans Hebrew</family><family>Noto Sans Devanagari</family><family>Noto Sans Thai</family><family>Noto Sans CJK SC</family><family>Noto Sans Math</family><family>Noto Color Emoji</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>Noto Sans Mono</family><family>Noto Sans Mono CJK SC</family><family>Noto Color Emoji</family></prefer></alias>
+  <alias><family>emoji</family><prefer><family>Noto Color Emoji</family></prefer></alias>
+  <alias><family>math</family><prefer><family>Noto Sans Math</family></prefer></alias>
+  <!-- metric-compatible substitutes for common web font names -->
+  <alias binding="same"><family>Arial</family><accept><family>Liberation Sans</family></accept></alias>
+  <alias binding="same"><family>Helvetica</family><accept><family>Liberation Sans</family></accept></alias>
+  <alias binding="same"><family>Times New Roman</family><accept><family>Liberation Serif</family></accept></alias>
+  <alias binding="same"><family>Times</family><accept><family>Liberation Serif</family></accept></alias>
+  <alias binding="same"><family>Courier New</family><accept><family>Liberation Mono</family></accept></alias>
+  <alias binding="same"><family>Courier</family><accept><family>Liberation Mono</family></accept></alias>
+  <!-- fixed rendering settings, independent of the user's desktop -->
+  <match target="font"><edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>true</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>hintslight</const></edit>
+    <edit name="rgba" mode="assign"><const>none</const></edit></match>
+</fontconfig>

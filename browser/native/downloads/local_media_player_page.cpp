@@ -1,7 +1,6 @@
 #include "local_media_player_page.h"
+#include "core/proxy_policy.h"
 
-#include "browser_window.h"
-#include "audio/web_audio_effects_controller.h"
 #include "core/browser_icons.h"
 
 #include <QFileInfo>
@@ -23,55 +22,8 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QVBoxLayout>
-#include <QWebEngineFullScreenRequest>
-#include <QWebEnginePage>
-#include <QWebEngineProfile>
-#include <QWebEngineSettings>
-#include <QWebEngineView>
 #include "i18n/i18n.h"
 
-namespace {
-
-class LockedLocalMediaPage final : public QWebEnginePage {
-  Q_OBJECT
- public:
-  LockedLocalMediaPage(QWebEngineProfile *profile, QObject *parent)
-      : QWebEnginePage(profile, parent) {
-    connect(this, &QWebEnginePage::loadFinished, this,
-            [this] { trustedDocumentLoad_ = false; });
-  }
-
-  void prepareTrustedDocument(const QUrl &documentUrl) {
-    documentUrl_ = documentUrl;
-    trustedDocumentLoad_ = true;
-  }
-
- signals:
-  void audioEffectsRequested();
-
- protected:
-  bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override {
-    if (url.scheme() == QLatin1String("dalinira")) {
-      if (url.host() == QLatin1String("audio-effects")) {
-        emit audioEffectsRequested();
-      }
-      return false;
-    }
-    if (isMainFrame && url != documentUrl_ && url != QUrl(QStringLiteral("about:blank"))) {
-      // QWebEngine implements setHtml() as a data: navigation even when a
-      // file: base URL is supplied. Permit only that one native-initiated
-      // document load; lock the page again as soon as it finishes.
-      if (!trustedDocumentLoad_ || url.scheme() != QLatin1String("data")) return false;
-    }
-    return QWebEnginePage::acceptNavigationRequest(url, type, isMainFrame);
-  }
-
- private:
-  QUrl documentUrl_;
-  bool trustedDocumentLoad_ = false;
-};
-
-}  // namespace
 
 QString LocalMediaPlayerPage::playerHtml(const LocalMediaOpenRequest &request,
                                          const QUrl &mediaUrl,
@@ -459,6 +411,10 @@ QString LocalMediaPlayerPage::playerHtml(const LocalMediaOpenRequest &request,
 
   function toggleFs(){
     if(isAudio) return;
+    if(window.__daliniraEmbeddedFullscreen){
+      window.__daliniraEmbeddedFullscreen(document.documentElement.classList.contains('embedded-fullscreen')?'off':'on');
+      return;
+    }
     if(document.fullscreenElement){
       document.exitFullscreen().catch(()=>{});
     }else{
@@ -478,7 +434,7 @@ QString LocalMediaPlayerPage::playerHtml(const LocalMediaOpenRequest &request,
   }
 
   document.addEventListener('fullscreenchange', ()=>{
-    const isFs = !!document.fullscreenElement;
+    const isFs = !!document.fullscreenElement || document.documentElement.classList.contains('embedded-fullscreen');
     if(icoFsEnter) icoFsEnter.style.display = isFs ? 'none' : 'block';
     if(icoFsExit) icoFsExit.style.display = isFs ? 'block' : 'none';
     const topHdr = document.getElementById('player-header');
@@ -487,7 +443,7 @@ QString LocalMediaPlayerPage::playerHtml(const LocalMediaOpenRequest &request,
   });
 
   if(btnPip){
-    if(!isAudio && document.pictureInPictureEnabled){
+    if(!isAudio && !window.__daliniraEmbeddedFullscreen && document.pictureInPictureEnabled){
       btnPip.addEventListener('click', ()=>{
         if(document.pictureInPictureElement){
           document.exitPictureInPicture().catch(()=>{});
@@ -602,10 +558,13 @@ body{display:grid;place-items:center}
 .media-container video{display:block;width:100%;max-height:74vh;background:#000;outline:none}
 .media-container:fullscreen{width:100vw!important;max-width:100vw!important;height:100vh!important;max-height:100vh!important;border-radius:0!important;margin:0!important;box-shadow:none!important}
 .media-container:fullscreen video{width:100%!important;height:100%!important;max-height:100vh!important;border-radius:0!important;object-fit:contain}
+.embedded-fullscreen .media-container{position:fixed;inset:0;width:100vw;height:100vh;max-width:none;margin:0;border-radius:0;z-index:200}
+.embedded-fullscreen .media-container video{width:100%;height:100%;max-height:100vh;object-fit:contain}
+.embedded-fullscreen .art,.embedded-fullscreen .title,.embedded-fullscreen .kind{display:none}
 .audio-mode .media-container{display:block;width:min(760px,92vw);margin:16px auto 0;background:transparent;box-shadow:none;border-radius:14px;overflow:visible}
 .audio-mode #media{display:none!important}
 .audio-mode #c-pip-btn,.audio-mode #c-fs-btn{display:none!important}
-.media-controls-bar{position:absolute;bottom:12px;left:16px;right:16px;height:44px;background:rgba(15,22,32,0.92);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,0.14);border-radius:12px;display:flex;align-items:center;gap:8px;padding:0 12px;box-shadow:0 8px 32px rgba(0,0,0,0.65);z-index:20;transition:opacity 0.28s ease,transform 0.28s ease;user-select:none}
+.media-controls-bar{position:absolute;bottom:12px;left:16px;right:16px;height:44px;background:rgba(15,22,32,0.92);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,0.14);border-radius:12px;display:flex;align-items:center;gap:8px;padding:0 12px;box-shadow:0 8px 32px rgba(0,0,0,0.65);z-index:20;transition:opacity 0.28s ease,transform 0.28s ease;user-select:none}
 .audio-mode .media-controls-bar{position:relative;bottom:auto;left:auto;right:auto;height:48px;border-radius:14px;box-shadow:0 12px 36px rgba(0,0,0,0.5);opacity:1!important;pointer-events:auto!important;transform:none!important}
 .media-container:fullscreen .media-controls-bar{bottom:24px;left:32px;right:32px;height:48px}
 .video-mode .media-container .media-controls-bar{opacity:1;pointer-events:auto;transform:translateY(0)}
@@ -637,7 +596,6 @@ body{display:grid;place-items:center}
 .m-speed-item{padding:5px 14px;font-size:12px;color:#94a3b8;cursor:pointer;transition:background 0.12s ease,color 0.12s ease}
 .m-speed-item:hover{background:rgba(255,255,255,0.1);color:#fff}
 .m-speed-item.active{color:#38bdf8;font-weight:600}
-video::-webkit-media-controls-panel,audio::-webkit-media-controls-panel{display:none!important}
 .video-mode .shell{width:min(1200px,94vw)}
 .video-mode .art{position:fixed;top:56px;right:28px;width:180px;height:102px;margin:0;border-radius:12px;z-index:2;font-size:34px;box-shadow:0 10px 30px rgba(0,0,0,0.5);border:1px solid rgba(255,255,255,0.1)}
 .video-mode .title{margin-top:0}
@@ -669,306 +627,3 @@ if(m){
 
   return I18n::localizeHtml(templateHtml);
 }
-
-QString LocalMediaPlayerPage::createOrUpdateWebKitPlayerHtml(const LocalMediaOpenRequest &request,
-                                                             const QString &ffmpegPath) {
-  const QString canonicalPath = QFileInfo(request.path).canonicalFilePath();
-  if (canonicalPath.isEmpty()) return {};
-
-  QString artworkUrl = request.thumbnailUrl.trimmed();
-  if (artworkUrl.isEmpty()) {
-    const QFileInfo media(canonicalPath);
-    const QByteArray cacheKey = QCryptographicHash::hash(
-        media.canonicalFilePath().toUtf8() + '|' + QByteArray::number(media.size()) + '|'
-            + QByteArray::number(media.lastModified().toMSecsSinceEpoch()),
-        QCryptographicHash::Sha256).toHex();
-    const QString cacheDirectory = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-               .filePath(QStringLiteral("media-artwork"));
-    QDir().mkpath(cacheDirectory);
-    const QString cachePath = QDir(cacheDirectory).filePath(QString::fromLatin1(cacheKey) + QStringLiteral(".png"));
-    if (QFile::exists(cachePath) && QFileInfo(cachePath).size() > 0) {
-      artworkUrl = QUrl::fromLocalFile(cachePath).toString();
-    } else {
-      QString actualFfmpeg = ffmpegPath;
-      if (actualFfmpeg.isEmpty() || !QFileInfo(actualFfmpeg).isExecutable()) {
-        actualFfmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
-      }
-      if (!actualFfmpeg.isEmpty() && QFileInfo(actualFfmpeg).isExecutable()) {
-        QProcess proc;
-        proc.start(actualFfmpeg, {
-            QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-nostdin"),
-            QStringLiteral("-i"), canonicalPath, QStringLiteral("-map"), QStringLiteral("0:v:0?"),
-            QStringLiteral("-frames:v"), QStringLiteral("1"), QStringLiteral("-an"),
-            QStringLiteral("-vf"), QStringLiteral("scale=512:512:force_original_aspect_ratio=decrease"),
-            QStringLiteral("-y"), cachePath});
-        if (proc.waitForFinished(2000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
-          if (QFile::exists(cachePath) && QFileInfo(cachePath).size() > 0) {
-            artworkUrl = QUrl::fromLocalFile(cachePath).toString();
-          }
-        }
-      }
-    }
-  }
-
-  const QUrl mediaUrl = QUrl::fromLocalFile(canonicalPath);
-  const QString html = playerHtml(request, mediaUrl, true /* includeHeader */, artworkUrl, true /* customControls */);
-
-  const QString playerDirectory = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-             .filePath(QStringLiteral("media-player"));
-  QDir().mkpath(playerDirectory);
-  const QByteArray pathHash = QCryptographicHash::hash(canonicalPath.toUtf8(), QCryptographicHash::Sha256).toHex();
-  const QString htmlFilePath = QDir(playerDirectory).filePath(QString::fromLatin1(pathHash) + QStringLiteral(".html"));
-
-  QFile file(htmlFilePath);
-  if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-    file.write(html.toUtf8());
-    file.close();
-  }
-  return htmlFilePath;
-}
-
-LocalMediaPlayerPage::LocalMediaPlayerPage(const LocalMediaOpenRequest &request,
-                                           QWebEngineProfile *profile,
-                                           WebAudioEffectsController *audioEffects,
-                                           const QString &ffmpegPath,
-                                           QWidget *parent)
-    : QWidget(parent), mediaPath_(QFileInfo(request.path).canonicalFilePath()),
-      ffmpegPath_(ffmpegPath), playerKind_(request.playerKind), audioEffects_(audioEffects) {
-  if (profile && profile->isOffTheRecord()) {
-    privateArtworkDirectory_ = std::make_unique<QTemporaryDir>();
-  }
-  setObjectName(QStringLiteral("local-media-player-page"));
-  auto *layout = new QVBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(0);
-
-  auto *header = new QWidget(this);
-  auto *headerLayout = new QHBoxLayout(header);
-  headerLayout->setContentsMargins(16, 10, 16, 10);
-  fileLabel_ = new QLabel(header);
-  headerLayout->addWidget(fileLabel_, 1);
-  effectsButton_ = new QPushButton(BrowserIcons::icon(BrowserIcon::Tune),
-                                   I18n::text(QStringLiteral("menu.audio_effects")), header);
-  connect(effectsButton_, &QPushButton::clicked,
-          this, &LocalMediaPlayerPage::audioEffectsRequested);
-  headerLayout->addWidget(effectsButton_);
-  header->hide();  // The unified HTML header is displayed inside the page for both WebKit & Chromium
-  layout->addWidget(header);
-
-  view_ = new QWebEngineView(this);
-  auto *page = new LockedLocalMediaPage(profile ? profile : QWebEngineProfile::defaultProfile(), view_);
-  view_->setPage(page);
-  connect(page, &LockedLocalMediaPage::audioEffectsRequested,
-          this, &LocalMediaPlayerPage::audioEffectsRequested);
-  connect(view_, &QWebEngineView::loadFinished, this, [this](bool ok) {
-    if (ok) updateArtworkInDocument();
-  });
-  page->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, true);
-  page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, true);
-  page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
-  page->settings()->setAttribute(QWebEngineSettings::FullScreenSupportEnabled, true);
-  connect(page, &QWebEnginePage::fullScreenRequested, this, [this](QWebEngineFullScreenRequest request) {
-    request.accept();
-    BrowserWindow *bw = qobject_cast<BrowserWindow *>(window());
-    if (!bw) {
-      for (QWidget *p = parentWidget(); p; p = p->parentWidget()) {
-        if (auto *candidate = qobject_cast<BrowserWindow *>(p)) {
-          bw = candidate;
-          break;
-        }
-      }
-    }
-    if (request.toggleOn()) {
-      mediaFullScreen_ = true;
-      if (bw) {
-        bw->setPageFullScreen(true);
-      } else if (QWidget *top = window()) {
-        top->showFullScreen();
-      }
-      return;
-    }
-    if (!mediaFullScreen_) return;
-    mediaFullScreen_ = false;
-    if (bw) {
-      bw->setPageFullScreen(false);
-    } else if (QWidget *top = window()) {
-      top->showNormal();
-    }
-  });
-  layout->addWidget(view_, 1);
-  loadMedia(request);
-}
-
-LocalMediaPlayerPage::~LocalMediaPlayerPage() {
-  ++artworkGeneration_;
-  if (artworkReply_) artworkReply_->abort();
-  if (artworkProcess_ && artworkProcess_->state() != QProcess::NotRunning) artworkProcess_->kill();
-  if (audioEffects_ && view_) audioEffects_->unregisterWebView(view_);
-}
-
-void LocalMediaPlayerPage::loadMedia(const LocalMediaOpenRequest &request) {
-  const QString canonicalPath = QFileInfo(request.path).canonicalFilePath();
-  if (canonicalPath.isEmpty() || request.playerKind == LocalMediaPlayerKind::External) return;
-
-  mediaPath_ = canonicalPath;
-  playerKind_ = request.playerKind;
-  fileLabel_->setText(QFileInfo(mediaPath_).fileName());
-  fileLabel_->setToolTip(mediaPath_);
-  effectsButton_->setVisible(true);
-
-  const QUrl mediaUrl = QUrl::fromLocalFile(mediaPath_);
-  view_->setProperty("dalinira-trusted-local-media", true);
-  if (audioEffects_) audioEffects_->registerWebView(view_, mediaUrl);
-  auto *page = static_cast<LockedLocalMediaPage *>(view_->page());
-  page->prepareTrustedDocument(mediaUrl);
-  view_->stop();
-
-  QString initialArtworkUrl;
-  const QByteArray cacheKey = QCryptographicHash::hash(
-      canonicalPath.toUtf8() + '|' + QByteArray::number(QFileInfo(canonicalPath).size()) + '|'
-          + QByteArray::number(QFileInfo(canonicalPath).lastModified().toMSecsSinceEpoch()),
-      QCryptographicHash::Sha256).toHex();
-  const QString cacheDirectory = privateArtworkDirectory_ && privateArtworkDirectory_->isValid()
-      ? privateArtworkDirectory_->path()
-      : QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-            .filePath(QStringLiteral("media-artwork"));
-  const QString cachePath = QDir(cacheDirectory).filePath(QString::fromLatin1(cacheKey) + QStringLiteral(".png"));
-  if (QFile::exists(cachePath) && QFileInfo(cachePath).size() > 0) {
-    initialArtworkUrl = QUrl::fromLocalFile(cachePath).toString();
-  }
-
-  view_->setHtml(playerHtml(request, mediaUrl, true /* includeHeader */, initialArtworkUrl,
-                            true /* customControls */), mediaUrl);
-  requestArtwork(request);
-}
-
-void LocalMediaPlayerPage::requestArtwork(const LocalMediaOpenRequest &request) {
-  const quint64 generation = ++artworkGeneration_;
-  artworkData_.clear();
-  if (artworkProcess_) {
-    artworkProcess_->kill();
-    artworkProcess_->deleteLater();
-    artworkProcess_ = nullptr;
-  }
-  if (artworkReply_) {
-    artworkReply_->abort();
-    artworkReply_->deleteLater();
-    artworkReply_ = nullptr;
-  }
-
-  const QFileInfo media(mediaPath_);
-  const QByteArray cacheKey = QCryptographicHash::hash(
-      media.canonicalFilePath().toUtf8() + '|' + QByteArray::number(media.size()) + '|'
-          + QByteArray::number(media.lastModified().toMSecsSinceEpoch()),
-      QCryptographicHash::Sha256).toHex();
-  const QString cacheDirectory = privateArtworkDirectory_ && privateArtworkDirectory_->isValid()
-      ? privateArtworkDirectory_->path()
-      : QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-            .filePath(QStringLiteral("media-artwork"));
-  QDir().mkpath(cacheDirectory);
-  const QString cachePath = QDir(cacheDirectory).filePath(QString::fromLatin1(cacheKey) + QStringLiteral(".png"));
-  QFile cached(cachePath);
-  if (cached.open(QIODevice::ReadOnly) && cached.size() <= 5 * 1024 * 1024) {
-    if (setArtworkData(cached.readAll(), generation)) return;
-    cached.close();
-    QFile::remove(cachePath);
-  }
-
-  const QFileInfo ffmpeg(ffmpegPath_);
-  if (!ffmpeg.isAbsolute() || !ffmpeg.isExecutable()) {
-    requestRemoteArtwork(request.thumbnailUrl, generation);
-    return;
-  }
-  artworkProcess_ = new QProcess(this);
-  QProcess *process = artworkProcess_;
-  process->setProgram(ffmpeg.absoluteFilePath());
-  process->setArguments({QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-nostdin"),
-      QStringLiteral("-i"), mediaPath_, QStringLiteral("-map"), QStringLiteral("0:v:0?"),
-      QStringLiteral("-frames:v"), QStringLiteral("1"), QStringLiteral("-an"),
-      QStringLiteral("-vf"), QStringLiteral("scale=512:512:force_original_aspect_ratio=decrease"),
-      QStringLiteral("-y"), cachePath});
-  connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-          [this, process, cachePath, thumbnailUrl = request.thumbnailUrl, generation]
-          (int exitCode, QProcess::ExitStatus status) {
-    if (artworkProcess_ == process) artworkProcess_ = nullptr;
-    process->deleteLater();
-    if (generation != artworkGeneration_) return;
-    QFile extracted(cachePath);
-    if (status == QProcess::NormalExit && exitCode == 0 && extracted.open(QIODevice::ReadOnly)
-        && extracted.size() > 0 && extracted.size() <= 5 * 1024 * 1024) {
-      QFile::setPermissions(cachePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-      setArtworkData(extracted.readAll(), generation);
-      return;
-    }
-    QFile::remove(cachePath);
-    requestRemoteArtwork(thumbnailUrl, generation);
-  });
-  connect(process, &QProcess::errorOccurred, this,
-          [this, process, thumbnailUrl = request.thumbnailUrl, generation](QProcess::ProcessError error) {
-    if (error != QProcess::FailedToStart || artworkProcess_ != process) return;
-    artworkProcess_ = nullptr;
-    process->deleteLater();
-    requestRemoteArtwork(thumbnailUrl, generation);
-  });
-  process->start();
-}
-
-void LocalMediaPlayerPage::requestRemoteArtwork(const QString &thumbnailUrl, quint64 generation) {
-  const QUrl url(thumbnailUrl);
-  if (generation != artworkGeneration_ || !url.isValid() || !url.userInfo().isEmpty()
-      || (url.scheme() != QLatin1String("https") && url.scheme() != QLatin1String("http"))) return;
-  if (!artworkNetwork_) artworkNetwork_ = new QNetworkAccessManager(this);
-  QNetworkRequest networkRequest(url);
-  networkRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                              QNetworkRequest::NoLessSafeRedirectPolicy);
-  networkRequest.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-  networkRequest.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-  artworkReply_ = artworkNetwork_->get(networkRequest);
-  QNetworkReply *reply = artworkReply_;
-  connect(reply, &QNetworkReply::readyRead, this, [reply] {
-    if (reply->bytesAvailable() > 5 * 1024 * 1024) reply->abort();
-  });
-  connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
-    if (artworkReply_ == reply) artworkReply_ = nullptr;
-    const QByteArray bytes = reply->error() == QNetworkReply::NoError
-        && reply->bytesAvailable() <= 5 * 1024 * 1024 ? reply->readAll() : QByteArray{};
-    reply->deleteLater();
-    setArtworkData(bytes, generation);
-  });
-}
-
-bool LocalMediaPlayerPage::setArtworkData(const QByteArray &bytes, quint64 generation) {
-  if (generation != artworkGeneration_ || bytes.isEmpty()) return false;
-  QBuffer source;
-  source.setData(bytes);
-  source.open(QIODevice::ReadOnly);
-  QImageReader reader(&source);
-  const QSize originalSize = reader.size();
-  if (!originalSize.isValid() || originalSize.width() > 8192 || originalSize.height() > 8192) return false;
-  reader.setScaledSize(originalSize.scaled(QSize(512, 512), Qt::KeepAspectRatio));
-  const QImage image = reader.read();
-  if (image.isNull()) return false;
-  QByteArray png;
-  QBuffer destination(&png);
-  destination.open(QIODevice::WriteOnly);
-  if (!image.save(&destination, "PNG")) return false;
-  artworkData_ = png;
-  updateArtworkInDocument();
-  return true;
-}
-
-void LocalMediaPlayerPage::updateArtworkInDocument() {
-  if (!view_ || !view_->page() || artworkData_.isEmpty()) return;
-  const QString dataUrl = QStringLiteral("data:image/png;base64,")
-      + QString::fromLatin1(artworkData_.toBase64());
-  QByteArray literal = QJsonDocument(QJsonArray{dataUrl}).toJson(QJsonDocument::Compact);
-  literal = literal.mid(1, literal.size() - 2);
-  view_->page()->runJavaScript(QStringLiteral(R"JS((function(src){
-    const cover=document.getElementById('cover');
-    const placeholder=document.getElementById('cover-placeholder');
-    if(!cover||!placeholder)return false;
-    cover.src=src;cover.hidden=false;cover.style.display='block';placeholder.style.display='none';placeholder.hidden=true;return true;
-  })(%1))JS").arg(QString::fromUtf8(literal)));
-}
-
-#include "local_media_player_page.moc"

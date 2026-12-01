@@ -1,4 +1,5 @@
 #include "media_download_page.h"
+#include "core/proxy_policy.h"
 
 #include "browser_icons.h"
 #include "browser_profile_service.h"
@@ -46,9 +47,11 @@
 #include <QStyleHints>
 #include <QSet>
 #include <QToolButton>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 #include "i18n/i18n.h"
 
 namespace {
@@ -280,8 +283,8 @@ QWidget *emptyState(const QIcon &icon, const QString &title, const QString &desc
 
 MediaDownloadPage::MediaDownloadPage(MediaDownloadService *service,
                                      BrowserProfileService *profileService,
-                                     QWidget *parent)
-    : QWidget(parent), service_(service), profileService_(profileService) {
+                                     QWidget *parent, bool sourceScoped)
+    : QWidget(parent), service_(service), profileService_(profileService), sourceScoped_(sourceScoped) {
   generalDownloads_ = profileService_ ? profileService_->downloadManager() : nullptr;
   setObjectName(QStringLiteral("media-download-page"));
   setAccessibleName(I18n::text(QStringLiteral("media.page_accessible")));
@@ -805,6 +808,7 @@ MediaDownloadPage::MediaDownloadPage(MediaDownloadService *service,
   )CSS"));
 
   thumbnailNetwork_ = new QNetworkAccessManager(this);
+  dalinira::network::applyProxyPolicy(thumbnailNetwork_);
   thumbnailNetwork_->setCache(nullptr);
   connect(paste, &QPushButton::clicked, this, [this] {
     urlInput_->setText(QGuiApplication::clipboard()->text().trimmed());
@@ -812,7 +816,10 @@ MediaDownloadPage::MediaDownloadPage(MediaDownloadService *service,
   });
   connect(analyzeButton_, &QPushButton::clicked, this, &MediaDownloadPage::analyzeInput);
   connect(urlInput_, &QLineEdit::returnPressed, this, &MediaDownloadPage::analyzeInput);
-  connect(cancelAnalysisButton_, &QPushButton::clicked, service_, &MediaDownloadService::cancelAnalysis);
+  if (sourceScoped_) connect(urlInput_, &QLineEdit::textChanged, this, &MediaDownloadPage::clearSourceAnalysis);
+  connect(cancelAnalysisButton_, &QPushButton::clicked, this, [this] {
+    if (!sourceScoped_ || !pendingSourceAnalysis_.isEmpty()) service_->cancelAnalysis();
+  });
   connect(videoModeButton_, &QPushButton::clicked, this, [this] {
     playlistActionBox_->setCurrentIndex(0);
     setMode(QStringLiteral("video"));
@@ -871,11 +878,13 @@ MediaDownloadPage::MediaDownloadPage(MediaDownloadService *service,
   connect(downloadButton_, &QPushButton::clicked, this, &MediaDownloadPage::startSelectedDownload);
   connect(exportCsv, &QAction::triggered, this, [this] { exportHistory(true); });
   connect(exportJson, &QAction::triggered, this, [this] { exportHistory(false); });
-  connect(service_, &MediaDownloadService::analysisStarted, this, [this](const QUrl &) {
+  connect(service_, &MediaDownloadService::analysisStarted, this, [this](const QUrl &url) {
+    if (sourceScoped_ && pendingSourceAnalysis_ != url) return;
     setAnalysisLoading(true, I18n::text(QStringLiteral("media.analyzing")));
   });
   connect(service_, &MediaDownloadService::enginePreparationStatus, this,
           [this](const QString &message, int percent) {
+    if (sourceScoped_ && pendingSourceAnalysis_.isEmpty()) return;
     const QString friendlyMessage = friendlyEngineStatus(message);
     const QString display = percent > 0 && percent < 100
         ? QStringLiteral("%1 (%2%)").arg(friendlyMessage).arg(percent) : friendlyMessage;
@@ -887,10 +896,16 @@ MediaDownloadPage::MediaDownloadPage(MediaDownloadService *service,
     if (preparing) setAnalysisLoading(true, display);
   });
   connect(service_, &MediaDownloadService::analysisReady, this, [this](const MediaAnalysisResult &result) {
+    resumeDeferredSourceAnalysis();
+    if (sourceScoped_ && (pendingSourceAnalysis_ != result.url || sourceUrl() != result.url)) return;
+    pendingSourceAnalysis_.clear();
     setAnalysisLoading(false);
     applyAnalysis(result);
   });
   connect(service_, &MediaDownloadService::analysisFailed, this, [this](const QString &message) {
+    resumeDeferredSourceAnalysis();
+    if (sourceScoped_ && pendingSourceAnalysis_.isEmpty()) return;
+    pendingSourceAnalysis_.clear();
     setAnalysisLoading(false);
     if (analysis_.title.isEmpty()) analysisCard_->hide();
 
@@ -913,6 +928,9 @@ MediaDownloadPage::MediaDownloadPage(MediaDownloadService *service,
     }
   });
   connect(service_, &MediaDownloadService::analysisCancelled, this, [this] {
+    resumeDeferredSourceAnalysis();
+    if (sourceScoped_ && pendingSourceAnalysis_.isEmpty()) return;
+    pendingSourceAnalysis_.clear();
     setAnalysisLoading(false);
     statusLabel_->setText(I18n::text(QStringLiteral("media.analysis_cancelled")));
     if (analysis_.title.isEmpty()) analysisCard_->hide();
@@ -1043,7 +1061,12 @@ void MediaDownloadPage::reflowChoiceGrids(int columns) {
 
 void MediaDownloadPage::setSourceUrl(const QUrl &url, bool analyzeImmediately) {
   urlInput_->setText(url.toString(QUrl::FullyEncoded));
-  if (analyzeImmediately) analyzeInput();
+  if (!analyzeImmediately) return;
+  if (sourceScoped_ && service_->analysisRunning()) {
+    if (pendingSourceAnalysis_ != url) deferredSourceAnalysis_ = url;
+    return;
+  }
+  analyzeInput();
 }
 
 QUrl MediaDownloadPage::sourceUrl() const {
@@ -1061,8 +1084,39 @@ void MediaDownloadPage::analyzeInput() {
   statusLabel_->setText(I18n::text(QStringLiteral("media.analysis_starting")));
   const bool adultProtectionEnabled = profileService_
       && profileService_->isAdultContentProtectionEnabled();
-  if (!service_->analyze(url, adultProtectionEnabled) && service_->analysisRunning())
+  if (sourceScoped_ && service_->analysisRunning()) {
     statusLabel_->setText(I18n::text(QStringLiteral("media.analysis_already_running")));
+    return;
+  }
+  if (sourceScoped_) pendingSourceAnalysis_ = url;
+  if (!service_->analyze(url, adultProtectionEnabled)) {
+    pendingSourceAnalysis_.clear();
+    if (service_->analysisRunning())
+      statusLabel_->setText(I18n::text(QStringLiteral("media.analysis_already_running")));
+  }
+}
+
+void MediaDownloadPage::clearSourceAnalysis() {
+  pendingSourceAnalysis_.clear();
+  deferredSourceAnalysis_.clear();
+  analysis_ = {};
+  setAnalysisLoading(false);
+  analysisOptions_->hide();
+  analysisCard_->hide();
+  loadThumbnail({});
+  statusLabel_->setText(I18n::text(service_->ytDlpAvailable()
+      ? QStringLiteral("media.ready_to_download") : QStringLiteral("media.engine_first_use")));
+}
+
+void MediaDownloadPage::resumeDeferredSourceAnalysis() {
+  if (deferredSourceAnalysis_.isEmpty()) return;
+  // Analysis is shared by the profile. Let the old completion propagate
+  // before starting the latest still-visible source.
+  QTimer::singleShot(0, this, [this] {
+    if (service_->analysisRunning()) return;
+    const QUrl url = std::exchange(deferredSourceAnalysis_, QUrl());
+    if (!url.isEmpty() && isVisible() && sourceUrl() == url) analyzeInput();
+  });
 }
 
 void MediaDownloadPage::setAnalysisLoading(bool loading, const QString &message) {
@@ -1238,6 +1292,8 @@ void MediaDownloadPage::refreshTargetDirectory() {
 }
 
 void MediaDownloadPage::startSelectedDownload() {
+  const QUrl analyzedUrl = analysis_.url;
+  if (sourceScoped_ && (analyzedUrl.isEmpty() || analyzedUrl != sourceUrl())) return;
   const QString mode = modeBox_->currentData().toString();
   const bool auxiliaryPlaylist = mode.startsWith(QStringLiteral("playlist-"));
   const QVector<MediaFormatOption> &formats = mode == QLatin1String("video") ? analysis_.videoFormats : analysis_.audioFormats;
@@ -1255,6 +1311,7 @@ void MediaDownloadPage::startSelectedDownload() {
                                       I18n::text(QStringLiteral("downloads.download_btn")));
     if (directory.isEmpty()) return;
   }
+  if (sourceScoped_ && (analysis_.url != analyzedUrl || sourceUrl() != analyzedUrl)) return;
   MediaDownloadRequest request;
   request.url = analysis_.url;
   request.adultProtectionContextUrl = analysis_.adultProtectionContextUrl;
@@ -1668,7 +1725,11 @@ void MediaDownloadPage::refreshBrowserDownloads() {
 }
 
 void MediaDownloadPage::loadThumbnail(const QUrl &url) {
-  if (thumbnailReply_) { thumbnailReply_->abort(); thumbnailReply_->deleteLater(); thumbnailReply_ = nullptr; }
+  if (auto *reply = std::exchange(thumbnailReply_, nullptr)) {
+    disconnect(reply, nullptr, this, nullptr);
+    reply->abort();
+    reply->deleteLater();
+  }
   thumbnailLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::Video).pixmap(40, 40));
   if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))) return;
   QNetworkRequest request(url);

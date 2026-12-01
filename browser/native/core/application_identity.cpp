@@ -8,6 +8,11 @@ namespace dalinira::application_identity {
 void apply() {
   QCoreApplication::setApplicationName(QString::fromLatin1(kApplicationName));
   QCoreApplication::setOrganizationName(QString::fromLatin1(kOrganizationName));
+  const QByteArray pulseProps = pulseAudioPropertiesValue().toUtf8();
+  const QByteArray pipeWireProps = pipeWirePropertiesValue().toUtf8();
+  qputenv("PULSE_PROP", pulseProps);
+  qputenv("PULSE_PROP_OVERRIDE", pulseProps);
+  qputenv("PIPEWIRE_PROPS", pipeWireProps);
   // QGuiApplication's display/desktop identity setters consult the platform
   // integration. Calling them before QApplication exists produces
   // applicationFilePath warnings and can initialize desktop services with an

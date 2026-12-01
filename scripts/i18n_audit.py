@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic localization audit for DaliNira (Chromium + WebKit share it).
+"""Deterministic localization audit for DaliNira.
 
 Fails when:
   * a catalog is not valid JSON, contains duplicate keys, or empty values;

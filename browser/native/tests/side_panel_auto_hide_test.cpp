@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPropertyAnimation>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTemporaryDir>
@@ -114,11 +115,11 @@ void newTabAndWebsite() {
   w.controller->setNewTabActive(true, false);
   w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
   assert(w.state() == SidePanelState::Docked);  // New Tab: open
-  // Navigating away from New Tab: still docked while the page loads ...
-  w.controller->setNewTabActive(false, true);
-  assert(w.state() == SidePanelState::Docked);
-  // ... collapsed once it has loaded; the page takes the full width.
+  // Leave New Tab immediately, even while the engine's loading snapshot is
+  // true (including a load-finished event preceding its final state update).
   QCursor::setPos(w.bodyPoint(600));
+  w.controller->setNewTabActive(false, true);
+  assert(w.state() == SidePanelState::Collapsed);
   w.controller->setNewTabActive(false, false);
   assert(w.state() == SidePanelState::Collapsed);
   wait(30);
@@ -127,15 +128,146 @@ void newTabAndWebsite() {
   // Back to a New Tab: open again.
   w.controller->setNewTabActive(true, false);
   assert(w.state() == SidePanelState::Docked && w.panel->isVisible());
-  // Leaving New Tab while the pointer is on the panel (a tab was clicked in
-  // it): it stays usable over the page rather than vanishing under the pointer.
+  // Leaving New Tab while the pointer is on the panel (a website tab picked in
+  // it, Enter in its address bar) is a navigation too: the panel goes without
+  // any pointer movement, and the pointer resting there does not bring it back.
   wait(30);
-  QCursor::setPos(w.panel->mapToGlobal(w.panel->rect().center()));
+  const QPoint onPanel = w.panel->mapToGlobal(w.panel->rect().center());
+  QCursor::setPos(onPanel);
   w.controller->setNewTabActive(false, false);
+  assert(w.state() == SidePanelState::Collapsed);
+  wait(30);
+  assert(!w.panel->isVisible() && w.pageFillsBody());
+  w.controller->updatePanelForPointer(onPanel);
+  wait(BrowserLayoutController::kHideDelayMs + 50);
+  assert(w.state() == SidePanelState::Collapsed);
+  // A fresh approach to the edge reveals it.
+  w.point(2);
   assert(w.state() == SidePanelState::Revealed);
   w.point(w.panel->width() + 200);
   assert(w.state() == SidePanelState::Collapsed);
-  std::cout << "New Tab open, website collapsed after load, page fills body: ok\n";
+  // Resting on the window edge itself when it collapsed: not a new approach,
+  // until the pointer has left the edge band once.
+  w.controller->setNewTabActive(true, false);
+  assert(w.state() == SidePanelState::Docked);
+  wait(30);
+  QCursor::setPos(w.bodyPoint(2));
+  w.controller->setNewTabActive(false, false);
+  assert(w.state() == SidePanelState::Collapsed);
+  w.point(2);
+  w.point(4);
+  assert(w.state() == SidePanelState::Collapsed);
+  w.point(300);
+  assert(w.state() == SidePanelState::Collapsed);
+  w.point(2);
+  assert(w.state() == SidePanelState::Revealed);
+  w.point(w.body->width() - 50);
+  assert(w.state() == SidePanelState::Collapsed);
+  std::cout << "New Tab open, website collapsed after load (also under the pointer), page fills body: ok\n";
+}
+
+// The omnibox lives inside the panel: focus there reveals it, but must never
+// hold it open after the user navigated away from New Tab or left the panel.
+void focusInsidePanel() {
+  const auto docked = [](Window &w) {
+    w.controller->setAutoHideEnabled(true);
+    w.controller->setNewTabActive(true, false);
+    w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
+    assert(w.state() == SidePanelState::Docked);
+    wait(30);
+    auto *edit = new QLineEdit(w.panel);  // stands for the omnibox
+    edit->show();
+    edit->setFocus(Qt::OtherFocusReason);
+    wait(20);
+    assert(QApplication::focusWidget() == edit);
+    return edit;
+  };
+  {
+    // Leaving New Tab with focus in the panel and the pointer away: collapses.
+    Window w;
+    QLineEdit *edit = docked(w);
+    QCursor::setPos(w.bodyPoint(600));
+    w.controller->setNewTabActive(false, true);  // loading must not matter
+    wait(BrowserLayoutController::kSlideMs + 150);
+    assert(w.state() == SidePanelState::Collapsed);
+    assert(!w.panel->isVisible() && w.pageFillsBody());
+    assert(QApplication::focusWidget() != edit);
+  }
+  {
+    // Same, pointer resting on the panel (Enter in the omnibox): it still
+    // goes by itself, no pointer movement needed, and stays gone.
+    Window w;
+    QLineEdit *edit = docked(w);
+    const QPoint onPanel = w.panel->mapToGlobal(w.panel->rect().center());
+    QCursor::setPos(onPanel);
+    w.controller->setNewTabActive(false, true);
+    assert(w.state() == SidePanelState::Collapsed);
+    wait(BrowserLayoutController::kHideDelayMs + 150);  // the queued focus-out ran
+    assert(w.state() == SidePanelState::Collapsed && !w.panel->isVisible() && w.pageFillsBody());
+    assert(QApplication::focusWidget() != edit);
+    w.controller->updatePanelForPointer(onPanel);
+    assert(w.state() == SidePanelState::Collapsed);
+  }
+  {
+    // On a website: keyboard reveal by focusing the panel's field, and focus
+    // leaving it hides the panel again.
+    Window w;
+    w.controller->setAutoHideEnabled(true);
+    w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
+    w.controller->setNewTabActive(false, false);
+    assert(w.state() == SidePanelState::Collapsed);
+    QCursor::setPos(w.bodyPoint(w.body->width() - 100));
+    w.controller->revealForKeyboard();
+    assert(w.state() == SidePanelState::Revealed);
+    auto *edit = new QLineEdit(w.panel);
+    edit->show();
+    edit->setFocus(Qt::OtherFocusReason);
+    wait(20);
+    assert(QApplication::focusWidget() == edit && w.state() == SidePanelState::Revealed);
+    w.pageInput->setFocus(Qt::OtherFocusReason);
+    wait(BrowserLayoutController::kSlideMs + 150);
+    assert(w.state() == SidePanelState::Collapsed && !w.panel->isVisible());
+  }
+  {
+    // Revealed by focus alone (the pointer had left), focus then leaves while
+    // the pointer is on the panel: the pointer owns the reveal, so leaving
+    // the panel hides it. Used to stay open for good.
+    Window w;
+    w.controller->setAutoHideEnabled(true);
+    w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
+    w.controller->setNewTabActive(false, false);
+    const int far = w.body->width() - 100;
+    QCursor::setPos(w.bodyPoint(far));
+    w.controller->revealForKeyboard();
+    auto *edit = new QLineEdit(w.panel);
+    edit->show();
+    edit->setFocus(Qt::OtherFocusReason);
+    wait(20);
+    w.point(far);  // the pointer-reveal ends; focus alone holds it
+    wait(BrowserLayoutController::kHideDelayMs + 150);
+    assert(w.state() == SidePanelState::Revealed);
+    QCursor::setPos(w.panel->mapToGlobal(w.panel->rect().center()));
+    w.pageInput->setFocus(Qt::OtherFocusReason);
+    wait(30);
+    assert(w.state() == SidePanelState::Revealed);  // pointer still on the panel
+    w.point(far);
+    assert(w.state() == SidePanelState::Collapsed);
+  }
+  {
+    // Pinned panel: focus changes never move it.
+    Window w;
+    w.controller->setAutoHideEnabled(false);
+    w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
+    auto *edit = new QLineEdit(w.panel);
+    edit->show();
+    edit->setFocus(Qt::OtherFocusReason);
+    w.controller->setNewTabActive(true, false);
+    w.controller->setNewTabActive(false, false);
+    w.pageInput->setFocus(Qt::OtherFocusReason);
+    wait(30);
+    assert(w.state() == SidePanelState::Docked && QApplication::focusWidget() == w.pageInput);
+  }
+  std::cout << "focus inside the panel never holds it open after navigation or focus loss: ok\n";
 }
 
 void edgeRevealAndHide(BrowserLayoutMode mode) {
@@ -291,6 +423,91 @@ void floatingAndAnimation() {
   std::cout << "floating layout, slide and reduced motion: ok\n";
 }
 
+// A navigation takes the panel away by itself, slowly, wherever the pointer
+// is: from Docked it becomes an overlay where it was (the page relaid out once)
+// and glides out; only a fresh approach (or the keyboard) reveals it again.
+// With the native overlay host a Gecko window uses (the reveal edge widget).
+void navigationCollapse() {
+  Window w;
+  w.controller->setNativeOverlayHost(&w.window);
+  w.controller->setAutoHideEnabled(true);
+  w.controller->setNewTabActive(true, false);
+  w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, true);
+  assert(w.state() == SidePanelState::Docked);
+  wait(30);
+  const QRect docked(w.panel->mapToGlobal(QPoint(0, 0)), w.panel->size());
+  QCursor::setPos(docked.center());
+  w.controller->setNewTabActive(false, false);
+  assert(w.state() == SidePanelState::Collapsed);
+  // Not snapped away: it glides out from its docked place, at the slower pace.
+  assert(w.panel->isVisible());
+  assert(QRect(w.panel->mapToGlobal(QPoint(0, 0)), w.panel->size()) == docked);
+  auto *glide = w.controller->findChild<QPropertyAnimation *>();
+  assert(glide && glide->duration() == BrowserLayoutController::kNavigationSlideMs);
+  assert(glide->endValue().toRect().right() < w.panel->parentWidget()->mapFromGlobal(w.body->mapToGlobal(QPoint())).x());
+  wait(30);
+  assert(w.pageFillsBody());  // the page took the full width once, at the start
+  wait(BrowserLayoutController::kNavigationSlideMs + 200);
+  assert(w.state() == SidePanelState::Collapsed && !w.panel->isVisible());
+  // The pointer resting where the panel was does not bring it back.
+  w.controller->updatePanelForPointer(docked.center());
+  wait(BrowserLayoutController::kHideDelayMs + 50);
+  assert(w.state() == SidePanelState::Collapsed);
+  auto *edge = w.window.findChild<QWidget *>(QStringLiteral("sidePanelRevealEdge"));
+  assert(edge && edge->isVisible());
+  // A new approach to the edge (a native page reports it as the edge's Enter).
+  QCursor::setPos(edge->mapToGlobal(edge->rect().center()));
+  QEvent enter(QEvent::Enter);
+  QApplication::sendEvent(edge, &enter);
+  assert(w.state() == SidePanelState::Revealed);
+  // A user navigation while it is revealed by the pointer, the pointer on
+  // the panel (a bookmark, a search from its address bar): it goes too.
+  wait(BrowserLayoutController::kSlideMs + 100);
+  const QPoint onPanel = w.panel->mapToGlobal(w.panel->rect().center());
+  QCursor::setPos(onPanel);
+  w.controller->releaseKeyboardReveal();
+  assert(w.state() == SidePanelState::Collapsed);
+  wait(BrowserLayoutController::kNavigationSlideMs + 200);
+  assert(!w.panel->isVisible());
+  w.controller->updatePanelForPointer(onPanel);
+  assert(w.state() == SidePanelState::Collapsed);
+  // Collapsed with the pointer resting on the edge band itself: the edge
+  // appearing under it (its Enter) is not a new approach; leaving it is.
+  w.controller->setNewTabActive(true, false);
+  assert(w.state() == SidePanelState::Docked);
+  wait(30);
+  const QPoint band = w.bodyPoint(2);
+  QCursor::setPos(band);
+  w.controller->setNewTabActive(false, false);
+  assert(w.state() == SidePanelState::Collapsed);
+  wait(BrowserLayoutController::kNavigationSlideMs + 200);
+  assert(edge->isVisible());
+  QApplication::sendEvent(edge, &enter);
+  assert(w.state() == SidePanelState::Collapsed);
+  QCursor::setPos(w.bodyPoint(400));
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(edge, &leave);
+  QCursor::setPos(band);
+  QApplication::sendEvent(edge, &enter);
+  assert(w.state() == SidePanelState::Revealed);
+  // The keyboard reveal is never suppressed.
+  w.point(w.body->width() - 50);
+  assert(w.state() == SidePanelState::Collapsed);
+  w.controller->setNewTabActive(true, false);
+  QCursor::setPos(band);
+  w.controller->setNewTabActive(false, false);
+  w.controller->revealForKeyboard();
+  assert(w.state() == SidePanelState::Revealed);
+  // Pinned (auto-hide off): a navigation never moves it.
+  w.controller->setAutoHideEnabled(false);
+  assert(w.state() == SidePanelState::Docked);
+  w.controller->setNewTabActive(true, false);
+  w.controller->setNewTabActive(false, false);
+  w.controller->releaseKeyboardReveal();
+  assert(w.state() == SidePanelState::Docked);
+  std::cout << "navigation collapses under the pointer, glides out, no re-reveal until a new approach: ok\n";
+}
+
 // Docked beside New Tab, the panel shows the page's background through a
 // tinted glass: the purple of the violet preset, darkened, never plain black
 // and never the raw page colour (too transparent).
@@ -335,10 +552,12 @@ int main(int argc, char **argv) {
   preference();
   dockedWithoutAutoHide();
   newTabAndWebsite();
+  focusInsidePanel();
   edgeRevealAndHide(BrowserLayoutMode::VerticalTabsLeft);
   edgeRevealAndHide(BrowserLayoutMode::VerticalTabsRight);
   holds();
   floatingAndAnimation();
+  navigationCollapse();
   newTabBackdrop(true);
   newTabBackdrop(false);
   std::cout << "side panel auto-hide: all checks passed\n";

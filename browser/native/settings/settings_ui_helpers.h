@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPair>
 #include <QPushButton>
@@ -22,9 +23,7 @@
 #include <QString>
 #include <QVBoxLayout>
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-#include <QWebEnginePermission>
-#endif
+#include "core/site_permission.h"
 
 #include <functional>
 
@@ -43,6 +42,16 @@ class ClickableFrame final : public QFrame {
   std::function<void()> clicked;
 
  protected:
+  // A focusable card is chosen with Space or Enter as well.
+  void keyPressEvent(QKeyEvent *event) override {
+    if (clicked && focusPolicy() != Qt::NoFocus &&
+        (event->key() == Qt::Key_Space || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+      clicked();
+      event->accept();
+      return;
+    }
+    QFrame::keyPressEvent(event);
+  }
   void mouseReleaseEvent(QMouseEvent *event) override {
     if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()) && clicked) {
       clicked();
@@ -181,22 +190,42 @@ inline void showOptionDialog(
   dialog.setWindowTitle(title);
   dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
   dialog.setMinimumWidth(490);
-  dialog.setStyleSheet(QStringLiteral(R"CSS(
+  const QPalette appPal = QApplication::palette();
+  const bool light = appPal.color(QPalette::Window).lightness() >= 128;
+  QColor accent = appPal.color(QPalette::Highlight);
+  if (!accent.isValid()) accent = light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7"));
+  QColor accentFg = appPal.color(QPalette::HighlightedText);
+  if (!accentFg.isValid()) accentFg = light ? Qt::white : QColor(QStringLiteral("#0b1620"));
+  const QString accentHex = accent.name(QColor::HexRgb);
+  const QString accentHoverHex = (light ? accent.darker(112) : accent.lighter(112)).name(QColor::HexRgb);
+  const QString accentFgHex = accentFg.name(QColor::HexRgb);
+  dialog.setStyleSheet((light ? QStringLiteral(R"CSS(
+    QDialog { background: #ffffff; color: #17212b; border: 1px solid #c7d1dc; border-radius: 12px; }
+    #dialog-header { background: #f4f7fb; border-bottom: 1px solid #d6dee8; border-top-left-radius: 11px; border-top-right-radius: 11px; }
+    #dialog-title { font-size: 16px; font-weight: 650; color: #17212b; }
+    #dialog-desc { color: #526274; font-size: 13px; }
+    #dialog-option-box { background: #f7f9fc; border: 1px solid #d6dee8; border-radius: 10px; margin-bottom: 6px; }
+    #dialog-option-box:hover { background: #edf2f7; border-color: %1; }
+    QRadioButton { color: #17212b; font-size: 14px; font-weight: 550; spacing: 10px; }
+    #dialog-option-desc { color: #526274; font-size: 12px; margin-left: 28px; }
+    QPushButton { min-height: 32px; background: #e8eef5; color: #17212b; border: 1px solid #c2ceda; border-radius: 7px; padding: 0 16px; font-weight: 550; }
+    QPushButton:hover { background: #dce6f0; border-color: #9eafc0; }
+    QPushButton#primary { background: %1; color: %3; border-color: %1; }
+    QPushButton#primary:hover { background: %2; }
+  )CSS") : QStringLiteral(R"CSS(
     QDialog { background: #151d26; color: #edf5fc; border: 1px solid #2e3b49; border-radius: 12px; }
     #dialog-header { background: #1c2633; border-bottom: 1px solid #2d3b4b; border-top-left-radius: 11px; border-top-right-radius: 11px; }
     #dialog-title { font-size: 16px; font-weight: 650; color: #f2f7fc; }
     #dialog-desc { color: #8fa0b3; font-size: 13px; }
     #dialog-option-box { background: #1a232e; border: 1px solid #2d3c4c; border-radius: 10px; margin-bottom: 6px; }
-    #dialog-option-box:hover { background: #222e3d; border-color: #3e566e; }
+    #dialog-option-box:hover { background: #222e3d; border-color: %1; }
     QRadioButton { color: #edf4fb; font-size: 14px; font-weight: 550; spacing: 10px; }
-    QRadioButton::indicator { width: 18px; height: 18px; border-radius: 9px; border: 2px solid #4a5c6e; background: #111820; }
-    QRadioButton::indicator:checked { border-color: #55a8cf; background: #55a8cf; }
     #dialog-option-desc { color: #8899ac; font-size: 12px; margin-left: 28px; }
     QPushButton { min-height: 32px; background: #243546; color: #edf5fc; border: 1px solid #3c5164; border-radius: 7px; padding: 0 16px; font-weight: 550; }
     QPushButton:hover { background: #2d4358; border-color: #4b667e; }
-    QPushButton#primary { background: #32759e; border-color: #4595c2; }
-    QPushButton#primary:hover { background: #3c8bb9; }
-  )CSS"));
+    QPushButton#primary { background: %1; color: %3; border-color: %1; }
+    QPushButton#primary:hover { background: %2; }
+  )CSS")).arg(accentHex, accentHoverHex, accentFgHex));
 
   auto *root = new QVBoxLayout(&dialog);
   root->setContentsMargins(0, 0, 0, 16);
@@ -391,61 +420,59 @@ inline QWidget *placeholderPanel(QWidget *parent, BrowserIcon icon, const QStrin
   return card;
 }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-inline QString permissionText(QWebEnginePermission::PermissionType type) {
+inline QString permissionText(SitePermission::PermissionType type) {
   switch (type) {
-    case QWebEnginePermission::PermissionType::MediaAudioCapture: return I18n::text(QStringLiteral("settings.site.microphone"));
-    case QWebEnginePermission::PermissionType::MediaVideoCapture: return I18n::text(QStringLiteral("settings.site.camera"));
-    case QWebEnginePermission::PermissionType::MediaAudioVideoCapture: return I18n::text(QStringLiteral("settings.site.camera_and_microphone"));
-    case QWebEnginePermission::PermissionType::DesktopVideoCapture: return I18n::text(QStringLiteral("settings.site.screen_sharing"));
-    case QWebEnginePermission::PermissionType::DesktopAudioVideoCapture: return I18n::text(QStringLiteral("settings.site.screen_and_audio_sharing"));
-    case QWebEnginePermission::PermissionType::Notifications: return I18n::text(QStringLiteral("settings.site.notifications"));
-    case QWebEnginePermission::PermissionType::Geolocation: return I18n::text(QStringLiteral("settings.site.location"));
-    case QWebEnginePermission::PermissionType::ClipboardReadWrite: return I18n::text(QStringLiteral("site.clipboard_access"));
-    case QWebEnginePermission::PermissionType::LocalFontsAccess: return I18n::text(QStringLiteral("settings.site.local_fonts"));
-    case QWebEnginePermission::PermissionType::MouseLock: return I18n::text(QStringLiteral("settings.site.pointer_lock"));
+    case SitePermission::PermissionType::MediaAudioCapture: return I18n::text(QStringLiteral("settings.site.microphone"));
+    case SitePermission::PermissionType::MediaVideoCapture: return I18n::text(QStringLiteral("settings.site.camera"));
+    case SitePermission::PermissionType::MediaAudioVideoCapture: return I18n::text(QStringLiteral("settings.site.camera_and_microphone"));
+    case SitePermission::PermissionType::DesktopVideoCapture: return I18n::text(QStringLiteral("settings.site.screen_sharing"));
+    case SitePermission::PermissionType::DesktopAudioVideoCapture: return I18n::text(QStringLiteral("settings.site.screen_and_audio_sharing"));
+    case SitePermission::PermissionType::Notifications: return I18n::text(QStringLiteral("settings.site.notifications"));
+    case SitePermission::PermissionType::Geolocation: return I18n::text(QStringLiteral("settings.site.location"));
+    case SitePermission::PermissionType::ClipboardReadWrite: return I18n::text(QStringLiteral("site.clipboard_access"));
+    case SitePermission::PermissionType::LocalFontsAccess: return I18n::text(QStringLiteral("settings.site.local_fonts"));
+    case SitePermission::PermissionType::MouseLock: return I18n::text(QStringLiteral("settings.site.pointer_lock"));
     default: return I18n::text(QStringLiteral("settings.site.other_permission"));
   }
 }
 
-inline QString permissionState(const QWebEnginePermission &permission) {
+inline QString permissionState(const SitePermission &permission) {
   switch (permission.state()) {
-    case QWebEnginePermission::State::Granted: return I18n::text(QStringLiteral("settings.site.state_allowed"));
-    case QWebEnginePermission::State::Denied: return I18n::text(QStringLiteral("shield.cookies_blocked"));
+    case SitePermission::State::Granted: return I18n::text(QStringLiteral("settings.site.state_allowed"));
+    case SitePermission::State::Denied: return I18n::text(QStringLiteral("shield.cookies_blocked"));
     default: return I18n::text(QStringLiteral("settings.site.state_ask"));
   }
 }
 
-inline BrowserIcon permissionIcon(QWebEnginePermission::PermissionType type) {
+inline BrowserIcon permissionIcon(SitePermission::PermissionType type) {
   switch (type) {
-    case QWebEnginePermission::PermissionType::MediaAudioCapture: return BrowserIcon::Microphone;
-    case QWebEnginePermission::PermissionType::MediaVideoCapture: return BrowserIcon::Camera;
-    case QWebEnginePermission::PermissionType::MediaAudioVideoCapture: return BrowserIcon::Camera;
-    case QWebEnginePermission::PermissionType::DesktopVideoCapture:
-    case QWebEnginePermission::PermissionType::DesktopAudioVideoCapture: return BrowserIcon::Video;
-    case QWebEnginePermission::PermissionType::Notifications: return BrowserIcon::Notification;
-    case QWebEnginePermission::PermissionType::Geolocation: return BrowserIcon::Location;
-    case QWebEnginePermission::PermissionType::ClipboardReadWrite: return BrowserIcon::Clipboard;
-    case QWebEnginePermission::PermissionType::LocalFontsAccess: return BrowserIcon::Fonts;
-    case QWebEnginePermission::PermissionType::MouseLock: return BrowserIcon::Mouse;
+    case SitePermission::PermissionType::MediaAudioCapture: return BrowserIcon::Microphone;
+    case SitePermission::PermissionType::MediaVideoCapture: return BrowserIcon::Camera;
+    case SitePermission::PermissionType::MediaAudioVideoCapture: return BrowserIcon::Camera;
+    case SitePermission::PermissionType::DesktopVideoCapture:
+    case SitePermission::PermissionType::DesktopAudioVideoCapture: return BrowserIcon::Video;
+    case SitePermission::PermissionType::Notifications: return BrowserIcon::Notification;
+    case SitePermission::PermissionType::Geolocation: return BrowserIcon::Location;
+    case SitePermission::PermissionType::ClipboardReadWrite: return BrowserIcon::Clipboard;
+    case SitePermission::PermissionType::LocalFontsAccess: return BrowserIcon::Fonts;
+    case SitePermission::PermissionType::MouseLock: return BrowserIcon::Mouse;
     default: return BrowserIcon::Privacy;
   }
 }
-#endif
 
 inline QString settingsStyleSheet() {
   return QStringLiteral(R"CSS(
     #settings-page { background:#121820; color:#e8eef6; }
     #settings-header { background:#171e27; border-bottom:1px solid #2a3542; }
     #settings-title { color:#f3f7fc; font-size:24px; font-weight:650; }
-    #settings-search { min-height:38px; background:#202a36; color:#eef5fc; border:1px solid #39495b; border-radius:19px; padding:0 14px; selection-background-color:#3c7697; }
+    #settings-search { min-height:38px; background:#202a36; color:#eef5fc; border:1px solid #39495b; border-radius:19px; padding:0 14px; }
     #settings-search:hover { border-color:#526579; }
-    #settings-search:focus { background:#18222d; border:2px solid #58a6c7; padding:0 13px; }
+    #settings-search:focus { background:#18222d; padding:0 13px; }
     #settings-sidebar { background:#171e27; border:0; border-right:1px solid #2a3542; padding:10px 8px; color:#bdc9d7; outline:0; }
-    #settings-sidebar::item { min-height:38px; padding:0 10px; margin:2px 0; border-radius:8px; }
+    #settings-sidebar::item { min-height:38px; padding:0 12px; margin:2px 0; border-radius:19px; border:1px solid transparent; }
     #settings-sidebar::item:hover { background:#222d39; color:#e7eef7; }
-    #settings-sidebar::item:selected { background:#273948; color:#f3f8fd; border-left:3px solid #62a9c8; padding-left:7px; }
-    #settings-sidebar::item:disabled { min-height:8px; max-height:8px; background:transparent; }
+    #settings-sidebar::item:selected { font-weight:600; }
+    #settings-sidebar::item:disabled { min-height:8px; max-height:8px; background:transparent; border:0; }
     #settings-section, QScrollArea, QScrollArea > QWidget > QWidget { background:#121820; border:0; }
     #settings-heading { color:#f2f6fb; }
     #settings-heading h2 { margin:0; font-size:22px; }
@@ -458,50 +485,85 @@ inline QString settingsStyleSheet() {
     #settings-row-description { color:#91a1b2; font-size:12px; }
     #settings-row-separator { color:#2a3542; background:#2a3542; border:0; max-height:1px; margin-left:18px; }
     #settings-value { color:#a9bacb; }
-    #settings-page QPushButton { min-height:30px; background:#25384a; color:#edf5fc; border:1px solid #40576b; border-radius:7px; padding:2px 12px; }
-    #settings-page QPushButton:hover { background:#2d475d; border-color:#54728a; }
-    #settings-page QPushButton:focus { border:2px solid #62a9c8; padding:1px 11px; }
+    #settings-page QPushButton { min-height:30px; background:#232b36; color:#edf5fc; border:1px solid #3c4756; border-radius:7px; padding:2px 12px; }
+    #settings-page QPushButton:hover { background:#2c3644; border-color:#515f72; }
+    #settings-page QPushButton:focus { padding:1px 11px; }
     #settings-page QPushButton[danger="true"] { background:#272f38; color:#d8e0e8; border-color:#4a5662; }
     #settings-page QPushButton[danger="true"]:hover { background:#343d47; }
     #settings-page QLineEdit { min-height:32px; background:#111820; color:#e6edf5; border:1px solid #3a4958; border-radius:7px; padding:0 10px; }
-    #settings-page QLineEdit:focus { border:2px solid #58a6c7; padding:0 9px; }
+    #settings-page QLineEdit:focus { padding:0 9px; }
     #settings-page QComboBox { combobox-popup: 0; min-height:36px; background:#131c26; color:#e6edf5; border:1px solid #324354; border-radius:8px; padding:2px 12px; font-size:14px; }
     #settings-page QComboBox:hover { background:#182330; border-color:#485e75; }
-    #settings-page QComboBox:focus { border:2px solid #58a6c7; padding:1px 11px; }
+    #settings-page QComboBox:focus { padding:1px 11px; }
     #settings-page QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; width:26px; border:none; }
     #settings-page QComboBox QAbstractItemView { background:#141c26; color:#e6edf5; border:1px solid #2f4052; border-radius:8px; padding:6px; outline:none; }
     #settings-page QComboBox QAbstractItemView::item { min-height:38px; padding:6px 12px; border-radius:6px; margin:2px 0; font-size:14px; }
     #settings-page QComboBox QAbstractItemView::item:hover { background:#1d2938; color:#ffffff; }
-    #settings-page QComboBox QAbstractItemView::item:selected { background:#253a4f; color:#79c0ff; font-weight:550; }
-    #settings-page QComboBox#settings-browser-engine { min-height:42px; font-size:14px; font-weight:500; padding:2px 14px; }
-    #settings-page QComboBox#settings-browser-engine QAbstractItemView { background:#151d27; border:1px solid #334455; border-radius:8px; padding:6px; min-height:104px; }
-    #settings-page QComboBox#settings-browser-engine QAbstractItemView::item { min-height:44px; padding:6px 14px; font-size:14px; font-weight:500; }
+    #settings-page QComboBox QAbstractItemView::item:selected { font-weight:550; }
     #settings-page QListWidget#settings-data-list, #settings-page QListWidget#settings-allowlist-list { background:#151c24; color:#e1e8f0; border:1px solid #2e3b49; border-radius:9px; outline:0; padding:4px; }
     #settings-page QListWidget#settings-data-list::item, #settings-page QListWidget#settings-allowlist-list::item { min-height:46px; padding:5px 8px; border-radius:6px; }
     #settings-page QListWidget#settings-data-list::item:hover, #settings-page QListWidget#settings-allowlist-list::item:hover { background:#202b36; }
-    #settings-page QListWidget#settings-data-list::item:selected, #settings-page QListWidget#settings-allowlist-list::item:selected { background:#294052; color:#f4f8fc; }
     #settings-page QCheckBox { spacing:8px; }
-    #settings-page QCheckBox::indicator { width:18px; height:18px; }
     #settings-page QSlider::groove:horizontal { height:4px; background:#344251; border-radius:2px; }
-    #settings-page QSlider::sub-page:horizontal { background:#5da6c5; border-radius:2px; }
-    #settings-page QSlider::handle:horizontal { width:16px; margin:-6px 0; background:#dbeaf4; border:2px solid #4c91b1; border-radius:8px; }
+    #settings-page QSlider::sub-page:horizontal { border-radius:2px; }
+    #settings-page QSlider::handle:horizontal { width:16px; margin:-6px 0; background:#e8eef6; border-radius:8px; }
     #settings-mode-card { background:#141c25; border:1px solid #2e3b49; border-radius:10px; }
     #settings-mode-card:hover { background:#1a2532; border-color:#465a6f; }
-    #settings-mode-card[selected="true"] { background:#1c2d3c; border:2px solid #58a6c7; }
     #settings-mode-title { color:#f3f7fc; font-size:14px; font-weight:600; }
-    #settings-mode-badge { background:#284255; color:#8cd2f4; border:1px solid #3c6580; border-radius:10px; font-size:11px; font-weight:600; padding:1px 7px; }
+    #settings-mode-badge { border-radius:10px; font-size:11px; font-weight:600; padding:1px 7px; }
     #settings-mode-desc { color:#98a9ba; font-size:12px; }
+    #settings-preview-card { background:#141c25; border:1px solid #2e3b49; border-radius:12px; }
+    #settings-preview-card:hover { background:#1a2532; border-color:#465a6f; }
+    #settings-preview-title { color:#f3f7fc; font-size:13px; font-weight:600; }
+    #settings-theme-switch { background:#111820; border:1px solid #324354; border-radius:20px; }
+    #settings-theme-switch QToolButton { min-height:32px; border:none; border-radius:16px; background:transparent; color:#d8e2ec; font-size:14px; font-weight:600; padding:0 14px; }
+    #settings-theme-switch QToolButton:hover { background:#1b2734; }
     #settings-subpage-back-btn { min-width:34px; max-width:34px; min-height:34px; max-height:34px; background:transparent; border:1px solid transparent; border-radius:7px; padding:0; }
     #settings-subpage-back-btn:hover { background:#222d39; border-color:#354657; }
+    #settings-subpage-title { font-size:22px; font-weight:700; color:#f3f7fc; }
+    #settings-subpage-intro { color:#98a8b9; font-size:13px; line-height:1.4; margin-bottom:4px; }
+    #settings-subpage-note { color:#7f91a3; font-size:12px; padding:0 18px 8px; }
+    #settings-subpage-heading { color:#d1dde8; font-size:13px; font-weight:600; margin-top:2px; }
+    #settings-subpage-label { color:#e7edf5; font-size:14px; font-weight:500; }
+    #settings-subpage-group-title { color:#e7edf5; font-size:14px; font-weight:600; }
+    #settings-subpage-device-label { color:#edf5fc; font-size:13px; font-weight:600; }
+    #settings-site-origin { color:#edf5fc; font-size:13px; font-weight:500; }
+    #settings-site-empty { color:#728496; font-size:13px; font-style:italic; padding:10px 18px; }
+    #settings-cookies-notice { border-radius:8px; margin:4px 18px 12px 18px; }
+    #settings-cookies-notice-label { font-size:13px; background:transparent; border:none; }
+    #settings-section-subheading { font-size:15px; font-weight:650; color:#f2f6fb; margin-top:16px; margin-bottom:6px; }
+    #settings-section-caption { color:#91a1b2; font-size:13px; font-weight:550; padding:12px 18px 4px; }
     #settings-subpage-del-btn { min-width:28px; max-width:28px; min-height:28px; max-height:28px; background:transparent; border:1px solid transparent; border-radius:6px; padding:0; }
     #settings-subpage-del-btn:hover { background:#382229; border-color:#5c2d38; }
     #settings-site-row { background:transparent; border-bottom:1px solid #232d39; }
     #settings-site-row:hover { background:#1e2935; }
-    #settings-add-btn { min-height:28px; background:#223344; color:#edf5fc; border:1px solid #3d5368; border-radius:6px; padding:0 14px; font-weight:600; font-size:12px; }
-    #settings-add-btn:hover { background:#2a4156; border-color:#506d86; }
-    #settings-pill-btn { min-height:28px; background:#222a35; color:#edf5fc; border:1px solid #3d4f62; border-radius:14px; padding:0 16px; font-weight:550; font-size:12px; }
+    #settings-add-btn { min-height:28px; background:#232b36; color:#edf5fc; border:1px solid #3c4756; border-radius:6px; padding:0 14px; font-weight:600; font-size:12px; }
+    #settings-add-btn:hover { background:#2c3644; border-color:#515f72; }
+    #settings-pill-btn { min-height:30px; background:#222a35; color:#edf5fc; border:1px solid #3d4f62; border-radius:15px; padding:0 16px; font-weight:550; font-size:13px; }
     #settings-pill-btn:hover { background:#2c3a4a; border-color:#536b84; }
-    #settings-pill-btn:focus { border:1px solid #62a9c8; outline:none; }
+    #settings-pill-btn:focus { outline:none; }
+    #settings-primary-pill-btn { min-height:34px; border-radius:17px; padding:0 18px; font-weight:650; font-size:13px; }
+    #settings-primary-pill-btn:disabled { background:#2a3440; color:#7b8e9f; border-color:#3a4654; }
+    #settings-default-browser-banner { background:#151d26; border:1px solid #303f4f; border-radius:10px; }
+    #settings-default-browser-badge { background:#19392a; color:#7ee2a8; border:1px solid #2c6e4d; border-radius:13px; padding:4px 12px; font-size:12px; font-weight:650; }
+    #settings-protection-hero { background:#151d26; border:1px solid #2b3847; border-radius:14px; }
+    #settings-protection-icon-wrap { border-radius:12px; }
+    #settings-protection-title { color:#f3f7fc; font-size:18px; font-weight:700; }
+    #settings-protection-status-active { color:#6ee7a8; font-size:13px; font-weight:600; }
+    #settings-protection-status-paused { color:#f6c177; font-size:13px; font-weight:600; }
+    #settings-protection-counter-number { color:#f7fafd; font-size:40px; font-weight:750; }
+    #settings-protection-counter-label { color:#dce6f0; font-size:14px; font-weight:600; }
+    #settings-protection-counter-note { color:#8fa1b3; font-size:12px; }
+    #settings-protection-summary { color:#9fb0c2; font-size:13px; }
+    #settings-protection-badge-active { background:#19392a; color:#7ee2a8; border:1px solid #2c6e4d; border-radius:12px; padding:3px 10px; font-size:12px; font-weight:650; }
+    #settings-protection-badge-paused { background:#3c2a14; color:#f6c177; border:1px solid #7c5824; border-radius:12px; padding:3px 10px; font-size:12px; font-weight:650; }
+    #settings-protection-pill { background:#1e2936; color:#d2dde8; border:1px solid #324354; border-radius:11px; padding:3px 10px; font-size:12px; font-weight:550; }
+    #settings-warning-banner { background:#332412; border:1px solid #75511f; border-radius:9px; color:#f6c177; padding:10px 14px; font-size:12px; }
+    #settings-inline-error { color:#f28b82; font-size:12px; }
+    #settings-inline-ok { color:#81c995; font-size:12px; }
+    #settings-home-card-header { color:#f2f6fb; font-size:15px; font-weight:650; }
+    #settings-home-field-label { color:#d2dde8; font-size:13px; font-weight:550; }
+    #settings-home-toggle-label { color:#e7edf5; font-size:14px; font-weight:550; }
     #settings-more-btn { min-width:28px; max-width:28px; min-height:28px; max-height:28px; background:transparent; border:0; border-radius:14px; padding:0; color:#bdc9d7; font-size:16px; font-weight:bold; }
     #settings-more-btn:hover { background:#263240; color:#f3f7fc; }
     #settings-icon-del-btn { min-width:28px; max-width:28px; min-height:28px; max-height:28px; background:transparent; border:0; border-radius:6px; padding:0; color:#8e9fae; font-size:13px; }
@@ -517,15 +579,12 @@ inline QString settingsStyleSheet() {
     #settings-shortcut-message[error="true"] { color:#f28b82; }
     #settings-page QPushButton#settings-shortcut-edit { min-height:30px; max-height:30px; background:transparent; color:#dce6f0; border:1px solid rgba(255,255,255,0.14); border-radius:6px; padding:0 10px; text-align:left; font-size:13px; font-weight:500; }
     #settings-page QPushButton#settings-shortcut-edit:hover { background:rgba(255,255,255,0.03); border-color:rgba(255,255,255,0.28); }
-    #settings-page QPushButton#settings-shortcut-edit:focus { border:1px solid #62a9c8; }
     #settings-page QPushButton#settings-shortcut-edit[unset="true"] { color:rgba(232,238,246,0.32); }
-    #settings-page QPushButton#settings-shortcut-edit[customized="true"] { color:#8cd2f4; }
-    #settings-page QPushButton#settings-shortcut-edit[capturing="true"] { background:rgba(88,166,199,0.10); color:#ffffff; border:2px solid #58a6c7; padding:0 9px; }
+    #settings-page QPushButton#settings-shortcut-edit[capturing="true"] { color:#ffffff; padding:0 9px; }
     #settings-page QPushButton#settings-shortcut-edit[flash="valid"] { border:1px solid #3fb950; }
     #settings-page QPushButton#settings-shortcut-edit[flash="invalid"] { border:1px solid #f85149; }
     #settings-page QPushButton#settings-shortcut-reset { min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; background:transparent; border:1px solid transparent; border-radius:6px; }
     #settings-page QPushButton#settings-shortcut-reset:hover { background:rgba(255,255,255,0.08); }
-    #settings-page QPushButton#settings-shortcut-reset:focus { border:1px solid #62a9c8; }
   )CSS");
 }
 

@@ -4,12 +4,12 @@
 Samples once per second from /proc (no profiler, no extra load) for every
 process in the test's session:
 
-  * CPU (percent of one core), per role: test (UI), WebKitWebProcess,
-    WebKitNetworkProcess, other WebKit helpers, QtWebEngine, other;
+  * CPU (percent of one core), per role: test (UI), Gecko host/content,
+    Gecko network/helpers, legacy engine processes, other;
   * PSS and private memory (smaps_rollup);
   * GPU engine time from DRM fdinfo (i915/amdgpu/xe/...), and whether any
     test process has an NVIDIA device (/dev/nvidia*) open;
-  * number of WebKitWebProcess instances and of top-level windows owned by
+  * number of content processes and of top-level windows owned by
     the test (_NET_WM_PID, every 5 s);
   * system: MemAvailable, swap in use, PSI (memory/cpu/io avg10), and any
     running systemd-coredump.
@@ -18,8 +18,8 @@ It writes one CSV row per sample and prints a summary at the end. When a
 limit is crossed it writes the reason to --stop-file and exits 3; the runner
 then terminates the test. Limits (override with the environment):
 
-  DALINIRA_GUI_MAX_WEB_PROCESSES   default 2 (one view; a navigation may
-                                   briefly overlap an old and a new process)
+  DALINIRA_GUI_MAX_WEB_PROCESSES   default 2 (conservative existing budget;
+                                   real Gecko calibration still required)
   DALINIRA_GUI_MIN_AVAILABLE_MB    default 1500
   DALINIRA_GUI_MAX_PSS_MB          default 3000 (whole test tree)
   DALINIRA_GUI_MAX_MEM_PSI         default 20 (memory "some" avg10, percent)
@@ -35,7 +35,10 @@ import sys
 import time
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
-ROLES = ("test", "web", "network", "webkit_other", "qtwebengine", "other")
+ROLES = ("test", "web", "network", "gecko_host", "gecko_other", "webkit_other", "qtwebengine", "other")
+GECKO_EXECUTABLES = {"firefox", "firefox-bin", "plugin-container", "gecko-host", "dalinira-gecko-host"}
+GECKO_CONTENT_NAMES = {"Web Content", "Isolated Web Co", "Privileged Cont", "WebExtensions", "Preallocated", "File Content"}
+GECKO_HELPER_NAMES = {"RDD Process", "Utility Process", "GPU Process", "forkserver", "Fork Server"}
 
 
 def read(path):
@@ -61,11 +64,39 @@ def session_processes(sid):
         procs[int(entry)] = {
             "comm": text[text.find("(") + 1:close],
             "cpu_ticks": int(fields[11]) + int(fields[12]),
+            # Read arguments only after session membership is established.
+            # They are used for classification, never written to evidence.
+            "argv": tuple(read(f"/proc/{entry}/cmdline").rstrip("\0").split("\0")),
         }
     return procs
 
 
-def role(comm, pid, root):
+def role(comm, pid, root, argv=()):
+    if pid == root:
+        return "test"
+    # Linux comm is truncated to 15 bytes. Gecko renames children; retain
+    # argv fallback for the startup interval before the rename. An unknown
+    # Gecko child counts against the content budget conservatively.
+    if comm in GECKO_CONTENT_NAMES:
+        return "web"
+    if comm == "Socket Process":
+        return "network"
+    if comm in GECKO_HELPER_NAMES:
+        return "gecko_other"
+    executable = os.path.basename(argv[0]) if argv else ""
+    if executable in GECKO_EXECUTABLES:
+        if "-contentproc" in argv:
+            child_type = argv[-1] if argv else ""
+            if child_type == "socket":
+                return "network"
+            if child_type in {"rdd", "utility", "gpu", "forkserver", "gmplugin"}:
+                return "gecko_other"
+            return "web"
+        return "gecko_host"
+    if comm in {"firefox", "firefox-bin", "plugin-containe", "gecko-host", "dalinira-gecko-"}:
+        # Missing/unreadable argv must not make an engine child disappear
+        # from the budget. This may count a host too; conservative is safer.
+        return "web"
     if comm.startswith("WebKitWebProces"):
         return "web"
     if comm.startswith("WebKitNetworkPr"):
@@ -74,9 +105,22 @@ def role(comm, pid, root):
         return "webkit_other"
     if comm.startswith("QtWebEngine") or comm.startswith("dalinira-webeng"):
         return "qtwebengine"
-    if comm.startswith("dalinira-") or pid == root:
+    if comm.startswith("dalinira-"):
         return "test"
     return "other"
+
+
+def limit_reason(row, limits):
+    """The same stop policy for synthetic samples and the live monitor."""
+    if row["web_processes"] > limits["web"]:
+        return f"{row['web_processes']} content processes at once (limit {limits['web']})"
+    if row["available_mb"] < limits["available"]:
+        return f"system memory available fell to {row['available_mb']} MB (limit {limits['available']})"
+    if row["pss_mb"] > limits["pss"]:
+        return f"test processes use {row['pss_mb']} MB PSS (limit {limits['pss']})"
+    if row["psi_mem"] > limits["psi"]:
+        return f"memory pressure {row['psi_mem']}% (limit {limits['psi']}%)"
+    return ""
 
 
 def memory(pid):
@@ -214,7 +258,7 @@ def main():
             nvidia = False
             web = webkit = 0
             for pid, p in procs.items():
-                r = role(p["comm"], pid, args.session)
+                r = role(p["comm"], pid, args.session, p["argv"])
                 ticks = p["cpu_ticks"]
                 # A process first seen after the first sample started within
                 # this interval (views are short-lived): count all its CPU.
@@ -259,14 +303,7 @@ def main():
             prev_time = now
             sample += 1
 
-            if web > limits["web"]:
-                stop_reason = f"{web} WebKit web processes at once (limit {limits['web']})"
-            elif row["available_mb"] < limits["available"]:
-                stop_reason = f"system memory available fell to {row['available_mb']} MB (limit {limits['available']})"
-            elif row["pss_mb"] > limits["pss"]:
-                stop_reason = f"test processes use {row['pss_mb']} MB PSS (limit {limits['pss']})"
-            elif row["psi_mem"] > limits["psi"]:
-                stop_reason = f"memory pressure {row['psi_mem']}% (limit {limits['psi']}%)"
+            stop_reason = limit_reason(row, limits)
             if stop_reason:
                 with open(args.stop_file, "w") as f:
                     f.write(stop_reason + "\n")

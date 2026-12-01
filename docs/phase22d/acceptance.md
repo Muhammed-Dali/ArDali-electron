@@ -49,4 +49,4 @@ ctest --test-dir build-dalinira --output-on-failure
 git diff --check
 ```
 
-Release test hedeflerinde `-UNDEBUG` kullanılır. Testlere özel Chromium process seçenekleri ürünün sandbox ayarlarını değiştirmez. Sınırlı agent sandbox’ı WebEngine child process başlatamadığında testler dış süreç yetkisiyle çalıştırılır.
+Release test hedeflerinde `-UNDEBUG` kullanılır. Testler ürünün sandbox ayarlarını değiştirmez; gerçek Gecko motoru başlatan testler yalnızca `scripts/safe-gui-test.sh` korumalarıyla ve yetkiyle çalıştırılır.

@@ -1,6 +1,6 @@
 # Debugging DaliNira Browser
 
-This guide explains how to configure debug builds, capture runtime logs, analyze crashes with GDB, inspect Qt WebEngine internals, and diagnose subsystem issues safely.
+This guide explains how to configure debug builds, capture runtime logs, analyze crashes with GDB, inspect the Gecko host integration, and diagnose subsystem issues safely.
 
 ---
 
@@ -13,9 +13,10 @@ cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPI
 cmake --build build-debug -j3
 ```
 
-Run `./scripts/build-dalinira.sh` once first: the debug build uses the same
-private WebKitGTK runtime in `build-webkit-runtime/prefix/`. Keep parallel jobs
-at 3 or fewer, as every DaliNira build does.
+A debug build needs the same dedicated Gecko development runtime as `build/`
+(pass `-DDALINIRA_GECKO_DEVELOPMENT_RUNTIME=...`, `docs/BUILDING.md`). Delete the
+temporary `build-debug/` directory when you are done: `build/` is the only
+standing build directory. Keep parallel jobs at 3 or fewer.
 
 You can then run the debug binary directly or attach GDB:
 ```bash
@@ -28,29 +29,36 @@ gdb --args ./build-debug/dalinira-browser
 
 Running DaliNira Browser from a terminal reveals valuable real-time subsystem logs:
 
-### 1. Chromium & WebEngine Diagnostic Logging
-To route Chromium's internal logging directly to your terminal standard error:
+### 1. Gecko host and IPC
+DaliNira logs the Gecko host's lifecycle on its own standard error: the display
+transport chosen at startup, the host launch, the IPC readiness handshake, the
+negotiated features, content-process crashes and unexpected host exits.
+
+The host's environment is an allow-list (`GeckoHostProcess::environmentFor`):
+Gecko's own diagnostic variables (for example `MOZ_LOG`) are deliberately not
+passed through, and there is no remote DevTools endpoint. Do not widen the
+allow-list or open a debugging port in a product build. Engine-level traces
+belong to authorized real-engine sessions under `scripts/safe-gui-test.sh`.
+
+To check the dedicated runtime without starting an engine:
 ```bash
-QTWEBENGINE_CHROMIUM_FLAGS="--enable-logging=stderr --v=1" ./build-dalinira/dalinira-browser
+./build/dalinira-browser --check-gecko-runtime
 ```
 
 ### 2. Qt Framework Logging Categories
-To filter or enable verbose Qt logging for WebEngine, networking, and widgets:
+To enable verbose Qt logging for networking and widgets:
 ```bash
-QT_LOGGING_RULES="qt.webengine*=true;qt.network*=true" ./build-dalinira/dalinira-browser
+QT_LOGGING_RULES="qt.network*=true" ./build/dalinira-browser
 ```
 
-### 3. Chromium Remote Web Inspector
-You can inspect browser tabs and internal web pages using a remote Chromium DevTools frontend:
-```bash
-QTWEBENGINE_REMOTE_DEBUGGING=9222 ./build-dalinira/dalinira-browser
-```
-Then open any Chromium-based browser (or another DaliNira tab) and navigate to `http://127.0.0.1:9222` to inspect the DOM, console logs, network waterfalls, and JavaScript execution.
+### 3. Internal pages
+Native pages (`dalinira://settings`, `dalinira://passwords`, ...) are Qt
+widgets and can be debugged with GDB directly.
 
 ### 4. DaliNira Internal Performance Diagnostics
 DaliNira includes a built-in diagnostics monitor that prints memory and subsystem metrics:
 ```bash
-DALINIRA_FEATURE_DIAGNOSTICS=1 ./build-dalinira/dalinira-browser
+DALINIRA_FEATURE_DIAGNOSTICS=1 ./build/dalinira-browser
 ```
 
 ---
@@ -60,7 +68,7 @@ DALINIRA_FEATURE_DIAGNOSTICS=1 ./build-dalinira/dalinira-browser
 If the browser crashes with a Segmentation Fault (`SIGSEGV`) or Abort (`SIGABRT`), run under GDB to capture the exact stack trace:
 
 ```bash
-gdb -batch -ex "run" -ex "bt 30" ./build-dalinira/dalinira-browser
+gdb -batch -ex "run" -ex "bt 30" ./build/dalinira-browser
 ```
 
 ### Analyzing Core Dumps
@@ -106,10 +114,8 @@ DaliNira binds vault wrap keys to the local machine via the Linux Secret Service
 If web media audio is distorted or not processing:
 1. Verify the audio effects panel at `dalinira://audio-effects`.
 2. Check terminal output for DALI Web Audio graph compilation errors.
-3. Test with and without hardware audio acceleration:
-   ```bash
-   QTWEBENGINE_CHROMIUM_FLAGS="--disable-features=AudioServiceSandbox" ./build-dalinira/dalinira-browser
-   ```
+3. Check that the page's media reached the effects runtime (the controller's
+   counters are printed with `DALINIRA_FEATURE_DIAGNOSTICS=1`).
 
 ### DaliNira Pulse (Music Recognition)
 If song recognition cannot capture audio:
@@ -120,22 +126,28 @@ If song recognition cannot capture audio:
   Look for `.monitor` sources (e.g. `alsa_output.pci-0000_00_1f.3.analog-stereo.monitor`).
 - Launch with terminal output to inspect Shazam fingerprinting query status:
   ```bash
-  ./build-dalinira/dalinira-browser dalinira://pulse
+  ./build/dalinira-browser dalinira://pulse
   ```
 
 ### GeneralDownloadManager (Adaptive Parallel Downloads)
 To observe connection scaling (1 → 2 → 4 → 8 chunks) and range chunking:
 ```bash
-QT_LOGGING_RULES="dalinira.downloads=true" ./build-dalinira/dalinira-browser dalinira://downloads
+QT_LOGGING_RULES="dalinira.downloads=true" ./build/dalinira-browser dalinira://downloads
 ```
 Check if the remote HTTP server returns `Accept-Ranges: bytes` or returns HTTP 429 throttling headers.
 
 ### GPU & Video Hardware Acceleration
-To verify VA-API video decoding pipelines:
+Gecko decodes video and composites pages itself. The host receives only a
+validated GPU selection (`GeckoHostProcess::gpuSelectionAllowed`):
+`DRI_PRIME`, `__NV_PRIME_RENDER_OFFLOAD`, `__GLX_VENDOR_LIBRARY_NAME`,
+`__VK_LAYER_NV_optimus`, `CUDA_VISIBLE_DEVICES`, and EGL/Vulkan manifests from
+the system's own directories. Other variables (such as `LIBVA_DRIVER_NAME`) are
+not passed through.
+
 ```bash
-# Verify VA-API driver on your machine
+# Verify the VA-API driver on your machine
 vainfo
 
-# Launch browser with explicit driver if auto-detection fails
-LIBVA_DRIVER_NAME=iHD ./build-dalinira/dalinira-browser
+# Run DaliNira on the discrete GPU (PRIME offload)
+DRI_PRIME=1 ./build/dalinira-browser
 ```

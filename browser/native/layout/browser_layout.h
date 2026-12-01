@@ -36,5 +36,12 @@ AppearanceTheme currentAppearanceTheme();
 void setPersistedAppearanceTheme(AppearanceTheme theme);
 bool isDarkAppearance(AppearanceTheme theme);
 void applyApplicationTheme(QApplication *application, AppearanceTheme theme);
+// The application palette is light (the light theme, or a light system
+// theme). Widget palettes are not used: a style sheet pins those.
+bool applicationUsesLightTheme();
+// Every popup menu of the application gets rounded corners (a translucent
+// window, so the style sheet's border-radius shows) and, under the light
+// theme, the light form of DaliNira's dark menu colors. Installed once.
+void installMenuAppearance(QApplication *application);
 
 } // namespace dalinira::layout

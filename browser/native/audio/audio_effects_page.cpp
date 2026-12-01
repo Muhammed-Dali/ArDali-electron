@@ -1,5 +1,6 @@
 #include "audio_effects_page.h"
 
+#include "engine/engine_view.h"
 #include "glow_toggle_switch.h"
 #include "web_audio_effects_controller.h"
 
@@ -36,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 #include "i18n/i18n.h"
 #include "i18n/widget_i18n.h"
 #include "i18n/language_manager.h"
@@ -43,7 +45,7 @@
 namespace {
 // `name` is either a catalog key ("audio.*") or an untranslated DSP proper
 // name such as "De-esser".
-struct ModuleDefinition { const char *id; const char *name; const char *symbol; };
+struct ModuleDefinition { const char *id; const char *name; };
 
 QString displayName(const char *nameOrKey) {
   const QString value = QString::fromUtf8(nameOrKey);
@@ -64,15 +66,21 @@ QString nameArg(const char *nameOrKey) {
   const QString value = QString::fromUtf8(nameOrKey);
   return value.startsWith(QLatin1String("audio.")) ? QLatin1Char('@') + value : value;
 }
-constexpr std::array<ModuleDefinition, 22> kModules = {{
-    {"output", "audio.module_output", "♫"}, {"eq32", "audio.module_eq32", "≋"}, {"reverb", "audio.reverb_heading", "↝"},
-    {"compressor", "audio.module_compressor", "⌁"}, {"limiter", "audio.limiter", "┫"}, {"bassboost", "audio.module_bass_booster", "◖"},
-    {"autogain", "audio.auto_gain", "↕"}, {"truepeak", "True Peak Limiter + Meter", "▥"}, {"peq", "audio.module_peq", "⌁"},
-    {"dynamiceq", "Dynamic EQ", "⌁"}, {"exciter", "audio.module_exciter", "✦"}, {"deesser", "De-esser", "S"},
-    {"noisegate", "audio.module_noise_gate", "⌁"}, {"stereowidener", "Stereo Widener v2", "↔"}, {"echo", "audio.module_echo", "↩"},
-    {"softecho", "audio.module_soft_echo", "⌁"}, {"convreverb", "audio.module_conv_reverb", "▣"}, {"crossfeed", "audio.module_crossfeed", "◉"},
-    {"surround", "Surround (5.1/7.1)", "▥"}, {"bassmono", "Bass Mono", "◍"}, {"tapesat", "Tape Saturation", "▤"}, {"bitdither", "Bit-depth / Dither", "▦"}
+constexpr std::array<ModuleDefinition, 7> kModules = {{
+    {"output", "audio.module_output"}, {"eq32", "audio.module_eq32"},
+    {"reverb", "audio.reverb_heading"}, {"compressor", "audio.module_compressor"},
+    {"limiter", "audio.limiter"}, {"bassboost", "audio.module_bass_booster"},
+    {"autogain", "audio.auto_gain"}
 }};
+
+QIcon moduleIcon(const char *id) {
+  QIcon icon;
+  const QString path = QStringLiteral(":/audio-effects-icons/%1.svg").arg(QString::fromLatin1(id));
+  // Explicit variants keep selection/hover from applying a coloured tint.
+  for (QIcon::Mode mode : {QIcon::Normal, QIcon::Active, QIcon::Selected, QIcon::Disabled})
+    icon.addFile(path, QSize(), mode);
+  return icon;
+}
 
 QFrame *card(QWidget *parent) {
   auto *frame = new QFrame(parent);
@@ -291,7 +299,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   top->setObjectName(QStringLiteral("audio-effects-topbar"));
   auto *topLayout = new QHBoxLayout(top);
   topLayout->setContentsMargins(18, 10, 18, 10);
-  auto *icon = label(QStringLiteral("♫"), top, QStringLiteral("audio-effects-top-icon"));
+  auto *icon = label({}, top, QStringLiteral("audio-effects-top-icon"));
+  icon->setPixmap(moduleIcon("output").pixmap(22, 22));
   icon->setAlignment(Qt::AlignCenter);
   icon->setFixedSize(30, 30);
   globalToggle_ = new GlowToggleSwitch(top);
@@ -314,9 +323,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   navigation_->setIconSize(QSize(20, 20));
   navigation_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   for (const ModuleDefinition &module : kModules) {
-    auto *item = new QListWidgetItem(QIcon(QStringLiteral(":/side-widget-icons/sound-effects.svg")), QString());
-    dalinira::i18n::bindItemText(item, QStringLiteral("=%1   %2"),
-                                 {QString::fromUtf8(module.symbol), nameArg(module.name)});
+    auto *item = new QListWidgetItem(moduleIcon(module.id), QString());
+    dalinira::i18n::bindItemText(item, QString::fromUtf8(module.name));
     item->setToolTip(displayName(module.name));
     navigation_->addItem(item);
   }
@@ -329,13 +337,13 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   createLimiterPage();
   createBassEnhancerPage();
   createAutoGainPage();
-  createPlaceholderPages();
   bodyLayout->addWidget(navigation_);
   bodyLayout->addWidget(pages_, 1);
   root->addWidget(body, 1);
 
   connect(navigation_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
   connect(navigation_, &QListWidget::currentRowChanged, this, [this] {
+    invalidatePlatformMeter();
     if (controller_) {
       controller_->setPanelVisible(isVisible(), currentSubpanelId());
     }
@@ -355,27 +363,24 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     connect(controller_, &WebAudioEffectsController::statusChanged, this, &AudioEffectsPage::scheduleControllerSync);
     connect(controller_, &WebAudioEffectsController::compressorGainReductionChanged, this,
             [this](double reductionDb, bool available) {
-      if (!compressorGainReductionMeter_ || !compressorGainReductionValue_) return;
-      const double safeReduction = available ? qBound(-24.0, reductionDb, 0.0) : 0.0;
-      compressorGainReductionMeter_->setValue(qRound(std::abs(safeReduction) * 10.0));
-      compressorGainReductionValue_->setText(QStringLiteral("%1 dB").arg(safeReduction, 0, 'f', 1));
+      if (!platformMeterSource_) displayReductionMeter(false, reductionDb, available);
     });
     connect(controller_, &WebAudioEffectsController::limiterReductionChanged, this,
             [this](double reductionDb, bool available) {
-      if (!limiterReductionMeter_ || !limiterReductionValue_) return;
-      const double safeReduction = available ? qBound(-20.0, reductionDb, 0.0) : 0.0;
-      limiterReductionMeter_->setValue(qRound(std::abs(safeReduction) * 10.0));
-      limiterReductionValue_->setText(QStringLiteral("%1 dB").arg(safeReduction, 0, 'f', 1));
+      if (!platformMeterSource_) displayReductionMeter(true, reductionDb, available);
     });
   }
   compressorMeterTimer_.setInterval(160);
   connect(&compressorMeterTimer_, &QTimer::timeout, this, [this] {
-    if (controller_) controller_->requestCompressorGainReduction();
+    requestReductionMeter(false);
   });
   limiterMeterTimer_.setInterval(160);
   connect(&limiterMeterTimer_, &QTimer::timeout, this, [this] {
-    if (controller_) controller_->requestLimiterReduction();
+    requestReductionMeter(true);
   });
+  platformMeterTimeout_.setSingleShot(true);
+  platformMeterTimeout_.setInterval(600);
+  connect(&platformMeterTimeout_, &QTimer::timeout, this, &AudioEffectsPage::invalidatePlatformMeter);
   // Only poll while the active Auto Gain page is visible. This is a low-rate
   // runtime health check, not audio analysis: RMS samples and gain adaptation
   // remain entirely inside the browser graph.
@@ -389,7 +394,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   setStyleSheet(QStringLiteral(R"CSS(
     QWidget#audio-effects-page { background: #050708; color: #e9edf2; }
     QFrame#audio-effects-topbar { background: #0b1014; border-bottom: 1px solid #15333c; }
-    QLabel#audio-effects-top-icon { color: #70e5ff; border: 1px solid #17637a; border-radius: 8px; background: #0e2028; font-size: 19px; }
+    QLabel#audio-effects-top-icon { color: #ffffff; border: 1px solid #454545; border-radius: 8px; background: #101010; font-size: 19px; }
     QLabel#audio-effects-runtime-status { color: #aebfca; font-size: 11px; }
     QListWidget#audio-effects-navigation { background: #0a0c0e; border: 0; border-right: 1px solid #20272c; min-width: 205px; max-width: 205px; padding: 8px; outline: 0; }
     QListWidget#audio-effects-navigation::item { color: #e3e8ed; min-height: 36px; margin: 2px 0; padding: 5px 8px; border: 1px solid #20272c; border-radius: 8px; font-weight: 600; }
@@ -405,8 +410,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QLabel#audio-effects-title { font-size: 24px; font-weight: 700; color: #f3f5f7; }
     QLabel#audio-effects-subtitle, QLabel#audio-effects-detail { color: #9caab4; font-size: 12px; }
     QFrame#audio-effects-reverb-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-reverb-icon { background: #07181e; border: 1px solid #1385a6; border-radius: 18px; }
-    QLabel#audio-effects-reverb-icon-glyph { color: #dffaff; font-size: 27px; font-weight: 700; }
+    QFrame#audio-effects-reverb-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-reverb-icon-glyph { color: #ffffff; font-size: 27px; font-weight: 700; }
     QLabel#audio-effects-reverb-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
     QLabel#audio-effects-reverb-subtitle { color: #aab7c1; font-size: 12px; }
 
@@ -419,8 +424,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-reverb-preset:hover { background: #27354a; border-color: #6f9db4; }
     QPushButton#audio-effects-reverb-preset[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
     QFrame#audio-effects-compressor-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-compressor-icon { background: #07181e; border: 1px solid #1385a6; border-radius: 18px; }
-    QLabel#audio-effects-compressor-icon-glyph { color: #dffaff; font-size: 25px; font-weight: 700; }
+    QFrame#audio-effects-compressor-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-compressor-icon-glyph { color: #ffffff; font-size: 25px; font-weight: 700; }
     QLabel#audio-effects-compressor-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
     QLabel#audio-effects-compressor-subtitle { color: #aab7c1; font-size: 12px; }
     QFrame#audio-effects-compressor-presets, QFrame#audio-effects-compressor-meter-card { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
@@ -436,8 +441,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QProgressBar#audio-effects-compressor-meter::chunk { border-radius: 6px; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1ec9ef, stop:0.55 #f2d544, stop:1 #e84c45); }
     QLabel#audio-effects-compressor-meter-marker { color: #89969f; font-size: 10px; }
     QFrame#audio-effects-limiter-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-limiter-icon { background: #07181e; border: 1px solid #1385a6; border-radius: 18px; }
-    QLabel#audio-effects-limiter-icon-glyph { color: #dffaff; font-size: 25px; font-weight: 700; }
+    QFrame#audio-effects-limiter-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-limiter-icon-glyph { color: #ffffff; font-size: 25px; font-weight: 700; }
     QLabel#audio-effects-limiter-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
     QLabel#audio-effects-limiter-subtitle { color: #aab7c1; font-size: 12px; }
     QFrame#audio-effects-limiter-presets, QFrame#audio-effects-limiter-meter-card { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
@@ -453,8 +458,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QProgressBar#audio-effects-limiter-meter::chunk { border-radius: 6px; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1ec9ef, stop:0.55 #f2d544, stop:1 #e84c45); }
     QLabel#audio-effects-limiter-meter-marker { color: #89969f; font-size: 10px; }
     QFrame#audio-effects-bass-enhancer-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-bass-enhancer-icon { background: #07181e; border: 1px solid #1385a6; border-radius: 18px; }
-    QLabel#audio-effects-bass-enhancer-icon-glyph { color: #dffaff; font-size: 25px; font-weight: 700; }
+    QFrame#audio-effects-bass-enhancer-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-bass-enhancer-icon-glyph { color: #ffffff; font-size: 25px; font-weight: 700; }
     QLabel#audio-effects-bass-enhancer-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
     QLabel#audio-effects-bass-enhancer-subtitle { color: #aab7c1; font-size: 12px; }
     QDial#audio-effects-bass-enhancer-dial { background: #272727; border: 5px solid #333333; border-radius: 58px; }
@@ -464,8 +469,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-bass-enhancer-deep:hover { background: #15303a; border-color: #39bada; }
     QPushButton#audio-effects-bass-enhancer-deep[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
     QFrame#audio-effects-auto-gain-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-auto-gain-icon { background: #07181e; border: 1px solid #1385a6; border-radius: 18px; }
-    QLabel#audio-effects-auto-gain-icon-glyph { color: #dffaff; font-size: 24px; font-weight: 700; }
+    QFrame#audio-effects-auto-gain-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-auto-gain-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
     QLabel#audio-effects-auto-gain-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
     QLabel#audio-effects-auto-gain-subtitle { color: #aab7c1; font-size: 12px; }
     QDial#audio-effects-auto-gain-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
@@ -498,7 +503,6 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QSlider#audio-effects-balance::handle:horizontal { width: 16px; margin: -5px 0; border-radius: 8px; background: #f4f7f8; border: 2px solid #18bfe8; }
     QPushButton#audio-effects-balance-quick { color: #dceff5; background: #10191d; border: 1px solid #1c6275; border-radius: 7px; padding: 7px 10px; font-weight: 700; }
     QPushButton#audio-effects-balance-quick:hover { background: #10303a; }
-    QLabel#audio-effects-placeholder { color: #aebac4; font-size: 15px; }
   )CSS"));
   // Live language switch: static strings and bound composed strings are
   // refreshed by retranslateWidgetTree; controller-driven text is recomputed.
@@ -541,7 +545,57 @@ void AudioEffectsPage::hideEvent(QHideEvent *event) {
   compressorMeterTimer_.stop();
   limiterMeterTimer_.stop();
   autoGainStatusTimer_.stop();
+  invalidatePlatformMeter();
+  if (platformMeterSource_) {
+    displayReductionMeter(false, 0.0, false);
+    displayReductionMeter(true, 0.0, false);
+  }
   QWidget::hideEvent(event);
+}
+
+void AudioEffectsPage::setPlatformMeterSource(std::function<dalinira::engine::EngineView *()> source) {
+  invalidatePlatformMeter();
+  platformMeterSource_ = std::move(source);
+}
+
+void AudioEffectsPage::invalidatePlatformMeter() {
+  platformMeterTimeout_.stop();
+  ++platformMeterGeneration_;
+}
+
+void AudioEffectsPage::displayReductionMeter(bool limiter, double reductionDb, bool available) {
+  auto *meter = limiter ? limiterReductionMeter_ : compressorGainReductionMeter_;
+  auto *value = limiter ? limiterReductionValue_ : compressorGainReductionValue_;
+  if (!meter || !value) return;
+  const double safeReduction = available ? qBound(limiter ? -20.0 : -24.0, reductionDb, 0.0) : 0.0;
+  meter->setValue(qRound(std::abs(safeReduction) * 10.0));
+  value->setText(QStringLiteral("%1 dB").arg(safeReduction, 0, 'f', 1));
+}
+
+void AudioEffectsPage::requestReductionMeter(bool limiter) {
+  if (!controller_) return;
+  if (!platformMeterSource_) {
+    if (limiter) controller_->requestLimiterReduction();
+    else controller_->requestCompressorGainReduction();
+    return;
+  }
+  if (!isVisible() || platformMeterTimeout_.isActive()) return;
+  const QPointer<dalinira::engine::EngineView> source(platformMeterSource_());
+  if (!source) {
+    displayReductionMeter(limiter, 0.0, false);
+    return;
+  }
+  const quint64 generation = ++platformMeterGeneration_;
+  const QPointer<WebAudioEffectsController> controller(controller_);
+  platformMeterTimeout_.start();
+  controller_->requestPlatformReduction(source, limiter,
+      [self = QPointer<AudioEffectsPage>(this), controller, source, limiter, generation](double reductionDb, bool available) {
+    if (!self || self->platformMeterGeneration_ != generation) return;
+    self->platformMeterTimeout_.stop();
+    if (self->isVisible() && source && self->platformMeterSource_() == source && controller && controller->enabled() &&
+        (limiter ? controller->limiterEnabled() : controller->compressorEnabled()))
+      self->displayReductionMeter(limiter, reductionDb, available);
+  });
 }
 
 void AudioEffectsPage::updateLimiterMeterPolling() {
@@ -549,7 +603,7 @@ void AudioEffectsPage::updateLimiterMeterPolling() {
       && controller_ && controller_->enabled() && controller_->limiterEnabled();
   if (shouldPoll) {
     if (!limiterMeterTimer_.isActive()) limiterMeterTimer_.start();
-    controller_->requestLimiterReduction();
+    requestReductionMeter(true);
     return;
   }
   limiterMeterTimer_.stop();
@@ -562,7 +616,7 @@ void AudioEffectsPage::updateCompressorMeterPolling() {
       && controller_ && controller_->enabled() && controller_->compressorEnabled();
   if (shouldPoll) {
     if (!compressorMeterTimer_.isActive()) compressorMeterTimer_.start();
-    controller_->requestCompressorGainReduction();
+    requestReductionMeter(false);
     return;
   }
   compressorMeterTimer_.stop();
@@ -858,7 +912,8 @@ void AudioEffectsPage::createReverbPage() {
   icon->setFixedSize(54, 54);
   auto *iconLayout = new QVBoxLayout(icon);
   iconLayout->setContentsMargins(0, 0, 0, 0);
-  auto *glyph = label(QStringLiteral("↝"), icon, QStringLiteral("audio-effects-reverb-icon-glyph"));
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-reverb-icon-glyph"));
+  glyph->setPixmap(moduleIcon("reverb").pixmap(30, 30));
   glyph->setAlignment(Qt::AlignCenter);
   iconLayout->addWidget(glyph);
   auto *heading = new QVBoxLayout;
@@ -998,7 +1053,8 @@ void AudioEffectsPage::createCompressorPage() {
   icon->setFixedSize(54, 54);
   auto *iconLayout = new QVBoxLayout(icon);
   iconLayout->setContentsMargins(0, 0, 0, 0);
-  auto *glyph = label(QStringLiteral("⌁"), icon, QStringLiteral("audio-effects-compressor-icon-glyph"));
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-compressor-icon-glyph"));
+  glyph->setPixmap(moduleIcon("compressor").pixmap(30, 30));
   glyph->setAlignment(Qt::AlignCenter);
   iconLayout->addWidget(glyph);
   auto *heading = new QVBoxLayout;
@@ -1176,7 +1232,8 @@ void AudioEffectsPage::createLimiterPage() {
   icon->setFixedSize(54, 54);
   auto *iconLayout = new QVBoxLayout(icon);
   iconLayout->setContentsMargins(0, 0, 0, 0);
-  auto *glyph = label(QStringLiteral("┫"), icon, QStringLiteral("audio-effects-limiter-icon-glyph"));
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-limiter-icon-glyph"));
+  glyph->setPixmap(moduleIcon("limiter").pixmap(30, 30));
   glyph->setAlignment(Qt::AlignCenter);
   iconLayout->addWidget(glyph);
   auto *heading = new QVBoxLayout;
@@ -1347,7 +1404,8 @@ void AudioEffectsPage::createBassEnhancerPage() {
   icon->setFixedSize(54, 54);
   auto *iconLayout = new QVBoxLayout(icon);
   iconLayout->setContentsMargins(0, 0, 0, 0);
-  auto *glyph = label(QStringLiteral("◖"), icon, QStringLiteral("audio-effects-bass-enhancer-icon-glyph"));
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-bass-enhancer-icon-glyph"));
+  glyph->setPixmap(moduleIcon("bassboost").pixmap(30, 30));
   glyph->setAlignment(Qt::AlignCenter);
   iconLayout->addWidget(glyph);
   auto *heading = new QVBoxLayout;
@@ -1474,7 +1532,8 @@ void AudioEffectsPage::createAutoGainPage() {
   icon->setFixedSize(54, 54);
   auto *iconLayout = new QVBoxLayout(icon);
   iconLayout->setContentsMargins(0, 0, 0, 0);
-  auto *glyph = label(QStringLiteral("↕"), icon, QStringLiteral("audio-effects-auto-gain-icon-glyph"));
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-auto-gain-icon-glyph"));
+  glyph->setPixmap(moduleIcon("autogain").pixmap(30, 30));
   glyph->setAlignment(Qt::AlignCenter);
   iconLayout->addWidget(glyph);
   auto *heading = new QVBoxLayout;
@@ -1577,39 +1636,6 @@ void AudioEffectsPage::createAutoGainPage() {
   connect(reset, &QPushButton::clicked, this, [this] {
     if (controller_) controller_->resetAutoGain();
   });
-}
-
-void AudioEffectsPage::createPlaceholderPages() {
-  for (int index = 7; index < static_cast<int>(kModules.size()); ++index) {
-    auto *page = new QWidget(pages_);
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(32, 28, 32, 28);
-    auto *header = new QHBoxLayout;
-    auto *title = label(displayName(kModules[index].name), page, QStringLiteral("audio-effects-title"));
-    const QString moduleId = QString::fromLatin1(kModules[index].id);
-    auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), page);
-    toggle->setObjectName(QStringLiteral("audio-effects-module-toggle"));
-    dalinira::i18n::bindAccessibleName(toggle, QStringLiteral("audio.enable_module"), {nameArg(kModules[index].name)});
-    toggle->setProperty("moduleId", moduleId);
-    moduleToggles_.insert(moduleId, toggle);
-    auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), page);
-    reset->setObjectName(QStringLiteral("audio-effects-reset"));
-    header->addWidget(title);
-    header->addStretch();
-    header->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
-    layout->addLayout(header);
-    layout->addWidget(reset, 0, Qt::AlignLeft);
-    auto *placeholder = label(I18n::text(QStringLiteral("audio.module_coming_soon")), page,
-                              QStringLiteral("audio-effects-placeholder"));
-    layout->addWidget(placeholder);
-    layout->addStretch();
-    // This module has no implemented state in Aşama 1; its reset is intentionally scoped no-op.
-    connect(reset, &QPushButton::clicked, page, [] {});
-    connect(toggle, &QCheckBox::toggled, this, [this, moduleId](bool enabled) {
-      if (controller_) controller_->setModuleEnabled(moduleId, enabled);
-    });
-    pages_->addWidget(page);
-  }
 }
 
 void AudioEffectsPage::updateFromController() {

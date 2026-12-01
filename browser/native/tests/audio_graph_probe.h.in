@@ -1,0 +1,2 @@
+#pragma once
+inline constexpr const char kDaliNiraAudioGraphProbe[] = R"DNG_PROBE(@DALINIRA_AUDIO_PROBE@)DNG_PROBE";

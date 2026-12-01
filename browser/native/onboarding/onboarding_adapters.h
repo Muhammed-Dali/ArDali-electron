@@ -3,7 +3,7 @@
 #include "browser_data_importer.h"
 #include "search_privacy_step.h"
 #include "core/browser_profile_service.h"
-#include "blocker/dalinira_blocker_service.h"
+#include "core/site_protection_service.h"
 
 #include <QObject>
 #include <QUrl>
@@ -64,13 +64,13 @@ class ProfileSearchPrivacyAdapter final : public QObject, public ISearchPrivacyP
   }
 
   bool blockerEnabled() const override {
-    return service_ && service_->blockerService()
-        ? service_->blockerService()->settings()->protectionEnabled() : true;
+    return service_ && service_->siteProtection()
+        ? service_->siteProtection()->settings()->protectionEnabled() : true;
   }
 
   void setBlockerEnabled(bool enabled) override {
-    if (service_ && service_->blockerService())
-      service_->blockerService()->settings()->setProtectionEnabled(enabled);
+    if (service_ && service_->siteProtection())
+      service_->siteProtection()->settings()->setProtectionEnabled(enabled);
   }
 
  private:

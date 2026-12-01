@@ -12,8 +12,8 @@ const source = fs.readFileSync(browserDaliPath, 'utf8');
 const manifest = parseDaliNiraBrowserManifest(source);
 
 assert.equal(manifest.name, 'DaliNiraBrowser');
-assert.equal(manifest.engineName, 'chromium');
-assert.equal(manifest.engine.embedder, 'qt_webengine');
+assert.equal(manifest.engineName, 'gecko');
+assert.equal(manifest.engine.embedder, 'gecko_host');
 assert.equal(validateBrowserManifest(manifest), true);
 
 console.log('[INTEGRATION TEST] DaliNira browser.dali manifest validation: PASS');

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dng_frame_seal_v1">
+  <copyright>
+    DaliNira private protocol. Offered only by DaliNira's private nested
+    compositor, only to the admitted Gecko host process.
+  </copyright>
+
+  <interface name="dng_frame_seal_manager_v1" version="2">
+    <description summary="render-side frame provenance for one surface commit">
+      The Gecko host's render thread announces, immediately before it attaches
+      and commits a rendered buffer, the device-pixel size of the top-level
+      content document whose display list was rendered into that buffer. The
+      seal is consumed by the very next commit of that surface that applies
+      that buffer; any other commit discards it. A seal is a statement of the
+      host's renderer, never of page content.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="seal">
+      <description summary="seal the next commit of surface with buffer">
+        content_width/content_height: size of the rendered top-level content
+        display list, 0 if it is not known or not unique for this frame.
+        document: inner window id of that top-level content document, 0 if
+        unknown or not unique. frame: the renderer's monotonically increasing
+        frame number.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+      <arg name="content_width" type="uint"/>
+      <arg name="content_height" type="uint"/>
+      <arg name="document_hi" type="uint"/>
+      <arg name="document_lo" type="uint"/>
+      <arg name="frame_hi" type="uint"/>
+      <arg name="frame_lo" type="uint"/>
+    </request>
+
+    <request name="seal_next_commit" since="2">
+      <description summary="seal the buffer attached by the next commit of surface">
+        For renderers whose buffer is attached and committed by a library
+        (EGL's eglSwapBuffers) so the wl_buffer is never known to the caller.
+        The seal is pending surface state without a buffer. The very next
+        wl_surface.commit of surface binds it to the buffer that commit
+        attaches; a commit without a new attach (or with a null attach)
+        discards it. After binding it is exactly a seal of that buffer: the
+        same rules as the seal request apply (only that commit, only that
+        buffer, frames strictly increasing). A later seal or seal_next_commit
+        before that commit replaces it. Arguments as for seal.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="content_width" type="uint"/>
+      <arg name="content_height" type="uint"/>
+      <arg name="document_hi" type="uint"/>
+      <arg name="document_lo" type="uint"/>
+      <arg name="frame_hi" type="uint"/>
+      <arg name="frame_lo" type="uint"/>
+    </request>
+  </interface>
+</protocol>

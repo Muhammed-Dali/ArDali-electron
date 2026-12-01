@@ -2,7 +2,6 @@
 
 #include "audio/audio_device_manager.h"
 #include "audio/web_audio_effects_controller.h"
-#include "blocker/dalinira_blocker_service.h"
 #include "desktop_tabs/tab_manager.h"
 #include "desktop_tabs/tab_performance_manager.h"
 #include "pulse/song_recognition_service.h"
@@ -75,13 +74,11 @@ ProcessMemorySample measureProcess(qint64 pid) {
 }  // namespace
 
 PerformanceDiagnostics::PerformanceDiagnostics(TabManager *tabManager,
-                                               DaliNiraBlockerService *blocker,
                                                WebAudioEffectsController *audio,
                                                SongRecognitionService *songFinder,
                                                QObject *parent)
     : QObject(parent),
       tabManager_(tabManager),
-      blocker_(blocker),
       audio_(audio),
       songFinder_(songFinder) {
   reportTimer_.setInterval(30 * 1000);
@@ -127,9 +124,8 @@ void PerformanceDiagnostics::reportNow() const {
   qInfo().noquote()
       << QStringLiteral("[PERF] browser_pid=%1 browser_pss_kib=%2 browser_rss_kib=%3 "
                         "renderers=[%4] web_tabs=%5 frozen=%6 discarded=%7 "
-                        "blocker_count=%8 blocker_avg_ms=%9 blocker_last_ms=%10 blocker_max_ms=%11 "
-                        "audio_enabled_views=%12 audio_graph_views=%13 song_finder=%14 "
-                        "pactl_monitoring=%15 pactl_polls=%16 pactl_processes=%17 lifecycle_checks=%18")
+                        "audio_enabled_views=%8 audio_graph_views=%9 song_finder=%10 "
+                        "pactl_monitoring=%11 pactl_polls=%12 pactl_processes=%13 lifecycle_checks=%14")
              .arg(QCoreApplication::applicationPid())
              .arg(browserMemory.pssKiB)
              .arg(browserMemory.rssKiB)
@@ -137,10 +133,6 @@ void PerformanceDiagnostics::reportNow() const {
              .arg(webTabCount)
              .arg(frozenCount)
              .arg(discardedCount)
-             .arg(blocker_ ? blocker_->evaluationCount() : 0)
-             .arg(blocker_ ? blocker_->averageEvaluationTimeMs() : 0.0, 0, 'f', 4)
-             .arg(blocker_ ? blocker_->lastEvaluationTimeMs() : 0.0, 0, 'f', 4)
-             .arg(blocker_ ? blocker_->maxEvaluationTimeMs() : 0.0, 0, 'f', 4)
              .arg(audio_ ? audio_->audioEnabledWebViewCount() : 0)
              .arg(audio_ ? audio_->activeGraphViewCount() : 0)
              .arg(songFinder_ && songFinder_->isListening() ? QStringLiteral("active")

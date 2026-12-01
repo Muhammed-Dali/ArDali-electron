@@ -55,15 +55,15 @@ int main(int argc, char **argv) {
       "https://github.com/Muhammed-Dali/DaliNira-Browser/issues/new?template=feature_request.yml")),
       "feature-request URL is exact");
 
-  // SettingsPage is native browser chrome shared by Chromium and WebKitGTK;
-  // the links have no engine-dependent input or implementation.
-  const QList<QUrl> chromiumUrls{profile, repository, bug, feature};
-  const QList<QUrl> webkitUrls{url(Destination::GitHubProfile), url(Destination::Repository),
-                               url(Destination::BugReport), url(Destination::FeatureRequest)};
-  check(chromiumUrls == webkitUrls,
-        "Chromium and WebKitGTK use identical feedback URLs");
+  // SettingsPage is native browser chrome; the links have no
+  // engine-dependent input or implementation.
+  const QList<QUrl> expectedUrls{profile, repository, bug, feature};
+  const QList<QUrl> settingsUrls{url(Destination::GitHubProfile), url(Destination::Repository),
+                                 url(Destination::BugReport), url(Destination::FeatureRequest)};
+  check(expectedUrls == settingsUrls,
+        "Settings uses exactly the reviewed feedback URLs");
 
-  for (const QUrl &target : chromiumUrls) {
+  for (const QUrl &target : expectedUrls) {
     check(target.scheme() == QLatin1String("https") && target.host() == QLatin1String("github.com"),
           "feedback URL uses the allowlisted HTTPS host");
     check(target.userInfo().isEmpty() && target.fragment().isEmpty(),
@@ -186,17 +186,20 @@ int main(int argc, char **argv) {
   }
 
   const QString bugForm = loadTextFile(QStringLiteral(".github/ISSUE_TEMPLATE/bug_report.yml"));
-  for (const char *id : {"description", "reproduction", "expected", "actual", "version", "engine",
+  // Gecko is the only engine: the forms ask no engine question.
+  for (const char *id : {"description", "reproduction", "expected", "actual", "version",
                          "os", "display_server", "architecture", "logs_screenshots", "additional_context"}) {
     check(bugForm.contains(QStringLiteral("id: %1").arg(QString::fromLatin1(id))),
           "bug form contains every required field");
   }
   const QString featureForm = loadTextFile(QStringLiteral(".github/ISSUE_TEMPLATE/feature_request.yml"));
   for (const char *id : {"summary", "use_case", "proposed_behavior", "improvement",
-                         "engine_relevance", "additional_context"}) {
+                         "additional_context"}) {
     check(featureForm.contains(QStringLiteral("id: %1").arg(QString::fromLatin1(id))),
           "feature form contains every required field");
   }
+  check(!bugForm.contains(QStringLiteral("id: engine")) && !featureForm.contains(QStringLiteral("id: engine_relevance")),
+        "issue forms ask no engine question");
   for (const QString &form : {bugForm, featureForm}) {
     for (const char *sensitive : {"passwords", "cookies", "tokens", "private URLs", "personal data"}) {
       check(form.contains(QString::fromLatin1(sensitive), Qt::CaseInsensitive),
@@ -205,6 +208,6 @@ int main(int argc, char **argv) {
   }
 
   if (failures) return 1;
-  std::cout << "DaliNira feedback forms, URLs, email draft, engine parity, localization, and data minimization: ok\n";
+  std::cout << "DaliNira feedback forms, URLs, email draft, localization, and data minimization: ok\n";
   return 0;
 }

@@ -1,6 +1,5 @@
 #include "onboarding_manager.h"
 
-#include "engine/engine_backend.h"
 
 #include <QCoreApplication>
 #include <QProcessEnvironment>
@@ -126,20 +125,6 @@ void OnboardingManager::setImportHtmlPath(const QString &path) {
   settings()->sync();
 }
 
-QString OnboardingManager::selectedEngine() const {
-  // Nothing chosen yet: the engine this session runs (an --engine start
-  // included), so finishing setup without a choice does not switch engines.
-  const QString running = dalinira::engine::engineKey(dalinira::engine::EngineBackend::selectedEngineType());
-  return settings()->value(QString::fromLatin1(kSettingsEngineKey), running).toString().trimmed().toLower();
-}
-
-void OnboardingManager::setSelectedEngine(const QString &engine) {
-  const QString val = engine.trimmed().toLower();
-  settings()->setValue(QString::fromLatin1(kSettingsEngineKey), val);
-  settings()->sync();
-  emit engineSelectionChanged(val);
-}
-
 QString OnboardingManager::selectedLayout() const {
   const QString val = settings()->value(QString::fromLatin1(kSettingsLayoutKey), QStringLiteral("classic")).toString().trimmed().toLower();
   return val.isEmpty() ? QStringLiteral("classic") : val;
@@ -228,7 +213,6 @@ void OnboardingManager::reset() {
   settings()->remove(QString::fromLatin1(kSettingsImportHistoryKey));
   settings()->remove(QString::fromLatin1(kSettingsImportPasswordsKey));
   settings()->remove(QString::fromLatin1(kSettingsImportHtmlPathKey));
-  settings()->setValue(QString::fromLatin1(kSettingsEngineKey), QStringLiteral("chromium"));
   settings()->setValue(QString::fromLatin1(kSettingsLayoutKey), QStringLiteral("classic"));
   settings()->setValue(QString::fromLatin1(kSettingsThemeKey), QStringLiteral("system"));
   settings()->sync();

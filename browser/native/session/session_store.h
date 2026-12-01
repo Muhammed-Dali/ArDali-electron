@@ -22,31 +22,32 @@ struct SavedTab final {
   bool groupCollapsed = false;
   // Fully sleeping (discarded) when the session was saved.
   bool sleeping = false;
+  QUrl quickAccessUrl;
 };
 
-// Persists the open tabs of a browsing workspace.
+// Persists the open tabs of the browsing workspace.
 //
-// Each engine (Chromium, WebKit, Gecko) is an independent workspace with its
-// own tab list, order, active tab, pinned/group state and sleeping state. A
-// store constructed with a directory (the profile's data directory) keeps them
-// in <dir>/session/<engine key>/tabs.session.json, e.g.
-//   <dir>/session/chromium/tabs.session.json
-//   <dir>/session/webkit/tabs.session.json
-// and `engine` selects the workspace (empty: the store's default engine; an
-// unknown key: Chromium's).
+// A store constructed with a directory (the profile's data directory) keeps
+// the tab list, order, active tab, pinned/group state and sleeping state in
+// <dir>/session/gecko/tabs.session.json. The multi-engine releases kept one
+// workspace per engine there (session/chromium, session/webkit); those files
+// stay on disk, and seedGeckoWorkspaceIfNeeded() carries the last one the user
+// had over once.
 //
 // A store constructed with a path ending in ".json" is a single session file
 // (tests, tools); `engine` is then ignored.
 class SessionStore final {
  public:
-  explicit SessionStore(QString path, QString defaultEngine = QStringLiteral("chromium"));
+  explicit SessionStore(QString path, QString defaultEngine = QStringLiteral("gecko"));
 
   static QString normalizeEngine(const QString &engine);
-  // One-time move of the pre-workspace shared session (<dir>/tabs.session.json)
-  // into the Chromium workspace. WebKit is never seeded from it, and an
-  // existing Chromium workspace is never overwritten. The legacy file is kept
-  // as tabs.session.json.migrated. Returns true when a migration happened.
-  static bool migrateLegacySessionIfNeeded(const QString &baseDir);
+  // One-time seeding of the Gecko workspace on the first start after an
+  // update, when it has none yet: from the workspace of the engine the user
+  // last ran (`lastEngine`: "chromium" or "webkit", the retired browser/engine
+  // choice), else from the pre-workspace shared session (<dir>/tabs.session.json).
+  // The source files are kept as they are. An existing Gecko workspace is
+  // never overwritten. Returns true when it seeded the Gecko workspace.
+  static bool seedGeckoWorkspaceIfNeeded(const QString &baseDir, const QString &lastEngine);
 
   QString sessionFilePath(const QString &engine = QString{}) const;
 

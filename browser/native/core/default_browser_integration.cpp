@@ -55,6 +55,26 @@ bool SystemDefaultBrowserIntegration::isSupported() const {
   return !executablePath().isEmpty();
 }
 
+void SystemDefaultBrowserIntegration::checkDefaultBrowser(
+    std::function<void(DefaultBrowserStatus)> completion) {
+  const QString program = executablePath();
+  if (program.isEmpty()) {
+    completion(DefaultBrowserStatus::Unsupported);
+    return;
+  }
+  runProcess(this, program,
+             {QStringLiteral("get"), QStringLiteral("default-web-browser")},
+             [completion = std::move(completion)](bool success, const QByteArray &output) mutable {
+    if (!success) {
+      completion(DefaultBrowserStatus::Error);
+      return;
+    }
+    const bool matches = QString::fromUtf8(output).trimmed()
+        == SystemDefaultBrowserIntegration::desktopFileName();
+    completion(matches ? DefaultBrowserStatus::Default : DefaultBrowserStatus::NotDefault);
+  });
+}
+
 void SystemDefaultBrowserIntegration::requestDefaultBrowser(Completion completion) {
   const QString program = executablePath();
   if (program.isEmpty()) {

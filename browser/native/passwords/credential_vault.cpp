@@ -19,6 +19,8 @@
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
 
+#include <cstring>
+
 namespace {
 constexpr int kPbkdf2Iterations = 600000;
 constexpr int kKeyBytes = 32;
@@ -76,6 +78,50 @@ bool aesGcm(bool encrypt, const QByteArray &key, const QByteArray &nonce, const 
   EVP_CIPHER_CTX_free(ctx); return ok;
 }
 QString recordAad(const QString &id) { return QStringLiteral("dalinira-vault-record:") + id; }
+
+// Recovery key: 20 random bytes = 32 RFC 4648 base32 characters, shown as
+// eight groups of four. 160 bits, so PBKDF2 here only adds the same cost per
+// guess as the master password; the unlock rate limit applies as well.
+constexpr int kRecoveryKeyBytes = 20;
+constexpr int kRecoveryKeyChars = 32;
+const char kBase32Alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const QByteArray kRecoveryAad = QByteArrayLiteral("dalinira-vault-recovery-v1");
+
+QString encodeRecoveryKey(const QByteArray &bytes) {
+  QString text;
+  quint32 buffer = 0;
+  int bits = 0;
+  for (const char byte : bytes) {
+    buffer = (buffer << 8) | quint8(byte);
+    bits += 8;
+    while (bits >= 5) {
+      text.append(QLatin1Char(kBase32Alphabet[(buffer >> (bits - 5)) & 31]));
+      bits -= 5;
+    }
+  }
+  if (bits > 0) text.append(QLatin1Char(kBase32Alphabet[(buffer << (5 - bits)) & 31]));
+  QString grouped;
+  for (int i = 0; i < text.size(); i += 4) {
+    if (!grouped.isEmpty()) grouped.append(QLatin1Char('-'));
+    grouped.append(text.mid(i, 4));
+  }
+  return grouped;
+}
+}
+
+QString CredentialVault::normalizedRecoveryKey(const QString &input) {
+  QString key;
+  for (const QChar raw : input) {
+    if (raw.isSpace() || raw == QLatin1Char('-')) continue;
+    QChar c = raw.toUpper();
+    // Characters people mistype for base32 ones.
+    if (c == QLatin1Char('0')) c = QLatin1Char('O');
+    else if (c == QLatin1Char('1')) c = QLatin1Char('I');
+    else if (c == QLatin1Char('8')) c = QLatin1Char('B');
+    if (c.unicode() == 0 || c.unicode() > 127 || !std::strchr(kBase32Alphabet, char(c.unicode()))) return {};
+    key.append(c);
+  }
+  return key.size() == kRecoveryKeyChars ? key : QString{};
 }
 
 CredentialVault::CredentialVault(const QString &dataDirectory, QObject *parent, const QString &storageId)
@@ -102,6 +148,16 @@ QString CredentialVault::vaultKeyringId() const {
     return QStringLiteral("primary-") + saltHex;
   }
   return storageId_ + QLatin1Char('-') + saltHex;
+}
+
+void CredentialVault::setKeyringContext(const QString &label, const QString &profileTag) {
+  QMutexLocker locker(&mutex_);
+  keyringLabel_ = label;
+  keyringProfile_ = profileTag;
+}
+
+bool CredentialVault::storeDeviceSecret(const QString &vaultKeyId, const QByteArray &secret) const {
+  return DeviceKeyring::storeSecret(vaultKeyId, secret, keyringLabel_, keyringProfile_);
 }
 
 QString CredentialVault::legacyNosaltKeyringId() const {
@@ -173,7 +229,7 @@ bool CredentialVault::importDeviceSecret(const QByteArray &secret) {
   if (salt_.size() != 16 || schemaVersion_ < 3 ||
       deviceBinding_ != QLatin1String("secret-service") || !DeviceKeyring::isAvailable()) return false;
   const QString keyId = vaultKeyringId();
-  if (keyId.endsWith(QLatin1String("-nosalt")) || !DeviceKeyring::storeSecret(keyId, secret)) return false;
+  if (keyId.endsWith(QLatin1String("-nosalt")) || !storeDeviceSecret(keyId, secret)) return false;
   QByteArray verified;
   const bool stored = DeviceKeyring::loadSecret(keyId, &verified) && verified.size() == secret.size() &&
       CRYPTO_memcmp(verified.constData(), secret.constData(), size_t(secret.size())) == 0;
@@ -199,7 +255,7 @@ bool CredentialVault::recoverLegacyDeviceSecret(const QString &masterPassword, Q
              &verifiedKey, &tag) && verifiedKey.size() == kKeyBytes;
   secureClear(&wrapKey);
   secureClear(&verifiedKey);
-  if (!authentic || !DeviceKeyring::storeSecret(vaultKeyringId(), legacySecret)) {
+  if (!authentic || !storeDeviceSecret(vaultKeyringId(), legacySecret)) {
     secureClear(&legacySecret);
     return false;
   }
@@ -484,7 +540,7 @@ bool CredentialVault::create(const QString &masterPassword) {
 
   QByteArray deviceSecret;
   if (DeviceKeyring::isAvailable()) {
-    if (randomBytes(&deviceSecret, kKeyBytes) && DeviceKeyring::storeSecret(vaultKeyringId(), deviceSecret)) {
+    if (randomBytes(&deviceSecret, kKeyBytes) && storeDeviceSecret(vaultKeyringId(), deviceSecret)) {
       deviceBinding_ = QStringLiteral("secret-service");
       cachedDeviceSecret_ = deviceSecret;
     } else {
@@ -523,6 +579,7 @@ bool CredentialVault::create(const QString &masterPassword) {
   dataKey_ = rawKey;
   records_.clear();
   storedOriginHashes_.clear();
+  secureClear(&recoverySalt_); secureClear(&recoveryWrappedKey_); secureClear(&recoveryNonce_); secureClear(&recoveryTag_);
   touch();
   resetFailedUnlockAttempts();
   clearPersistedOriginIndex();
@@ -574,6 +631,20 @@ bool CredentialVault::loadEnvelopeFromPath(const QString &candidate) {
       ids.insert(r.id);
       parsed.append(std::move(r));
     }
+    // Optional recovery wrap. A malformed one is ignored (no recovery), never
+    // a reason to refuse the vault: the master password still opens it.
+    QByteArray recoverySalt = fromB64(root.value(QStringLiteral("recoverySalt")));
+    QByteArray recoveryWrapped = fromB64(root.value(QStringLiteral("recoveryWrappedKey")));
+    QByteArray recoveryNonce = fromB64(root.value(QStringLiteral("recoveryNonce")));
+    QByteArray recoveryTag = fromB64(root.value(QStringLiteral("recoveryTag")));
+    if (recoverySalt.size() != 16 || recoveryNonce.size() != kNonceBytes || recoveryTag.size() != kTagBytes ||
+        recoveryWrapped.size() != kKeyBytes) {
+      recoverySalt.clear(); recoveryWrapped.clear(); recoveryNonce.clear(); recoveryTag.clear();
+    }
+    recoverySalt_ = recoverySalt;
+    recoveryWrappedKey_ = recoveryWrapped;
+    recoveryNonce_ = recoveryNonce;
+    recoveryTag_ = recoveryTag;
     salt_ = salt;
     wrappedKey_ = wrapped;
     wrappedNonce_ = nonce;
@@ -676,7 +747,7 @@ bool CredentialVault::unlock(const QString &masterPassword) {
   // and the OS Secret Service is available, seamlessly migrate to schemaVersion 3 with device binding.
   if ((schemaVersion_ < 3 || deviceBinding_ != QLatin1String("secret-service")) && DeviceKeyring::isAvailable()) {
     QByteArray newDevSecret;
-    if (randomBytes(&newDevSecret, kKeyBytes) && DeviceKeyring::storeSecret(vaultKeyringId(), newDevSecret)) {
+    if (randomBytes(&newDevSecret, kKeyBytes) && storeDeviceSecret(vaultKeyringId(), newDevSecret)) {
       QByteArray newWrapKey, newNonce, newCipher, newTag;
       if (randomBytes(&newNonce, kNonceBytes) &&
           deriveKey(masterPassword, salt_, newDevSecret, &newWrapKey) &&
@@ -687,6 +758,9 @@ bool CredentialVault::unlock(const QString &masterPassword) {
         schemaVersion_ = kCurrentSchemaVersion;
         deviceBinding_ = QStringLiteral("secret-service");
         cachedDeviceSecret_ = newDevSecret;
+        // The recovery wrap was bound to no device secret; it cannot open the
+        // newly bound vault. The page offers to create a new recovery key.
+        secureClear(&recoverySalt_); secureClear(&recoveryWrappedKey_); secureClear(&recoveryNonce_); secureClear(&recoveryTag_);
         persist();
       }
       secureClear(&newWrapKey);
@@ -800,7 +874,7 @@ bool CredentialVault::persist() {
     collectionTag_ = collectionAuthenticator();
     if (collectionTag_.size() != kKeyBytes) return setError(QStringLiteral("collection-integrity-failed"));
   }
-  const QJsonObject root{
+  QJsonObject root{
       {"schemaVersion", schemaVersion_},
       {"kdf", "PBKDF2-HMAC-SHA256"},
       {"iterations", kPbkdf2Iterations},
@@ -812,6 +886,12 @@ bool CredentialVault::persist() {
       {"collectionTag", QString::fromLatin1(b64(collectionTag_))},
       {"records", records}
   };
+  if (!recoveryWrappedKey_.isEmpty()) {
+    root.insert(QStringLiteral("recoverySalt"), QString::fromLatin1(b64(recoverySalt_)));
+    root.insert(QStringLiteral("recoveryWrappedKey"), QString::fromLatin1(b64(recoveryWrappedKey_)));
+    root.insert(QStringLiteral("recoveryNonce"), QString::fromLatin1(b64(recoveryNonce_)));
+    root.insert(QStringLiteral("recoveryTag"), QString::fromLatin1(b64(recoveryTag_)));
+  }
 
   QSaveFile file(path_);
   const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
@@ -894,6 +974,7 @@ bool CredentialVault::changeMasterPassword(const QString &currentPassword, const
   QMutexLocker locker(&mutex_);
   if (isLocked()) return setError(QStringLiteral("vault-locked"));
   if (!isStrongMasterPassword(nextPassword)) return setError(QStringLiteral("weak-master-password"));
+  if (nextPassword == currentPassword) return setError(QStringLiteral("same-master-password"));
 
   QByteArray devSecret;
   if (schemaVersion_ >= 3 && deviceBinding_ == QLatin1String("secret-service")) {
@@ -930,7 +1011,7 @@ bool CredentialVault::changeMasterPassword(const QString &currentPassword, const
   if (schemaVersion_ >= 3 && deviceBinding_ == QLatin1String("secret-service") && !devSecret.isEmpty()) {
     const QString oldKeyringId = vaultKeyringId();
     salt_ = newSalt;
-    DeviceKeyring::storeSecret(vaultKeyringId(), devSecret);
+    storeDeviceSecret(vaultKeyringId(), devSecret);
     if (oldKeyringId != vaultKeyringId()) {
       DeviceKeyring::clearSecret(oldKeyringId);
     }
@@ -944,6 +1025,143 @@ bool CredentialVault::changeMasterPassword(const QString &currentPassword, const
   wrappedTag_ = newTag;
   if (!persist()) return false;
   touch();
+  emit changed();
+  return true;
+}
+
+bool CredentialVault::hasRecoveryKey() const {
+  QMutexLocker locker(&mutex_);
+  if (isLocked() && exists()) const_cast<CredentialVault *>(this)->loadEnvelope();
+  return !recoveryWrappedKey_.isEmpty();
+}
+
+bool CredentialVault::createRecoveryKey(QString *recoveryKey) {
+  QMutexLocker locker(&mutex_);
+  if (!recoveryKey) return setError(QStringLiteral("invalid-argument"));
+  recoveryKey->clear();
+  if (isLocked()) return setError(QStringLiteral("vault-locked"));
+  QByteArray devSecret;
+  if (schemaVersion_ >= 3 && deviceBinding_ == QLatin1String("secret-service") && !obtainDeviceSecret(&devSecret))
+    return setError(QStringLiteral("keyring-unavailable"));
+  QByteArray raw, salt, nonce, wrap, cipher, tag;
+  if (!randomBytes(&raw, kRecoveryKeyBytes)) { secureClear(&devSecret); return setError(QStringLiteral("crypto-failed")); }
+  QString text = encodeRecoveryKey(raw);
+  secureClear(&raw);
+  const bool ok = randomBytes(&salt, 16) && randomBytes(&nonce, kNonceBytes) &&
+                  deriveKey(normalizedRecoveryKey(text), salt, devSecret, &wrap) &&
+                  aesGcm(true, wrap, nonce, dataKey_, kRecoveryAad, &cipher, &tag);
+  secureClear(&wrap);
+  secureClear(&devSecret);
+  if (!ok) { text.fill(QChar()); return setError(QStringLiteral("crypto-failed")); }
+  const QByteArray oldSalt = recoverySalt_, oldWrapped = recoveryWrappedKey_, oldNonce = recoveryNonce_, oldTag = recoveryTag_;
+  recoverySalt_ = salt; recoveryWrappedKey_ = cipher; recoveryNonce_ = nonce; recoveryTag_ = tag;
+  if (!persist()) {
+    recoverySalt_ = oldSalt; recoveryWrappedKey_ = oldWrapped; recoveryNonce_ = oldNonce; recoveryTag_ = oldTag;
+    text.fill(QChar());
+    return false;
+  }
+  *recoveryKey = text;
+  touch();
+  emit changed();
+  return true;
+}
+
+bool CredentialVault::resetMasterPasswordWithRecoveryKey(const QString &recoveryKey, const QString &nextPassword) {
+  QMutexLocker locker(&mutex_);
+  if (isUnlockRateLimited()) return setError(QStringLiteral("unlock-rate-limited"));
+  const bool wasLocked = isLocked();
+  if (wasLocked && (!exists() || !loadEnvelope())) return false;
+  if (recoveryWrappedKey_.isEmpty()) return setError(QStringLiteral("no-recovery-key"));
+  if (!isStrongMasterPassword(nextPassword)) return setError(QStringLiteral("weak-master-password"));
+  const QString normalized = normalizedRecoveryKey(recoveryKey);
+  if (normalized.isEmpty()) return setError(QStringLiteral("invalid-recovery-key"));
+
+  const bool bound = schemaVersion_ >= 3 && deviceBinding_ == QLatin1String("secret-service");
+  QByteArray devSecret;
+  if (bound && !obtainDeviceSecret(&devSecret)) return setError(QStringLiteral("keyring-unavailable"));
+
+  QByteArray wrap, key;
+  const bool opened = deriveKey(normalized, recoverySalt_, devSecret, &wrap) &&
+                      aesGcm(false, wrap, recoveryNonce_, recoveryWrappedKey_, kRecoveryAad, &key, &recoveryTag_) &&
+                      key.size() == kKeyBytes;
+  secureClear(&wrap);
+  if (!opened) {
+    secureClear(&key);
+    secureClear(&devSecret);
+    recordFailedUnlockAttempt();
+    return setError(QStringLiteral("invalid-recovery-key"));
+  }
+  QByteArray previousDataKey = dataKey_;
+  dataKey_ = key;
+  secureClear(&key);
+  if (!validateDecryptedCollection()) {
+    secureClear(&dataKey_);
+    if (!wasLocked) dataKey_ = previousDataKey;
+    secureClear(&previousDataKey);
+    secureClear(&devSecret);
+    return setError(QStringLiteral("corrupt-vault"));
+  }
+  secureClear(&previousDataKey);
+
+  const QByteArray aad = bound ? QByteArrayLiteral("dalinira-vault-key-v3") : QByteArrayLiteral("dalinira-vault-key-v2");
+  // The new master password must differ from the forgotten one. The old one
+  // is never stored; the only test is whether the candidate still opens the
+  // current wrap. "Similar" passwords cannot be detected without keeping the
+  // old password (or variants of it), which would weaken the vault.
+  {
+    QByteArray sameWrap, sameKey;
+    const bool unchanged = deriveKey(nextPassword, salt_, devSecret, &sameWrap) &&
+                           aesGcm(false, sameWrap, wrappedNonce_, wrappedKey_, aad, &sameKey, &wrappedTag_) &&
+                           sameKey.size() == kKeyBytes;
+    secureClear(&sameWrap);
+    secureClear(&sameKey);
+    if (unchanged) {
+      secureClear(&devSecret);
+      if (wasLocked) secureClear(&dataKey_);
+      return setError(QStringLiteral("same-master-password"));
+    }
+  }
+  QByteArray newSalt, newWrap, newNonce, newCipher, newTag;
+  if (!randomBytes(&newSalt, 16) || !deriveKey(nextPassword, newSalt, devSecret, &newWrap) ||
+      !randomBytes(&newNonce, kNonceBytes) || !aesGcm(true, newWrap, newNonce, dataKey_, aad, &newCipher, &newTag)) {
+    secureClear(&newWrap);
+    secureClear(&devSecret);
+    if (wasLocked) secureClear(&dataKey_);
+    return setError(QStringLiteral("crypto-failed"));
+  }
+  secureClear(&newWrap);
+
+  // The device secret's keyring entry is named after the salt: store it under
+  // the new name first and drop the old one only once the vault is written.
+  const QByteArray oldSalt = salt_, oldWrapped = wrappedKey_, oldNonce = wrappedNonce_, oldTag = wrappedTag_;
+  const QString oldKeyringId = vaultKeyringId();
+  salt_ = newSalt;
+  if (bound && !storeDeviceSecret(vaultKeyringId(), devSecret)) {
+    salt_ = oldSalt;
+    secureClear(&devSecret);
+    if (wasLocked) secureClear(&dataKey_);
+    return setError(QStringLiteral("keyring-unavailable"));
+  }
+  wrappedKey_ = newCipher; wrappedNonce_ = newNonce; wrappedTag_ = newTag;
+  if (!persist()) {
+    if (bound && vaultKeyringId() != oldKeyringId) DeviceKeyring::clearSecret(vaultKeyringId());
+    salt_ = oldSalt; wrappedKey_ = oldWrapped; wrappedNonce_ = oldNonce; wrappedTag_ = oldTag;
+    secureClear(&devSecret);
+    if (wasLocked) secureClear(&dataKey_);
+    return false;
+  }
+  if (bound && vaultKeyringId() != oldKeyringId) DeviceKeyring::clearSecret(oldKeyringId);
+  cachedDeviceSecret_ = devSecret;
+  secureClear(&devSecret);
+  resetFailedUnlockAttempts();
+  touch();
+  storedOriginHashes_.clear();
+  for (const Record &r : records_) {
+    CredentialSecret s;
+    if (decryptRecord(r, &s)) storedOriginHashes_.insert(originToken(s.origin));
+  }
+  persistOriginIndex();
+  if (wasLocked) emit lockStateChanged(false);
   emit changed();
   return true;
 }
@@ -1010,6 +1228,7 @@ bool CredentialVault::reset() {
   secureClear(&wrappedKey_);
   secureClear(&wrappedNonce_);
   secureClear(&wrappedTag_);
+  secureClear(&recoverySalt_); secureClear(&recoveryWrappedKey_); secureClear(&recoveryNonce_); secureClear(&recoveryTag_);
   resetFailedUnlockAttempts();
   clearPersistedOriginIndex();
   const bool primary = !QFile::exists(path_) || QFile::remove(path_);

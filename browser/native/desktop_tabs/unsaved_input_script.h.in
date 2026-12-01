@@ -1,0 +1,4 @@
+#pragma once
+
+// Generated from the same source packaged for the Gecko actor.
+inline constexpr char kDaliNiraUnsavedInputScript[] = R"JS((@DALINIRA_UNSAVED_INPUT_SCRIPT@)(document))JS";

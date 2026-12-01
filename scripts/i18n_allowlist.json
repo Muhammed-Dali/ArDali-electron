@@ -10,16 +10,6 @@
     "reason": "Built-in fallback native language names (endonyms) are intentionally not translated."
   },
   {
-    "file": "browser/native/blocker/dalinira_blocker_engine.cpp",
-    "pattern": "^script$",
-    "reason": "Adblock filter option / request resource-type identifier."
-  },
-  {
-    "file": "browser/native/blocker/dalinira_blocker_types.h",
-    "pattern": "^script$",
-    "reason": "Request resource-type identifier used in rules and logs."
-  },
-  {
     "file": "browser/native/desktop_tabs/tab_appearance.cpp",
     "pattern": "^standart$",
     "reason": "Legacy persisted tab-style preference value accepted for migration."
@@ -45,13 +35,38 @@
     "reason": "Product name shown as the active provider brand."
   },
   {
-    "file": "browser/native/settings/settings_page.cpp",
-    "pattern": "^(Chromium \\(Blink\\)|WebKit \\(WebCore\\))$",
-    "reason": "Official engine brand names shown in system settings combobox."
-  },
-  {
     "file": "browser/native/onboarding/layout_step.cpp",
     "pattern": "^DaliNira Browser$",
     "reason": "Product name shown in the layout preview's mock title bar; brand names are not translated."
+  },
+  {
+    "file": "browser/native/onboarding/ready_step.cpp",
+    "pattern": "^DaliNira$",
+    "reason": "Product brand name shown on the onboarding completion screen; brand names are not translated."
+  },
+  {
+    "file": "browser/native/browser_window.cpp",
+    "pattern": "^Lang Password$",
+    "reason": "Product brand name of the built-in password manager; brand names are not translated."
+  },
+  {
+    "file": "browser/native/browser_window_menus.cpp",
+    "pattern": "^Lang Password$",
+    "reason": "Product brand name of the built-in password manager; brand names are not translated."
+  },
+  {
+    "file": "browser/native/passwords/lang_password_page.cpp",
+    "pattern": "^Lang Password$",
+    "reason": "Product brand name of the built-in password manager; brand names are not translated."
+  },
+  {
+    "file": "browser/native/core/domain_normalizer.cpp",
+    "pattern": "^net$",
+    "reason": "DNS delegation TLD label (alongside com/org/edu/gov), never displayed as UI text."
+  },
+  {
+    "file": "browser/native/tor/tor_session_manager.cpp",
+    "pattern": "^unprivileged user/net/mount namespace isolation unavailable \\(probe exit %1\\)$",
+    "reason": "Technical Linux namespace isolation diagnostic message containing the token 'net'; matched by fail-closed tests."
   }
 ]

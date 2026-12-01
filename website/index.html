@@ -8,8 +8,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'self';">
   <meta name="referrer" content="no-referrer">
 
-  <title>DaliNira Browser 8.0 — Two engines. One private browser.</title>
-  <meta name="description" content="DaliNira Browser is a native Linux desktop browser with Chromium and WebKitGTK engines, built-in ad and tracker blocking, page translation and tab sleeping.">
+  <title>DaliNira Browser 9.0 — One engine. One private browser.</title>
+  <meta name="description" content="DaliNira Browser is a native Linux desktop browser built on Mozilla Gecko, with bundled uBlock Origin, isolated Tor tabs, installable web apps and Smart Quick Access.">
 
   <link rel="canonical" href="https://muhammed-dali.github.io/DaliNira-Browser/">
   <link rel="alternate" hreflang="en" href="https://muhammed-dali.github.io/DaliNira-Browser/">
@@ -19,15 +19,15 @@
 
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://muhammed-dali.github.io/DaliNira-Browser/">
-  <meta property="og:title" content="DaliNira Browser 8.0 — Two engines. One private browser.">
-  <meta property="og:description" content="A native Qt 6 desktop browser for Linux with Chromium and WebKitGTK engines and built-in ad and tracker blocking.">
+  <meta property="og:title" content="DaliNira Browser 9.0 — One engine. One private browser.">
+  <meta property="og:description" content="A native Qt 6 desktop browser for Linux built on Mozilla Gecko, with bundled uBlock Origin and isolated Tor tabs.">
   <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
   <meta property="og:site_name" content="DaliNira Browser">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://muhammed-dali.github.io/DaliNira-Browser/">
-  <meta name="twitter:title" content="DaliNira Browser 8.0 — Two engines. One private browser.">
-  <meta name="twitter:description" content="A native Qt 6 desktop browser for Linux with Chromium and WebKitGTK engines and built-in ad and tracker blocking.">
+  <meta name="twitter:title" content="DaliNira Browser 9.0 — One engine. One private browser.">
+  <meta name="twitter:description" content="A native Qt 6 desktop browser for Linux built on Mozilla Gecko, with bundled uBlock Origin and isolated Tor tabs.">
   <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
 
   <link rel="icon" type="image/png" sizes="128x128" href="assets/images/dalinira-logo-128.png">
@@ -44,13 +44,13 @@
       <a href="./" class="brand-link" aria-label="DaliNira Browser home">
         <img src="assets/images/dalinira-logo-128.png" alt="DaliNira Browser logo" class="brand-logo" width="38" height="38">
         <span>DaliNira</span>
-        <span class="brand-badge">v8.0.2</span>
+        <span class="brand-badge">v9.0.0</span>
       </a>
 
       <nav class="site-nav" aria-label="Main navigation">
         <ul class="nav-links">
           <li><a href="#features">Features</a></li>
-          <li><a href="#engines">Engines</a></li>
+          <li><a href="#engines">Engine</a></li>
           <li><a href="#screenshots">Screenshots</a></li>
           <li><a href="#privacy">Privacy</a></li>
           <li><a href="#download">Download</a></li>
@@ -86,15 +86,15 @@
       <div class="container">
         <div class="hero-pill">
           <span class="hero-pill-dot"></span>
-          <span>Version 8.0.2 · Chromium + WebKitGTK · GPL-3.0</span>
+          <span>Version 9.0.0 · Mozilla Gecko · GPL-3.0</span>
         </div>
 
         <h1 class="hero-title">
-          Two engines.<br>
+          One engine.<br>
           <span class="gradient-text">One private browser.</span>
         </h1>
 
-        <p class="hero-tagline">DaliNira is a native Linux desktop browser written in C++20 and Qt 6. Run it on Chromium or on WebKitGTK — the interface, ad and tracker blocking, translation and tab sleeping work the same on both.</p>
+        <p class="hero-tagline">DaliNira is a native Linux desktop browser written in C++20 and Qt 6 and built on Mozilla Gecko. It adds bundled uBlock Origin, isolated Tor tabs, installable web apps with Smart Quick Access, a local password vault and live audio effects.</p>
 
         <div class="hero-cta">
           <a href="#download" class="btn btn-primary btn-lg">
@@ -115,7 +115,7 @@
         </div>
 
         <div class="browser-mockup">
-          <img src="assets/images/hero-browser.png" alt="DaliNira main window with the New Tab page, bookmarks bar, Quick Access shortcuts and clock" class="mockup-image" width="1209" height="865" fetchpriority="high">
+          <img src="assets/images/dalinira-new-tab.png" alt="DaliNira 9.0 New Tab page with the search box, shortcuts, analog clock and toolbar" class="mockup-image" width="1287" height="909" fetchpriority="high">
         </div>
       </div>
     </section>
@@ -133,17 +133,17 @@
             <div class="feature-icon-wrapper">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
             </div>
-            <h3 class="feature-title">Chromium and WebKitGTK</h3>
-            <p class="feature-text">Choose the engine during setup or later in Settings. Each engine keeps its own tabs and session; bookmarks and settings are shared.</p>
-            <div class="feature-tags"><span class="feature-tag">Dual engine</span><span class="feature-tag">Parity tested</span></div>
+            <h3 class="feature-title">Mozilla Gecko</h3>
+            <p class="feature-text">Pages run in a dedicated, sandboxed Gecko host. DaliNira reaches them only through fixed, reviewed actors and presents them natively on Wayland, with an X11 fallback.</p>
+            <div class="feature-tags"><span class="feature-tag">Single engine</span><span class="feature-tag">Native Wayland</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
             </div>
             <h3 class="feature-title">Ad and tracker blocking</h3>
-            <p class="feature-text">A native filter engine with EasyList, EasyPrivacy and regional lists, cosmetic filtering, tracking-parameter removal and link debouncing.</p>
-            <div class="feature-tags"><span class="feature-tag">Both engines</span><span class="feature-tag">Local filtering</span></div>
+            <p class="feature-text">uBlock Origin is bundled with the Gecko host, and Gecko&#x27;s Enhanced Tracking Protection runs in Strict mode by default. Tracking parameters such as utm_* and fbclid are removed from URLs.</p>
+            <div class="feature-tags"><span class="feature-tag">uBlock Origin</span><span class="feature-tag">Strict tracking protection</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -198,8 +198,8 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
             </div>
             <h3 class="feature-title">Keyboard shortcuts</h3>
-            <p class="feature-text">Change browser shortcuts in Settings. Conflicts are detected, defaults can be restored one at a time or all at once, and changes apply immediately in both engines.</p>
-            <div class="feature-tags"><span class="feature-tag">Customizable</span><span class="feature-tag">Both engines</span></div>
+            <p class="feature-text">Change browser shortcuts in Settings. Conflicts are detected, defaults can be restored one at a time or all at once, and changes apply immediately.</p>
+            <div class="feature-tags"><span class="feature-tag">Customizable</span><span class="feature-tag">Live updates</span></div>
           </article>
         </div>
       </div>
@@ -208,38 +208,38 @@
     <section id="engines" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Dual engine</span>
-          <h2 class="section-title">Choose your engine. Keep your browser.</h2>
-          <p class="section-desc">DaliNira 8.0 runs on Chromium through Qt WebEngine or on WebKitGTK. Both use the same DaliNira interface.</p>
+          <span class="section-subtitle">Engine</span>
+          <h2 class="section-title">One engine, built for privacy.</h2>
+          <p class="section-desc">DaliNira 9.0 runs on Mozilla Gecko only. The two engines of the 8.0 series were replaced by one sandboxed Gecko host.</p>
         </div>
 
         <div class="spotlight-wrapper">
           <div class="spotlight-row">
             <div class="spotlight-content">
-              <span class="spotlight-pill">Settings → System</span>
-              <h3 class="spotlight-title">Switch engines from Settings</h3>
-              <p class="spotlight-desc">Switching engines restarts DaliNira and opens that engine&#x27;s own tabs. Automated parity tests run the same scenarios against both engines and compare the results.</p>
+              <span class="spotlight-pill">Gecko host</span>
+              <h3 class="spotlight-title">A dedicated, sandboxed Gecko host</h3>
+              <p class="spotlight-desc">The Qt interface talks to Gecko over an authenticated local connection. Gecko&#x27;s content sandbox stays on, and the runtime is validated at every start.</p>
               <ul class="spotlight-bullets">
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Shared interface: toolbar, menus, find bar, translation, blocker, permissions and downloads.</span>
+                  <span>Fixed, reviewed page actors; no arbitrary privileged script evaluation.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Separate workspaces: tabs, session and Quick Access are kept per engine.</span>
+                  <span>Native Wayland presentation through DaliNira&#x27;s own compositor, with an X11 fallback.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Chromium runs natively on Wayland; WebKitGTK runs through XWayland.</span>
+                  <span>Tor tabs run in a separate, jailed Gecko host with a bundled C Tor client. They do not provide Tor Browser-equivalent anonymity.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>WebKitGTK runs on DaliNira's own patched WebKitGTK 2.54.1, installed only for DaliNira; the system WebKitGTK is not used.</span>
+                  <span>Installable web apps open in their own window, with their own taskbar identity and Smart Quick Access.</span>
                 </li>
               </ul>
             </div>
             <div class="spotlight-preview">
-              <img src="assets/images/settings.png" alt="DaliNira Settings with the category sidebar; the browser engine is chosen under System" width="1212" height="916" loading="lazy">
+              <img src="assets/images/dalinira-tor-tab.png" alt="A DaliNira Tor tab connected to the Tor network, with the isolation banner" width="1290" height="914" loading="lazy">
             </div>
           </div>
         </div>
@@ -251,28 +251,28 @@
         <div class="section-header">
           <span class="section-subtitle">Screenshots</span>
           <h2 class="section-title">The real DaliNira interface</h2>
-          <p class="section-desc">All screenshots were taken from DaliNira 8.0 running on Linux.</p>
+          <p class="section-desc">Screenshots of DaliNira running on Linux.</p>
         </div>
 
         <div class="spotlight-wrapper">
           <div class="spotlight-row">
             <div class="spotlight-content">
-              <span class="spotlight-pill">Ad and tracker shield</span>
-              <h3 class="spotlight-title">Cleaner pages without extensions</h3>
-              <p class="spotlight-desc">The DaliNira blocker applies filter lists locally, hides empty ad containers and removes tracking parameters such as utm_*, fbclid and gclid.</p>
+              <span class="spotlight-pill">Smart Quick Access</span>
+              <h3 class="spotlight-title">Your platforms in one window</h3>
+              <p class="spotlight-desc">In an installed web app, a curved shortcut ring on the window edge switches platforms and opens downloads, Pulse, sound effects and settings as panels over the playing page.</p>
               <ul class="spotlight-bullets">
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Protection levels, list selection and per-site exceptions.</span>
+                  <span>Platforms keep their own page and history; the media platform you leave is paused.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>The same filtering engine for Chromium and WebKitGTK.</span>
+                  <span>Each web app has its own name and icon in the taskbar.</span>
                 </li>
               </ul>
             </div>
             <div class="spotlight-preview">
-              <img src="assets/images/dalinira-blocker.png" alt="DaliNira Blocker page with the Basic, Optimal and Complete filtering modes" width="1208" height="862" loading="lazy">
+              <img src="assets/images/smart-quick-access-youtube.png" alt="A YouTube web app window with the Smart Quick Access ring open" width="1274" height="847" loading="lazy">
             </div>
           </div>
 
@@ -448,8 +448,8 @@
 
           <div class="open-source-stats">
             <div class="stat-row">
-              <span class="stat-label">Engines</span>
-              <span class="stat-value" dir="ltr">Chromium · WebKitGTK</span>
+              <span class="stat-label">Engine</span>
+              <span class="stat-value" dir="ltr">Mozilla Gecko</span>
             </div>
             <div class="stat-row">
               <span class="stat-label">Interface</span>
@@ -476,7 +476,7 @@
       <div class="container">
         <div class="section-header">
           <span class="section-subtitle">Get started</span>
-          <h2 class="section-title">Install DaliNira 8.0.2</h2>
+          <h2 class="section-title">Install DaliNira 9.0.0</h2>
           <p class="section-desc">DaliNira supports Linux x86_64. Releases are built for Debian, Ubuntu, Fedora and Arch Linux, plus a portable archive; before a release is published, each native package is installed and checked in a clean container.</p>
         </div>
 
@@ -504,7 +504,7 @@
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Download from GitHub Releases</span>
               </a>
-              <p class="download-note">WebKitGTK media playback needs GStreamer plugins; the packages install them as dependencies.</p>
+              <p class="download-note">Packages include DaliNira&#x27;s dedicated Gecko runtime and the bundled Tor client.</p>
             </div>
           </div>
 
@@ -551,14 +551,14 @@
             <img src="assets/images/dalinira-logo-128.png" alt="" width="30" height="30">
             <span>DaliNira Browser</span>
           </a>
-          <p class="footer-desc">An independent desktop browser for Linux with Chromium and WebKitGTK engines.</p>
+          <p class="footer-desc">An independent desktop browser for Linux, built on Mozilla Gecko.</p>
         </div>
 
         <div class="footer-column">
           <h4>Navigation</h4>
           <ul>
             <li><a href="#features">Features</a></li>
-            <li><a href="#engines">Engines</a></li>
+            <li><a href="#engines">Engine</a></li>
             <li><a href="#screenshots">Screenshots</a></li>
             <li><a href="#privacy">Privacy</a></li>
             <li><a href="#download">Download</a></li>

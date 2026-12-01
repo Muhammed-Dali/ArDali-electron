@@ -1,8 +1,9 @@
-/* DaliNira Gecko Host (M0 prototype).
+/* DaliNira Gecko Host session controller (M0 prototype).
  *
- * Owns a stack of remote content browsers in one window. All tab UI belongs
- * to the embedder; this file only loads pages and reports state as single-line JSON
- * events ("DNG-EVENT {...}") on stdout.
+ * Runs in the never-displayed controller document (host.xhtml) and owns the
+ * remote content browsers of the display windows (display.xhtml, DngDisplays).
+ * All tab UI belongs to the embedder; this file only loads pages and reports
+ * state as single-line JSON events ("DNG-EVENT {...}") on stdout.
  *
  * Environment:
  *   DNG_START_URL  first URL to load (default about:blank)
@@ -24,7 +25,8 @@ const IPC_TOKEN_FILE = Services.env.get("DNG_IPC_TOKEN_FILE");
 const MAX_URL_LENGTH = 8192;
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 
-let gBrowser = null;
+const { DaliNiraHostRegistry } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraHostRegistry.sys.mjs");
+let gBrowser = null;  // the browser of the tab the embedder last activated
 let gLastState = "";
 let gLastUrl = START_URL;
 
@@ -38,11 +40,14 @@ function systemLoadOptions() {
   };
 }
 
+// A remote browser in a display window (the tab's own; the primary by default).
 function createBrowser(url, options = {}) {
-  const browser = document.createXULElement("browser");
+  const display = options.display || DngDisplays.primary;
+  if (!display) throw new Error("no display window");
+  const browser = display.document.createXULElement("browser");
   if (options.openWindowInfo) browser.openWindowInfo = options.openWindowInfo;
   if (options.userContextId) browser.setAttribute("usercontextid", String(options.userContextId));
-  browser.permanentKey = new (Cu.getGlobalForObject(Services).Object)();
+  browser.permanentKey = options.permanentKey || new (Cu.getGlobalForObject(Services).Object)();
   browser.setAttribute("nodefaultsrc", "true");
   browser.setAttribute("type", "content");
   browser.setAttribute("primary", "true");
@@ -51,24 +56,69 @@ function createBrowser(url, options = {}) {
   browser.setAttribute("remote", "true");
   let remoteType = null;
   try {
-    remoteType = ChromeUtils.predictRemoteTypeForURI(url, { window });
+    remoteType = ChromeUtils.predictRemoteTypeForURI(url, { window: display.window });
   } catch (e) {}
   browser.setAttribute("remoteType", remoteType || "web");
   browser.setAttribute("messagemanagergroup", "browsers");
   browser.setAttribute("manualactiveness", "true");
+  hookBrowser(browser);
+  display.stack.appendChild(browser);
+  const initiallyHidden = options.activate === false && !!display.activeTabId;
+  if (initiallyHidden) {
+    browser.style.visibility = "hidden";
+    browser.preserveLayers(false);
+    browser.docShellIsActive = false;
+    browser.removeAttribute("primary");
+  } else {
+    browser.preserveLayers(true);
+    browser.docShellIsActive = true;
+  }
+  return browser;
+}
+
+// BrowserElementParent re-dispatches the native remote close request as an
+// untrusted JS event on the chrome element. Content cannot target it.
+function onBrowserCloseRequest(event) {
+  const browser = event.currentTarget;
+  if (event.target !== browser) return;
+  event.preventDefault();
+  const tab = DngTabs.tabForBrowser(browser);
+  if (tab && DngIpc.protocol === 3) ipcSend("view-close-requested", { tabId: tab.id });
+  else if (tab && DngIpc.protocol >= 2) DngTabs.close(tab.id);
+}
+
+// The element's own listeners (a tab move rebinds them to the new element:
+// a swap moves neither element nor message-manager listeners).
+function hookBrowser(browser) {
   browser.addEventListener("oop-browser-crashed", onBrowserCrashed);
-  browser.addEventListener("DOMWindowClose", event => {
-    // BrowserElementParent re-dispatches the native remote close request as
-    // an untrusted JS event on this chrome element. Content cannot target it.
-    if (event.target !== browser) return;
-    event.preventDefault();
-    const tab = DngTabs.tabForBrowser(browser);
-    if (tab && DngIpc.protocol === 3) ipcSend("view-close-requested", { tabId: tab.id });
-    else if (tab && DngIpc.protocol >= 2) DngTabs.close(tab.id);
-  });
-  document.getElementById("browser-stack").appendChild(browser);
-  browser.preserveLayers(true);
-  browser.docShellIsActive = true;
+  browser.addEventListener("DOMWindowClose", onBrowserCloseRequest);
+}
+function unhookBrowser(browser) {
+  browser.removeEventListener("oop-browser-crashed", onBrowserCrashed);
+  browser.removeEventListener("DOMWindowClose", onBrowserCloseRequest);
+}
+
+// The target of a tab move, as Firefox's tab adoption makes it: an unloaded
+// remote browser in the target display with the moving browser's remote type,
+// browsing context group and user context, so it is in the same process and
+// group and nothing loads in it. It gets the moving tab's docshell
+// (swapDocShells); no listener is attached to it until then.
+function createPlaceholder(display, source) {
+  const browser = display.document.createXULElement("browser");
+  browser.permanentKey = new (Cu.getGlobalForObject(Services).Object)();
+  browser.setAttribute("nodefaultsrc", "true");
+  browser.setAttribute("type", "content");
+  browser.setAttribute("flex", "1");
+  browser.setAttribute("maychangeremoteness", "true");
+  browser.setAttribute("remote", "true");
+  browser.setAttribute("remoteType", source.remoteType);
+  browser.setAttribute("messagemanagergroup", "browsers");
+  browser.setAttribute("manualactiveness", "true");
+  browser.setAttribute("initialBrowsingContextGroupId", String(source.browsingContext.group.id));
+  if (source.hasAttribute("usercontextid")) browser.setAttribute("usercontextid", source.getAttribute("usercontextid"));
+  browser.style.visibility = "hidden";
+  display.stack.appendChild(browser);
+  browser.preserveLayers(false);
   return browser;
 }
 
@@ -80,6 +130,12 @@ function load(url) {
 }
 
 function pageState(browser = gBrowser) {
+  const cached = DngLifecycle.cachedPage(DngTabs.tabForBrowser(browser));
+  if (cached) return cached;
+  return livePageState(browser);
+}
+
+function livePageState(browser) {
   const bc = browser?.browsingContext;
   const wg = bc?.currentWindowGlobal;
   const sh = bc?.sessionHistory;
@@ -108,12 +164,17 @@ function frameTree(browser = gBrowser) {
 }
 
 function pollState() {
-  const state = pageState();
-  const key = JSON.stringify(state);
-  if (key !== gLastState) {
-    gLastState = key;
-    emit("state", state);
-  }
+  // Diagnostics only: never in the way of the tabs' own reports.
+  try {
+    if (gBrowser?.browsingContext) {
+      const state = pageState();
+      const key = JSON.stringify(state);
+      if (key !== gLastState) {
+        gLastState = key;
+        emit("state", state);
+      }
+    }
+  } catch (e) {}
   DngTabs.poll();
 }
 
@@ -121,6 +182,7 @@ function pollState() {
 
 function attachProgressListener(browser, tab = DngTabs.tabForBrowser(browser)) {
   const progress = browser.browsingContext?.webProgress;
+  DngLetterbox.refreshBrowser(browser);
   if (!tab || !progress || tab.progressObjects.has(progress)) return;
   if (!tab.listener) tab.listener = {
     QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
@@ -142,11 +204,21 @@ function attachProgressListener(browser, tab = DngTabs.tabForBrowser(browser)) {
         ipcTabSend(tab, "progress", tab.progress);
       }
     },
-    onLocationChange() {}, onStatusChange() {}, onSecurityChange() {}, onContentBlockingEvent() {},
+    onLocationChange(webProgress) {
+      if (tab.browser === browser && webProgress?.isTopLevel) DngLetterbox.refreshBrowser(browser);
+    },
+    onStatusChange() {}, onSecurityChange() {},
+    onContentBlockingEvent(webProgress, request, events) {
+      if (tab.browser !== browser || !DngTabs.tabs.has(tab.id)) return;
+      try {
+        DngPrivacy.handleContentBlockingEvent(tab, webProgress, request, events);
+      } catch (e) {}
+    },
   };
   try {
     progress.addProgressListener(tab.listener,
-      Ci.nsIWebProgress.NOTIFY_STATE_WINDOW | Ci.nsIWebProgress.NOTIFY_PROGRESS);
+      Ci.nsIWebProgress.NOTIFY_STATE_WINDOW | Ci.nsIWebProgress.NOTIFY_PROGRESS |
+      Ci.nsIWebProgress.NOTIFY_CONTENT_BLOCKING | Ci.nsIWebProgress.NOTIFY_LOCATION);
     tab.progressObjects.add(progress);
   } catch (e) {
     // Process switching may return a new wrapper for an already registered listener.
@@ -157,6 +229,11 @@ function ipcTabSend(tab, type, data) {
   if (!tab || !DngTabs.tabs.has(tab.id)) return;
   if (DngIpc.protocol >= 2) ipcSend(type, { ...data, tabId: tab.id });
   else if (tab.id === DngTabs.activeId) ipcSend(type, data);
+}
+
+function optionalService(contract, iface) {
+  if (!(contract in Cc) || !iface) return null;
+  try { return Cc[contract].getService(iface); } catch (_) { return null; }
 }
 
 function ipcSend(type, data) {
@@ -182,8 +259,10 @@ function ipcReportState(state, tab = DngTabs.tabForBrowser(gBrowser)) {
     mediaPlaying: mc?.isPlaying ?? false,
     mediaAudible: mc?.isAudible ?? false,
     progress: tab.progress,
+    ...(DngLifecycle.enabled ? { tabLifecycle: DngLifecycle.state(tab),
+      lifecycleSerial: tab.lifecycleSerial || 0, presented: DngTabs.isActive(tab) && tab.presented !== false } : {}),
     ...(DngIpc.protocol === 3 ? { documentId: DngTabs.documentId(tab),
-      hasBeforeUnload: !tab.crashed && tab.browser.hasBeforeUnload, crashed: tab.crashed } : {}),
+      hasBeforeUnload: !tab.crashed && !tab.lifecycleDiscarded && !!bc && tab.browser.hasBeforeUnload, crashed: tab.crashed } : {}),
   };
   const key = JSON.stringify(report);
   if (key !== tab.ipcState) {
@@ -200,19 +279,38 @@ function ipcReportState(state, tab = DngTabs.tabForBrowser(gBrowser)) {
   }
 }
 
-function ipcReportGeometry() {
-  const rect = gBrowser?.getBoundingClientRect();
+// The display of the tab the embedder last activated (the primary at first).
+function activeDisplay() {
+  return DngTabs.tabs.get(DngTabs.activeId)?.display || DngDisplays.primary;
+}
+
+// With multi-window-v1, a report names its display window; a display not
+// identified yet (still opening) reports nothing.
+function displayIdentity(display) {
+  if (!DngDisplays.enabled) return {};
+  return display?.windowId ? { windowId: display.windowId } : null;
+}
+
+function ipcReportGeometry(display = activeDisplay()) {
+  if (!display) return;
+  const identity = displayIdentity(display);
+  if (!identity) return;
+  const active = DngTabs.tabs.get(display.activeTabId);
+  const rect = active?.browser.getBoundingClientRect();
   ipcSend("geometry", {
-    innerWidth: window.innerWidth,
-    innerHeight: window.innerHeight,
-    devicePixelRatio: window.devicePixelRatio,
+    ...identity,
+    innerWidth: display.window.innerWidth,
+    innerHeight: display.window.innerHeight,
+    devicePixelRatio: display.window.devicePixelRatio,
     browserWidth: rect ? Math.round(rect.width) : null,
     browserHeight: rect ? Math.round(rect.height) : null,
   });
 }
 
-function ipcReportFocus(reason) {
-  ipcSend("focus", { reason, active: Services.focus.activeWindow === window });
+function ipcReportFocus(reason, display = activeDisplay()) {
+  const identity = displayIdentity(display);
+  if (!identity) return;
+  ipcSend("focus", { ...identity, reason, active: !!display && Services.focus.activeWindow === display.window });
 }
 
 function historyStep(forward, browser = gBrowser) {
@@ -283,11 +381,15 @@ function handleIpcCommand(msg) {
 async function startIpc() {
   try {
     await DngIpc.start(IPC_SOCKET, IPC_TOKEN_FILE, {
-      onWelcome(tag) {
-        document.title = `DNG-HOST ${tag}`;
+      onWelcome(tag, windowId) {
+        // The welcome's tag names the first display window; the presentation
+        // backend finds that window by it. With multi-window-v1 the window
+        // also has the id DaliNira issued for it.
+        if (DngDisplays.enabled) DngDisplays.identify(DngDisplays.primary, windowId, tag);
+        else DngDisplays.primary.document.title = `DNG-HOST ${tag}`;
         emit("ipc-welcome", {});
         DngTabs.welcomed();
-        DngIpc.send("window-tagged", { tag });
+        DngIpc.send("window-tagged", { tag, ...(DngDisplays.enabled ? { windowId } : {}) });
         ipcReportGeometry();
         ipcReportFocus("welcome");
       },
@@ -451,6 +553,7 @@ async function runtimeFacts() {
       fissionAutostart: Services.appinfo.fissionAutostart,
       sessionHistoryInParent: Services.appinfo.sessionHistoryInParent,
       chromeURI: document.documentURI,
+      displayURIs: DngDisplays.all().map(display => display.document.documentURI),
     },
     sandbox: {
       prefContentLevel: Services.prefs.getIntPref("security.sandbox.content.level"),
@@ -468,14 +571,16 @@ async function runtimeFacts() {
       appUpdateAllowed: Services.policies.isAllowed("appUpdate"),
       alternatePath: Services.prefs.getStringPref("browser.policies.alternatePath", ""),
       startupProcessingDisabled: Services.env.get("MOZ_DISABLE_UPDATE_PROCESSING") === "1",
-      serviceDisabled: Cc["@mozilla.org/updates/update-service-stub;1"]
-        .getService(Ci.nsIApplicationUpdateServiceStub).updateDisabled,
-      updateServiceDisabled: Cc["@mozilla.org/updates/update-service;1"]
-        .getService(Ci.nsIApplicationUpdateService).disabled,
+      // Builds with --disable-updater register neither contract: report null.
+      updateServiceBuilt: "@mozilla.org/updates/update-service;1" in Cc,
+      serviceDisabled: optionalService("@mozilla.org/updates/update-service-stub;1",
+        Ci.nsIApplicationUpdateServiceStub)?.updateDisabled ?? null,
+      updateServiceDisabled: optionalService("@mozilla.org/updates/update-service;1",
+        Ci.nsIApplicationUpdateService)?.disabled ?? null,
     },
     graphics: {
-      windowLayerManagerType: window.windowUtils.layerManagerType,
-      windowLayerManagerRemote: window.windowUtils.layerManagerRemote,
+      windowLayerManagerType: DngDisplays.primary?.window.windowUtils.layerManagerType,
+      windowLayerManagerRemote: DngDisplays.primary?.window.windowUtils.layerManagerRemote,
       widgetToolkit: Services.appinfo.widgetToolkit,
     },
     processes: {
@@ -492,10 +597,17 @@ async function runtimeFacts() {
       })),
     },
     frames: frameTree(),
-    tabs: [...DngTabs.tabs.values()].map(t => ({ tabId: t.id, active: t.id === DngTabs.activeId,
+    tabs: [...DngTabs.tabs.values()].map(t => ({ tabId: t.id, active: DngTabs.isActive(t), windowId: t.display.windowId,
       state: pageState(t.browser), frames: frameTree(t.browser) })),
     shell: shellFacts(),
     l10n: l10nFacts(),
+    ...(Services.prefs.getBoolPref("dalinira.tor.mode", false)
+      ? {
+          torProxyIsolation: ChromeUtils.importESModule(
+            "chrome://dng/content/DaliNiraTorProxyIsolation.sys.mjs"
+          ).DaliNiraTorProxyIsolation.diagnostics(),
+        }
+      : {}),
   };
 }
 
@@ -627,12 +739,12 @@ async function recoverBrowser(tab) {
   tab.recovering = true;
   const dead = tab.browser;
   DngTabs.detach(tab);
-  tab.browser = createBrowser(tab.lastUrl);
+  tab.browser = createBrowser(tab.lastUrl, { display: tab.display });
   tab.crashed = false;
   dead.remove();
   const recoveringBrowser = tab.browser;
-  if (tab.id === DngTabs.activeId) DngTabs.activate(tab.id);
-  else { tab.browser.style.visibility = "hidden"; tab.browser.docShellIsActive = false; tab.browser.removeAttribute("primary"); }
+  if (DngTabs.isActive(tab)) DngTabs.activate(tab.id);
+  else { tab.browser.style.visibility = "hidden"; tab.browser.preserveLayers(false); tab.browser.docShellIsActive = false; tab.browser.removeAttribute("primary"); }
   attachProgressListener(tab.browser, tab);
   tab.browser.fixupAndLoadURIString(tab.lastUrl, systemLoadOptions());
   try {
@@ -680,18 +792,71 @@ async function startup() {
   // Finder, ...) at module evaluation; Firefox does this from BrowserGlue and
   // GeckoView from GeckoViewStartup, neither of which runs here.
   ChromeUtils.importESModule("resource://gre/modules/ActorManagerParent.sys.mjs");
+  // In Tor mode, verify per-first-party SOCKS5 isolation filter is active before
+  // any tab or network channel is created; fail closed if installation fails.
+  if (Services.prefs.getBoolPref("dalinira.tor.mode", false)) {
+    const { DaliNiraTorProxyIsolation } = ChromeUtils.importESModule(
+      "chrome://dng/content/DaliNiraTorProxyIsolation.sys.mjs"
+    );
+    if (!DaliNiraTorProxyIsolation.install()) {
+      emit("startup-failed", { error: "tor-proxy-isolation-failed" });
+      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+      return;
+    }
+  }
+  // Download interception and permission denial, before the first page.
+  DngCore.install();
+  DngNetwork.install();
+  DngContextMenu.install();
+  DngWebApp.install();
+  DngFullscreen.install();
+  DngPageOperations.install();
+  DngLogin.install();
 
-  DngTabs.installWindowInterface();
-  DngTabs.create(START_URL, { source: "startup" });
+  // Parent actors reach these services whichever display their browser is in.
+  DaliNiraHostRegistry.registerController({ DngDisplays, DngTabs, DngCore, DngNewTab, DngContextMenu, DngWebApp, DngFullscreen, DngIpc });
+  // Each display window: popup placement, and with an embedder its geometry,
+  // focus and shortcut reports.
+  const primary = DngDisplays.adopt(display => {
+    DngTabs.installWindowInterface(display);
+    DngLetterbox.attachDisplay(display);
+    if (!IPC_SOCKET || !IPC_TOKEN_FILE) return;
+    display.window.addEventListener("resize", () => ipcReportGeometry(display));
+    display.window.addEventListener("activate", () => {
+      try { display.stack?.querySelector('browser[primary="true"]')?.focus(); } catch (_) {}
+      ipcReportFocus("activate", display);
+    });
+    display.window.addEventListener("deactivate", () => ipcReportFocus("deactivate", display));
+    DngKeys.install(display.window);
+  }, display => DngTabs.displayLost(display));
+  if (!primary) {
+    emit("startup-failed", { error: "no display window" });
+    Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+    return;
+  }
+  const first = DngTabs.create(START_URL, { source: "startup", display: primary });
+  try {
+    const gfx = Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo);
+    const features = gfx.getFeatures();
+    dump("DNG-DISPLAY " + JSON.stringify({
+      protocol: gfx.windowProtocol,
+      adapter: gfx.adapterDescription,
+      compositor: primary.window.windowUtils.layerManagerType,
+      webRender: features.webrender?.status ?? null,
+      openGL: features.openglCompositing?.status ?? null,
+    }) + "\n");
+  } catch (error) {
+    dump("DNG-DISPLAY unavailable: " + error + "\n");
+  }
+  // Architecture facts (checked by tests): the controller is no top-level
+  // window, and browsers live in display windows.
+  emit("session-controller", { controller: document.documentURI,
+    topLevelWindows: [...Services.wm.getEnumerator(null)].map(w => w.document.documentURI),
+    displays: DngDisplays.all().map(display => display.document.documentURI),
+    firstBrowserDocument: first.browser.ownerDocument.documentURI });
   setInterval(pollState, 200);
 
-  if (IPC_SOCKET && IPC_TOKEN_FILE) {
-    window.addEventListener("resize", ipcReportGeometry);
-    window.addEventListener("activate", () => ipcReportFocus("activate"));
-    window.addEventListener("deactivate", () => ipcReportFocus("deactivate"));
-    DngKeys.install();
-    startIpc();
-  }
+  if (IPC_SOCKET && IPC_TOKEN_FILE) startIpc();
 
   if (!TEST_MODE) {
     if (DIAG_LABEL && ARTIFACTS) {

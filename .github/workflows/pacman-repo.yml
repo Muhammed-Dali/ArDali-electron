@@ -9,7 +9,7 @@ on:
       release_tag:
         description: Published v-prefixed release tag to package
         required: true
-        default: v8.0.2
+        default: v9.0.0
         type: string
 
 permissions:

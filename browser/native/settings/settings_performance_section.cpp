@@ -27,7 +27,7 @@ QWidget *SettingsPage::createPerformanceSection() {
   auto *perfManager = hooks_.performanceManager ? hooks_.performanceManager() : nullptr;
 
   // --------------------------------------------------------------------------
-  // Card 1: SEKME UYKUSU — one policy for both engines (Chromium and WebKit)
+  // Card 1: SEKME UYKUSU — the tab sleep policy
   // --------------------------------------------------------------------------
   auto *modeCard = makeCard(section.page, I18n::text(QStringLiteral("settings.performance.tab_sleep_card")));
 

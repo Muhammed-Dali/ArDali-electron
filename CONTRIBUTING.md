@@ -6,12 +6,13 @@ Thank you for your interest in contributing to DaliNira Browser. This document o
 
 ## 1. Development Environment
 
-DaliNira Browser is a native C++20 desktop browser built on Qt 6 and Qt WebEngine:
+DaliNira Browser is a native C++20 desktop browser built on Qt 6, powered by Mozilla Gecko (a separate, sandboxed Gecko host process):
 
 - **Operating System:** Linux (x86_64, Wayland / X11).
 - **C++ Standard:** C++20 (`gcc >= 11` or `clang >= 14`).
 - **Build System:** CMake 3.20+ with Ninja.
-- **Framework:** Qt 6.4+ (Core, Gui, Widgets, WebEngineWidgets, Network, Svg, Concurrent, DBus).
+- **Framework:** Qt 6.4+ (Core, Gui, Widgets, PrintSupport, Network, Svg, Concurrent, DBus, Qml for the PAC sandbox helper).
+- **Engine:** a dedicated Gecko runtime (`DALINIRA_GECKO_DEVELOPMENT_RUNTIME`, see [docs/BUILDING.md](docs/BUILDING.md)); a system Firefox is not used.
 - **Tooling:** Node.js (for DALI DSP JavaScript generation), OpenSSL, libpsl, pkg-config.
 - **Optional:** `libsecret-1` (for Linux FreeDesktop Secret Service vault key binding), `ffmpeg` (media downloads/playback), `pulseaudio`/`pipewire-pulse` (Pulse song recognition).
 
@@ -26,23 +27,22 @@ For distribution-specific package installation commands and dependencies, refer 
 git clone https://github.com/Muhammed-Dali/DaliNira-Browser.git
 cd DaliNira-Browser
 
-# Build both engines. The first run also builds DaliNira's private WebKitGTK
-# runtime once (about 5 GB of disk, typically 1.5 to 3 hours, asks first).
+# Point the build at the dedicated Gecko development runtime, then build
+# into the single build directory build/.
+export DALINIRA_GECKO_DEVELOPMENT_RUNTIME=/absolute/path/to/dedicated/gecko/runtime
 ./scripts/build-dalinira.sh
 
 # Launch the browser
-./build-dalinira/dalinira-browser
+./build/dalinira-browser
 ```
 
-Install the dependencies listed in [docs/BUILDING.md](docs/BUILDING.md) first;
-`./scripts/bootstrap-webkit-runtime.sh --check` reports anything missing.
-After the first build, `./scripts/build-dalinira.sh` is the only build command
-you need: it checks the WebKit runtime (a no-work step when nothing changed)
-and rebuilds DaliNira incrementally, with at most 3 parallel jobs.
+Install the dependencies listed in [docs/BUILDING.md](docs/BUILDING.md) first.
+After the first build, `./scripts/build-dalinira.sh` rebuilds DaliNira
+incrementally, with at most 3 parallel jobs.
 
-To run with full terminal diagnostics and logging enabled:
+To check the Gecko runtime without starting an engine:
 ```bash
-QTWEBENGINE_CHROMIUM_FLAGS="--enable-logging=stderr --v=1" ./build-dalinira/dalinira-browser
+./build/dalinira-browser --check-gecko-runtime
 ```
 
 ---
@@ -79,22 +79,25 @@ Every change must be validated against automated tests before opening a pull req
 While developing, run only the targeted test executable for the affected subsystem:
 ```bash
 # Example: Running password manager tests
-./build-dalinira/dalinira-browser-password-autofill-test
+./build/dalinira-browser-credential-vault-test
 
 # Example: Running download manager tests
-./build-dalinira/dalinira-browser-general-download-manager-test
+./build/dalinira-browser-general-download-manager-test
 ```
 
 CTest regexes and labels are also available, for example `ctest --test-dir
-build-dalinira -L security --output-on-failure` and `ctest --test-dir build-dalinira -R
+build -L security --output-on-failure` and `ctest --test-dir build -R
 'tab|step5' --output-on-failure`. Tests must use temporary settings/profile
 paths and deterministic local fixtures; they must never modify a contributor's
 normal DaliNira profile or require public internet access.
 
-### Full CTest Suite
-Before submitting, run the complete test suite:
+### Engine-free CTest Suite
+Before submitting, run the engine-free suite (no display, no network, no Gecko
+session; see [docs/TESTING.md](docs/TESTING.md) for the real-Gecko tiers, which
+run only through `scripts/safe-gui-test.sh`):
 ```bash
-ctest --test-dir build-dalinira --output-on-failure
+ctest --test-dir build --output-on-failure -LE 'gui|live' \
+  -E 'real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|newtab-security'
 ```
 All registered test suites must pass. For detailed testing practices, CI headless environments, and test categories, read [docs/TESTING.md](docs/TESTING.md).
 
@@ -109,15 +112,16 @@ Changes to the following subsystems receive heightened security scrutiny:
    - Master wrap keys must use `DeviceKeyring` binding when available.
    - Passwords in memory must be wiped with `CredentialSecret::wipe()` immediately after use.
    - Never persist plaintext passwords to disk or temporary files.
-2. **Credential Autofill & Script Injection:**
-   - All injected scripts must execute strictly in `QWebEngineScript::ApplicationWorld`.
-   - Native autofill actions must require verified, single-use fill tokens.
-   - Canonical origin normalization must strictly match schemes and ports (`https://` only, never `http://`).
+2. **Gecko Host & Page Access (`browser/native/engine/gecko/`, `browser/resources/gecko-host/`):**
+   - Pages are reached only through DaliNira's fixed actors; never add a general script-execution command.
+   - IPC messages are accepted only after token authentication; a page-chosen value must never end or redirect the IPC session.
+   - Never lower Gecko's content sandbox level or widen the host's environment allow-list.
+   - Any future login-form filling must require a verified, single-use user action and an exact canonical origin match (`https://` only, never `http://`).
 3. **Private Browsing Isolation:**
    - Private windows must use ephemeral, isolated directories for storage.
    - Normal profile data (history, bookmarks, persistent passwords) must never leak into or out of a private browsing session.
-4. **Qt WebEngine Lifetime:**
-   - WebEngine objects (`QWebEnginePage`, `QWebEngineView`) destruction is asynchronous. Use `QPointer` guards and avoid raw pointer dereferences across event loop iterations or JavaScript callbacks.
+4. **Engine View Lifetime:**
+   - A `GeckoEngineView` and its host-side tab end asynchronously. Use `QPointer` guards and never dereference a view in a deferred callback or IPC reply without checking it.
 
 ---
 

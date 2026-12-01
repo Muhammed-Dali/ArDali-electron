@@ -1,0 +1,262 @@
+{
+  "evidence": {
+    "build1": {
+      "path": "packaging/gecko-esr/build-a-attestation.json",
+      "sha256": "6d1f2f061212cf2ae584734d2a5869b87d287c6a77e1c373dfacb59315df79ed"
+    },
+    "build2": {
+      "path": "packaging/gecko-esr/build-b-attestation.json",
+      "sha256": "9e6c977da8356f08773c5fbcb1231240a8fb25abbe93bed8f3835d99c91e1235"
+    },
+    "dependencies": {
+      "path": "packaging/gecko-esr/DEPENDENCIES.md",
+      "sha256": "bb52ceb1f7a89f928243551e4c58433f806a729eee15280df8580c38f256b4ce"
+    },
+    "licenses": {
+      "path": "packaging/gecko-esr/LICENSES.md",
+      "sha256": "516071cac072727f27a3b8802ba4904a17d08d4fa347481ccacd448d174e0b74"
+    },
+    "recipe": {
+      "path": "packaging/gecko-esr/mozconfig",
+      "sha256": "719787b8f2bb4e5b260f4b54d399cb669243f3bcfc28aceb362d642a819b790b"
+    },
+    "review": {
+      "path": "packaging/gecko-esr/REPRODUCIBLE-BUILDS.md",
+      "sha256": "0ea11d73c822d94843f7f0a0272dae5d02b83c47fc0b3d6f9989206110201a09"
+    },
+    "securityUpdates": {
+      "path": "packaging/gecko-esr/SECURITY-MAINTENANCE.md",
+      "sha256": "8deb34e3ca2627e21aff8d20b67f117b9dd8087a23287fc4749350af1f31db88"
+    },
+    "sourceArchive": {
+      "path": "scratch/gecko-esr-20261110/upstream/firefox-153.7.0esr.source.tar.xz",
+      "sha256": "7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0"
+    },
+    "toolchain": {
+      "path": "packaging/gecko-esr/toolchain-record.json",
+      "sha256": "e142c5786f7805fbcc2bcfff5ba33b40dc4a00ec237c29e6190e0dca1d1a75fc"
+    }
+  },
+  "independentRuntimeTreeSha256": "60ce0b90e9fbdcfe1428795a30495b0d8db31b10e5c2710c60124ec55f741bdf",
+  "productionEligible": false,
+  "runtimeFiles": {
+    "application.ini": {
+      "mode": 420,
+      "sha256": "27bdcf9fd90e3e9971061ceea98f15b81778c618b3f2a5e5ae6b565c1e4dd24a",
+      "size": 501
+    },
+    "browser/chrome/icons/default/default128.png": {
+      "mode": 420,
+      "sha256": "be2fdb8622b028a2248510793980e8b9294cee66d55ca2cb0a103610bd409ba4",
+      "size": 17585
+    },
+    "browser/chrome/icons/default/default16.png": {
+      "mode": 420,
+      "sha256": "1e8aea59ad881e31e351f7f38143293a45a8e7b916571f3eccce5e89844c1969",
+      "size": 757
+    },
+    "browser/chrome/icons/default/default32.png": {
+      "mode": 420,
+      "sha256": "6b7170dd4e0ad2a095f11bb2d84c35bb7495e30e38218045eb85f81882f46a29",
+      "size": 2292
+    },
+    "browser/chrome/icons/default/default48.png": {
+      "mode": 420,
+      "sha256": "9ffbdd36b545394fca032ff753d5422c8092de97acd22ede27ea0b3b0dcb2359",
+      "size": 4462
+    },
+    "browser/chrome/icons/default/default64.png": {
+      "mode": 420,
+      "sha256": "060fd5cd86fda946ff84225f3035675e8031e25af55ef49c3bc16c779058fea9",
+      "size": 6441
+    },
+    "browser/omni.ja": {
+      "mode": 420,
+      "sha256": "373d9617d04c522613b40f4246987677424f7d6c59f5eaeb6fea8a680a711bf7",
+      "size": 54447042
+    },
+    "defaults/pref/channel-prefs.js": {
+      "mode": 420,
+      "sha256": "ef9fba57b2c3755b630b44ccfe703e2753d538fa50e3c52fc279c29e6db8200f",
+      "size": 429
+    },
+    "dependentlibs.list": {
+      "mode": 420,
+      "sha256": "621f575eaaf819dd0b18976c6a8a94d1caae95a9c748f4c9058a052395a4d173",
+      "size": 189
+    },
+    "firefox": {
+      "mode": 493,
+      "sha256": "0fa38fd9a72ee2554a84dd35f143e0fdc7e54ad3bb72ab0e3bbe2236e3814841",
+      "size": 568096
+    },
+    "firefox-bin": {
+      "mode": 493,
+      "sha256": "0fa38fd9a72ee2554a84dd35f143e0fdc7e54ad3bb72ab0e3bbe2236e3814841",
+      "size": 568096
+    },
+    "fonts/TwemojiMozilla.ttf": {
+      "mode": 420,
+      "sha256": "6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e",
+      "size": 1474284
+    },
+    "glxtest": {
+      "mode": 493,
+      "sha256": "63effabdf6b4444d096d489dbdfbb7e8c2af00ab0cc7935aec7d072cdbe9a48a",
+      "size": 22496
+    },
+    "gmp-clearkey/0.1/libclearkey.so": {
+      "mode": 493,
+      "sha256": "a90554256f6a58a51be12185609c344ab7a1b2ec396d710e1af93082045ef198",
+      "size": 72784
+    },
+    "gmp-clearkey/0.1/manifest.json": {
+      "mode": 420,
+      "sha256": "b7d65e60cccb80ffb2e95b5ae7e355d2c8c37575e886eef4325ca04fa7ba68fc",
+      "size": 225
+    },
+    "libfreeblpriv3.so": {
+      "mode": 493,
+      "sha256": "c6ef2f3d51bae4c5be96313d1f2c8103add8854b1b92990c28646a89baf7a4cb",
+      "size": 1060128
+    },
+    "libgkcodecs.so": {
+      "mode": 493,
+      "sha256": "510cde3aaf29f5a85fe87097cabe591f1f4b8fe3edff93203b532ea33568487a",
+      "size": 9024264
+    },
+    "liblgpllibs.so": {
+      "mode": 493,
+      "sha256": "4fa91b30d71b78e3f1d0afee37b7dd6c0d19765d984c9e8ddb3532d8e7f13f44",
+      "size": 152704
+    },
+    "libmozavcodec.so": {
+      "mode": 493,
+      "sha256": "5105774259d923c659a4345dff6587b19f338f0a2ba837863619713bd4c21ebc",
+      "size": 4125984
+    },
+    "libmozavutil.so": {
+      "mode": 493,
+      "sha256": "263d944b3955fe2f93693bb4a5200b66d32b59fbdc483bd00c050bfa9b8b542e",
+      "size": 621056
+    },
+    "libmozgtk.so": {
+      "mode": 493,
+      "sha256": "eae362b9444f998d9858f5a61885346384e4cd92ad8f80d8b0f3d6f1ccabc43c",
+      "size": 4240
+    },
+    "libmozinference.so": {
+      "mode": 493,
+      "sha256": "3ab660bfc30396c7155b1005d9f8ffc5845855b3781c7264fd1593b086f8e97f",
+      "size": 1766920
+    },
+    "libmozsandbox.so": {
+      "mode": 493,
+      "sha256": "304b0cdb31e83cebceda822da2e5b9c719c4f8642a1d1c1c9b0c4d576b9e4ae5",
+      "size": 222944
+    },
+    "libmozsqlite3.so": {
+      "mode": 493,
+      "sha256": "11e7a306978fe2bcbaefc05d61ac22724faf83db2fe1e13792f5de50014f960f",
+      "size": 1544640
+    },
+    "libmozwayland.so": {
+      "mode": 493,
+      "sha256": "b80bc5171284a2682ce610ddabc7c2edf65f0859c63bfcc4d93e9a010128810f",
+      "size": 12168
+    },
+    "libnspr4.so": {
+      "mode": 493,
+      "sha256": "d9a6d37c29ce2c38f84b1579bbcf1e838e2e5fdbbc6f8b15a1d3aafc7a546489",
+      "size": 220176
+    },
+    "libnss3.so": {
+      "mode": 493,
+      "sha256": "5b6871a16a92a160e84fbd5d00d457c9ed4fe8683f250258fef4bcf28bc54ae3",
+      "size": 712688
+    },
+    "libnssutil3.so": {
+      "mode": 493,
+      "sha256": "9edd53bc607d8c18400ffdfcb92daea30322efb6a059dcd33eebc9205cf786f0",
+      "size": 179672
+    },
+    "libplc4.so": {
+      "mode": 493,
+      "sha256": "b2b20b39eec45a694dfe2d9dad6c32844e1fb3651883dca3f590131b9aaba995",
+      "size": 16696
+    },
+    "libplds4.so": {
+      "mode": 493,
+      "sha256": "5d048c23ff7e5aaba65ac64ef4f02dd89b2e61312bd7b1af04f1ac81cf54aa29",
+      "size": 12200
+    },
+    "libsmime3.so": {
+      "mode": 493,
+      "sha256": "d96ae076d0ba89a67f0fa155aafabf983258b3c031b7fa881bfa2d42ff93f425",
+      "size": 165968
+    },
+    "libsoftokn3.so": {
+      "mode": 493,
+      "sha256": "54a036379362ae242c127be5f29e2709d567869afc4c3a2768e0cdbe9c5ddc34",
+      "size": 356120
+    },
+    "libssl3.so": {
+      "mode": 493,
+      "sha256": "b99c1476be01ed69e9449758c48c2b13c4b269e499c8b0c30e97fd99a91672b6",
+      "size": 394672
+    },
+    "libxul.so": {
+      "mode": 493,
+      "sha256": "658bd122de26ea18f4a95f21264d2a6ca73e17513732274b7bc0fa19f87fe3e8",
+      "size": 183115480
+    },
+    "modules/AppConstants.sys.mjs": {
+      "mode": 420,
+      "sha256": "aeb22e6a2801aa3253acf0c3fed6f0706daf0a034d1bb8d113038d8f6a249769",
+      "size": 6015
+    },
+    "omni.ja": {
+      "mode": 420,
+      "sha256": "b402a4652cc2ddbe76f550d4465d1c676bd7616d88b38c930cd014e42e4c9b7f",
+      "size": 43162415
+    },
+    "pingsender": {
+      "mode": 493,
+      "sha256": "70ecbfaff7e6c2a185a191b27aaec7a3bd1fd532fe0483bf1cafbf5d79240be2",
+      "size": 657072
+    },
+    "platform.ini": {
+      "mode": 420,
+      "sha256": "a2de5a1310938ca82555321e31a19cf25e380a7f6e8de4b6fd7adc4cf0e30dca",
+      "size": 102
+    },
+    "plugin-container": {
+      "mode": 493,
+      "sha256": "a532087d10174397052e163f598506c4e7b6cc555db7779177cab7acf0a16113",
+      "size": 694248
+    },
+    "precomplete": {
+      "mode": 420,
+      "sha256": "72fca70c2dd114cdabdd1bb29a8e172bf10dc20484615d09980296ad16267d31",
+      "size": 1309
+    },
+    "removed-files": {
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "vaapitest": {
+      "mode": 493,
+      "sha256": "27bd6ada8bb45a461e3a5835c3e60ecdb0eafb9eb3895429f815a72393b90537",
+      "size": 18288
+    },
+    "vulkantest": {
+      "mode": 493,
+      "sha256": "aad6745e22003b76404af74ed80883a586666fec60e4dbed18a5a38c6a290a63",
+      "size": 14752
+    }
+  },
+  "schema": 1,
+  "sourceArchiveSha256": "7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0",
+  "sourceRevision": "a9effd9e521653405f0ffd311e8edf90bde92237"
+}

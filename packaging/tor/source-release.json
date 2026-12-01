@@ -1,0 +1,9 @@
+{
+  "version": "0.4.9.17",
+  "archiveUrl": "https://dist.torproject.org/tor-0.4.9.17.tar.gz",
+  "archiveSha256": "ff372c41ee7013557fe5b7acd96c909950b27a7959c59fcb87c02591682fabe2",
+  "signingKeys": [
+    "B74417EDDF22AC9F9E90F49142E86A2A11F48D36",
+    "514102454D0A87DB0767A1EBBE6A0531C18A9179"
+  ]
+}

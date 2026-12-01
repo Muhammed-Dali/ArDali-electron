@@ -41,6 +41,16 @@ class AdultContentProtectionService final {
   bool isBlockedHost(const QString &rawHost) const;
   bool isBlocked(const QUrl &url) const;
 
+  // The user's switch (Settings → Privacy), as BrowserProfileService stores
+  // it: "privacy/adultContentProtection" in <data directory>/browser-
+  // preferences.ini, for callers that have no BrowserProfileService at hand.
+  // On when the file or the value is missing or unreadable.
+  static bool protectionEnabled();
+  // The persistent BrowserProfileService names its file (private windows do
+  // not: they follow the user's own setting). Until then, the file in
+  // QStandardPaths::AppDataLocation, where main.cpp keeps the profile.
+  static void setPreferencesFile(const QString &path);
+
   // Allowlist checks (same domain-boundary logic)
   bool isAllowedHost(const QString &rawHost) const;
 

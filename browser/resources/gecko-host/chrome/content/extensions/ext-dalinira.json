@@ -1,0 +1,21 @@
+{
+  "browserAction": {
+    "url": "chrome://dng/content/extensions/parent/ext-browserAction.js",
+    "schema": "chrome://extensions/content/schemas/browser_action.json",
+    "scopes": ["addon_parent"],
+    "manifest": ["browser_action"],
+    "paths": [["browserAction"]]
+  },
+  "tabs": {
+    "url": "chrome://dng/content/extensions/parent/ext-tabs.js",
+    "schema": "chrome://dng/content/extensions/schemas/tabs.json",
+    "scopes": ["addon_parent"],
+    "paths": [["tabs"]]
+  },
+  "windows": {
+    "url": "chrome://dng/content/extensions/parent/ext-windows.js",
+    "schema": "chrome://dng/content/extensions/schemas/windows.json",
+    "scopes": ["addon_parent"],
+    "paths": [["windows"]]
+  }
+}

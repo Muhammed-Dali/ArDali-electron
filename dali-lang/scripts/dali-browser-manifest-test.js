@@ -7,8 +7,8 @@ const { parseDaliNiraBrowserManifest, validateBrowserManifest } = require('../sr
 
 const sampleManifestSource = `
 browser "DaliNiraBrowserTest" {
-  engine chromium {
-    embedder qt_webengine;
+  engine gecko {
+    embedder gecko_host;
     sandbox strict;
     process_model multi_process;
   }
@@ -32,8 +32,11 @@ browser "DaliNiraBrowserTest" {
 `;
 const manifest = parseDaliNiraBrowserManifest(sampleManifestSource);
 assert.equal(manifest.name, 'DaliNiraBrowserTest');
-assert.equal(manifest.engineName, 'chromium');
-assert.equal(manifest.engine.embedder, 'qt_webengine');
+assert.equal(manifest.engineName, 'gecko');
+assert.equal(manifest.engine.embedder, 'gecko_host');
 assert.equal(validateBrowserManifest(manifest), true);
 assert.throws(() => validateBrowserManifest({ ...manifest, tabs: { ...manifest.tabs, detach: 'copy_url' } }), /preserve one live page/);
+// Retired engines are rejected.
+assert.throws(() => validateBrowserManifest({ ...manifest, engineName: 'chromium' }), /Unsupported engine/);
+assert.throws(() => validateBrowserManifest({ ...manifest, engine: { ...manifest.engine, embedder: 'qt_webengine' } }), /Unsupported embedder/);
 console.log('DALI browser manifest validation: ok');

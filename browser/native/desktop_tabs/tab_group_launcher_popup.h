@@ -14,6 +14,7 @@ class TabGroupLauncherPopup : public QWidget {
   ~TabGroupLauncherPopup() override = default;
 
   void showBelow(QWidget *anchorWidget);
+  void refreshAppearance();
 
  signals:
   void createGroupRequested();

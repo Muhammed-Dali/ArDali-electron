@@ -61,6 +61,9 @@ struct Tab {
   bool dirty = false;
   bool crashed = false;
   QStringList typed;  // keys the page received
+  double zoom = 1.0;
+  QString findText;   // M3-B6: matches are occurrences in the URL's last segment
+  int findCurrent = 0;
 };
 
 class FakeHost : public QObject {
@@ -78,8 +81,20 @@ class FakeHost : public QObject {
     socket_.connectToServer(qEnvironmentVariable("DNG_IPC_SOCKET"));
     if (!socket_.waitForConnected(5000)) return false;
     sessionId_ = randomHex(16);
-    writeFrame({{"type", "hello"}, {"protocol", 1}, {"supportedProtocols", QJsonArray{1, 2, 3}},
-                {"sessionId", sessionId_}, {"token", token_}, {"pid", QCoreApplication::applicationPid()}});
+    QJsonObject hello{{"type", "hello"}, {"protocol", 1}, {"supportedProtocols", QJsonArray{1, 2, 3}},
+                      {"sessionId", sessionId_}, {"token", token_}, {"pid", QCoreApplication::applicationPid()}};
+    QJsonArray features;
+    if (qEnvironmentVariable("DNG_FAKE_NO_CORE_FEATURES") != QLatin1String("1")) features.append(QStringLiteral("core-features-v1"));
+    if (qEnvironmentVariable("DNG_FAKE_NO_CONTEXT_MENU") != QLatin1String("1")) features.append(QStringLiteral("context-menu-v1"));
+    if (qEnvironmentVariable("DNG_FAKE_NO_LOGIN_FILL") != QLatin1String("1")) features.append(QStringLiteral("login-fill-v1"));
+    if (qEnvironmentVariable("DNG_TEST_INPUT") == QLatin1String("1")) {
+      features.append(QStringLiteral("network-filter-v1"));
+      features.append(QStringLiteral("web-app-navigation-v1"));
+      features.append(QStringLiteral("web-app-v1"));
+      features.append(QStringLiteral("web-app-identity-v1"));
+    }
+    if (!features.isEmpty()) hello.insert(QStringLiteral("features"), features);
+    writeFrame(hello);
     return true;
   }
 
@@ -137,7 +152,20 @@ class FakeHost : public QObject {
     tab.typed.clear();
     send({{"type", "progress"}, {"tabId", tab.id}, {"phase", "start"}, {"value", 0}});
     sendState(tab);
-    send({{"type", "progress"}, {"tabId", tab.id}, {"phase", "stop"}, {"value", 1}, {"status", "0x0"}, {"ok", true}});
+    bool reopenedFailure = false;
+    if (url == QLatin1String("https://prompt.fake.test/app/reopen-fails")) {
+      for (const auto &other : std::as_const(tabs_))
+        if (other.id != tab.id && other.url == url) reopenedFailure = true;
+    }
+    send({{"type", "progress"}, {"tabId", tab.id}, {"phase", "stop"}, {"value", 1},
+          {"status", reopenedFailure ? "0x80004005" : "0x0"}, {"ok", !reopenedFailure}});
+    if (qEnvironmentVariable("DNG_TEST_INPUT") == QLatin1String("1") &&
+        url.startsWith(QLatin1String("https://prompt.fake.test/app/"))) {
+      send({{"type", "web-app"}, {"tabId", tab.id}, {"documentId", tab.documentId},
+            {"installable", true}, {"name", "Close"}, {"startUrl", "https://prompt.fake.test/app/start"},
+            {"scope", "https://prompt.fake.test/app/"}, {"iconUrl", "https://prompt.fake.test/icon.png"},
+            {"themeColor", ""}, {"manifestId", "https://prompt.fake.test/app-id"}});
+    }
   }
 
   Tab &createTab(const QString &url, const QString &source, const QString &requestId, const QString &opener = {}) {
@@ -239,6 +267,17 @@ class FakeHost : public QObject {
     } else if (type == QLatin1String("activate_tab")) {
       ack(message, tabId);
       activate(tabId);
+    } else if (type == QLatin1String("web_app_icon")) {
+      const auto tab = tabs_.value(tabId);
+      const bool iconAvailable = tab.url.startsWith(QLatin1String("https://prompt.fake.test/app/")) &&
+          !tab.url.endsWith(QLatin1String("/failure")) && tab.documentId == message.value("documentId").toString();
+      QTimer::singleShot(250, this, [this, message, tabId, iconAvailable] {
+        if (!iconAvailable) return error(message, QStringLiteral("icon-unavailable"));
+        // A local, one-pixel PNG with an intentionally delayed reply.
+        send({{"type", "ack"}, {"command", message.value("type")}, {"requestId", message.value("requestId")},
+              {"tabId", tabId}, {"data", QJsonObject{{"documentId", message.value("documentId")},
+              {"png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}}});
+      });
     } else if (type == QLatin1String("load_url")) {
       Tab &tab = tabs_[tabId];
       const QString url = message.value(QStringLiteral("url")).toString();
@@ -286,6 +325,13 @@ class FakeHost : public QObject {
       to.append(tab.url);
       ack(message, tabId);
       navigate(tab, from.takeLast());
+    } else if (type == QLatin1String("test_history_entry") && qEnvironmentVariable("DNG_TEST_INPUT") == QLatin1String("1")) {
+      // A frame's own history entry: the history grows, the URL stays.
+      Tab &tab = tabs_[tabId];
+      tab.back.append(tab.url);
+      tab.forward.clear();
+      ack(message, tabId);
+      sendState(tab);
     } else if (type == QLatin1String("reload") || type == QLatin1String("stop")) {
       if (tabs_[tabId].crashed) return error(message, QStringLiteral("recovery-required"));
       ack(message, tabId);
@@ -362,6 +408,84 @@ class FakeHost : public QObject {
         sendState(tab);
       }
       ack(message, tabId);
+    } else if (type == QLatin1String("set_zoom")) {
+      const QJsonValue zoom = message.value(QStringLiteral("zoom"));
+      if (!zoom.isDouble() || zoom.toDouble() < 0.3 || zoom.toDouble() > 5) return error(message, QStringLiteral("invalid-argument"));
+      tabs_[tabId].zoom = zoom.toDouble();
+      send({{"type", "ack"}, {"command", "set_zoom"}, {"requestId", message.value("requestId")}, {"tabId", tabId},
+            {"zoom", tabs_[tabId].zoom}});
+    } else if (type == QLatin1String("find")) {
+      Tab &tab = tabs_[tabId];
+      const QString text = message.value(QStringLiteral("text")).toString();
+      const qint64 findSequence = message.value(QStringLiteral("findSequence")).toInteger();
+      if (text.isEmpty() || findSequence < 1) return error(message, QStringLiteral("invalid-argument"));
+      const int total = tab.url.section('/', -1).count(text, Qt::CaseInsensitive);
+      if (!message.value(QStringLiteral("again")).toBool() || text != tab.findText) tab.findCurrent = total ? 1 : 0;
+      else if (total) tab.findCurrent = message.value(QStringLiteral("backwards")).toBool()
+                                            ? (tab.findCurrent + total - 2) % total + 1 : tab.findCurrent % total + 1;
+      tab.findText = text;
+      ack(message, tabId);
+      send({{"type", "find-result"}, {"tabId", tabId}, {"documentId", tab.documentId}, {"findSequence", findSequence},
+            {"current", tab.findCurrent}, {"total", total}, {"found", total > 0}});
+    } else if (type == QLatin1String("find_clear")) {
+      tabs_[tabId].findText.clear();
+      ack(message, tabId);
+    } else if (type == QLatin1String("network_response") &&
+               qEnvironmentVariable("DNG_TEST_INPUT") == QLatin1String("1")) {
+      if (message.value("networkId").toString().endsWith(QLatin1Char('f')))
+        return error(message, QStringLiteral("stale-document"));
+      ack(message, tabId);
+    } else if (type == QLatin1String("permission_response")) {
+      // Requests come from the test (GeckoSessionTestAccess::receive); every
+      // well-formed answer is acknowledged with what it decided.
+      const QString permissionId = message.value(QStringLiteral("permissionId")).toString();
+      if (permissionId.size() != 32 || !message.value(QStringLiteral("grant")).isBool() ||
+          !message.value(QStringLiteral("remember")).isBool())
+        return error(message, QStringLiteral("invalid-argument"));
+      send({{"type", "ack"}, {"command", "permission_response"}, {"requestId", message.value("requestId")},
+            {"tabId", tabId}, {"granted", message.value(QStringLiteral("grant")).toBool()},
+            {"remembered", message.value(QStringLiteral("remember")).toBool()}});
+    } else if (type == QLatin1String("test_context_menu") && qEnvironmentVariable("DNG_TEST_INPUT") == QLatin1String("1")) {
+      // Tests only: the host's right-click report for this tab, any field
+      // replaced or added (another tab, a stale document, a bad payload).
+      QJsonObject report{{"type", "context-menu"}, {"tabId", tabId}, {"documentId", tabs_.value(tabId).documentId},
+                         {"kind", "page"}, {"linkUrl", ""}, {"linkText", ""}, {"selectionText", ""}, {"x", 10}, {"y", 10}};
+      const QJsonObject fields = message.value(QStringLiteral("event")).toObject();
+      for (auto it = fields.begin(); it != fields.end(); ++it) report.insert(it.key(), it.value());
+      ack(message, tabId);
+      send(report);
+    } else if (type == QLatin1String("fill_login")) {
+      if (qEnvironmentVariable("DNG_FAKE_NO_LOGIN_FILL") == QLatin1String("1"))
+        return error(message, QStringLiteral("unknown-command"));
+      static const QSet<QString> allowed{QStringLiteral("type"), QStringLiteral("protocol"), QStringLiteral("requestId"),
+                                         QStringLiteral("sessionId"), QStringLiteral("commandSequence"), QStringLiteral("tabId"),
+                                         QStringLiteral("documentId"), QStringLiteral("origin"), QStringLiteral("username"),
+                                         QStringLiteral("password")};
+      if (message.size() != allowed.size()) return error(message, QStringLiteral("invalid-argument"));
+      for (auto it = message.begin(); it != message.end(); ++it)
+        if (!allowed.contains(it.key())) return error(message, QStringLiteral("invalid-argument"));
+      Tab &tab = tabs_[tabId];
+      if (tab.crashed) return error(message, QStringLiteral("recovery-required"));
+      const QString docId = message.value(QStringLiteral("documentId")).toString();
+      const QString origin = message.value(QStringLiteral("origin")).toString();
+      const QString username = message.value(QStringLiteral("username")).toString();
+      const QString password = message.value(QStringLiteral("password")).toString();
+      const QUrl originUrl(origin, QUrl::StrictMode);
+      const bool validOrigin = !origin.isEmpty() && originUrl.isValid() && originUrl.scheme() == QLatin1String("https") &&
+          !originUrl.host().isEmpty() && originUrl.userInfo().isEmpty() &&
+          (originUrl.path().isEmpty() || originUrl.path() == QLatin1String("/")) &&
+          !originUrl.hasQuery() && !originUrl.hasFragment();
+      if (docId.isEmpty() || !validOrigin || username.isEmpty() || username.size() > 1024 ||
+          password.isEmpty() || password.size() > 4096)
+        return error(message, QStringLiteral("invalid-argument"));
+      if (tabId != active_ || docId != tab.documentId || !tab.url.startsWith(origin + QLatin1Char('/')))
+        return error(message, QStringLiteral("stale-document"));
+      if (tab.url.endsWith(QLatin1String("/no-login-form")))
+        return error(message, QStringLiteral("login-form-not-found"));
+      tab.typed = QStringList{QStringLiteral("filled:") + origin};
+      sendState(tab);
+      send({{"type", "ack"}, {"command", "fill_login"}, {"requestId", message.value("requestId")},
+            {"tabId", tabId}, {"data", QJsonObject{{"documentId", tab.documentId}, {"filled", true}}}});
     } else if (type == QLatin1String("cancel_request")) {
       send({{"type", "ack"}, {"command", "cancel_request"}, {"requestId", message.value("requestId")}, {"cancelled", false}});
     } else if (type == QLatin1String("shutdown")) {
@@ -376,7 +500,12 @@ class FakeHost : public QObject {
         }
       }
       ack(message);
-      QCoreApplication::exit(0);
+      // Tests (M3-B8 v12): a host that exits abnormally after acknowledging
+      // the guarded shutdown, as a real host crashing while it exits.
+      bool abnormal = false;
+      for (const Tab &tab : std::as_const(tabs_))
+        if (QUrl(tab.url).path() == QLatin1String("/exit-abnormally-after-shutdown")) abnormal = true;
+      QCoreApplication::exit(abnormal ? 3 : 0);
     } else {
       error(message, QStringLiteral("unknown-command"));
     }

@@ -7,6 +7,7 @@
 #include <QRegion>
 #include <QStyle>
 #include "core/browser_icons.h"
+#include "tab_appearance.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 
@@ -87,13 +88,18 @@ void FindBarWidget::setupUi() {
 }
 
 void FindBarWidget::applyStyle(bool force) {
-  const bool dark = palette().color(QPalette::Window).lightness() < 128;
+  const bool dark = !tabsUseLightTheme();  // the application's theme (style sheets pin widget palettes)
+  QColor accentCol = qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+                         ? QGuiApplication::palette().color(QPalette::Highlight)
+                         : QColor();
+  if (!accentCol.isValid()) accentCol = dark ? QColor(QStringLiteral("#8ab4f8")) : QColor(QStringLiteral("#1873d1"));
   // setStyleSheet() repolishes and sends PaletteChange back to changeEvent():
   // restyle only when the theme actually flipped, never from inside a restyle.
-  if (applyingStyle_ || (!force && styled_ && dark == styledDark_)) return;
+  if (applyingStyle_ || (!force && styled_ && dark == styledDark_ && accentCol.rgba() == styledAccent_)) return;
   applyingStyle_ = true;
   styled_ = true;
   styledDark_ = dark;
+  styledAccent_ = accentCol.rgba();
   const QString background = dark ? QStringLiteral("#20252d") : QStringLiteral("#ffffff");
   const QString border = dark ? QStringLiteral("#3b4654") : QStringLiteral("#cbd5e1");
   const QString fieldBackground = dark ? QStringLiteral("#151a21") : QStringLiteral("#f6f8fb");
@@ -102,7 +108,7 @@ void FindBarWidget::applyStyle(bool force) {
   const QString secondary = dark ? QStringLiteral("#aeb9c7") : QStringLiteral("#526274");
   const QString hover = dark ? QStringLiteral("#303945") : QStringLiteral("#e8eef5");
   const QString pressed = dark ? QStringLiteral("#3a4654") : QStringLiteral("#dbe5ef");
-  const QString accent = dark ? QStringLiteral("#8ab4f8") : QStringLiteral("#1873d1");
+  const QString accent = accentCol.name(QColor::HexRgb);
   const QString disabled = dark ? QStringLiteral("#5b6676") : QStringLiteral("#a7b2bf");
 
   // Theme-tinted icons: the shared toolbar set is drawn for the dark chrome.
@@ -187,7 +193,7 @@ void FindBarWidget::updateNavigationState() {
 }
 
 void FindBarWidget::updateNativeMask() {
-  // Over a WebKit page the bar is a native X window, which is rectangular:
+  // Over a Gecko page the bar is a native X window, which is rectangular:
   // without a shape its corners would show the window background instead of
   // the page. Qt paints alien widgets' rounded corners itself.
   if (!internalWinId()) {

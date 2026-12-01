@@ -4,10 +4,10 @@
 // every engine. The hover card (and anything else showing tab resources)
 // reads TabResourceSnapshot; engines only supply, through the shared
 // TabLifecycleAdapter, which OS process renders a tab's page
-// (TabLifecycleAdapter::rendererProcessId): Chromium's renderer pid, or the
-// WebKit web process registered by DaliNira's web process extension.
+// (TabLifecycleAdapter::rendererProcessId): the tab's Gecko content process,
+// as the Gecko host reports it.
 //
-// Memory attribution. Neither engine can split one content process's memory
+// Memory attribution. Gecko cannot split one content process's memory
 // between the pages it hosts, so a tab gets a memory figure only when that is
 // honest:
 //  * Dedicated: the tab is the only open tab in its content process. The
@@ -22,8 +22,8 @@
 //  like an awake one: freezing mainly stops activity, not memory.
 //  * Unavailable: no content process is known (starting, or not reported).
 // CPU is reported only for Dedicated tabs (the renderer's CPU time is then the
-// tab's). GPU work is not attributed: Chromium does it in a GPU process shared
-// by all tabs, and WebKit splits it between web and UI processes.
+// tab's). GPU work is not attributed: Gecko does it in processes shared by
+// all tabs.
 
 #include <QHash>
 #include <QString>
@@ -46,7 +46,7 @@ enum class TabActivity {
   Sleeping,    // discarded (full sleep): content process resources released
 };
 
-enum class TabMemoryAttribution { Unavailable, Dedicated, Shared, Released };
+enum class TabMemoryAttribution { Unavailable, Loading, Dedicated, Shared, Released };
 
 struct ProcessUsage {
   bool valid = false;
@@ -98,7 +98,7 @@ class TabResourceModel {
   void noteAboutToSleep(const QUuid &id, const QVector<TabResourceInput> &tabs);
 
   // Every web tab of the application, from the shared tab registry and memory
-  // saver; the same path for Chromium and WebKit tabs.
+  // saver.
   static QVector<TabResourceInput> inputs(const TabManager &manager);
   // /proc/<pid>/smaps_rollup and /proc/<pid>/stat.
   static ProcessUsage readProcessUsage(qint64 pid);
@@ -111,6 +111,7 @@ class TabResourceModel {
   };
   ProcessReader reader_;
   Clock clock_;
+  QHash<QUuid, qint64> missingSince_;
   QHash<qint64, CpuSample> cpuSamples_;
   QHash<QUuid, qint64> lastDedicatedBytes_;
 };

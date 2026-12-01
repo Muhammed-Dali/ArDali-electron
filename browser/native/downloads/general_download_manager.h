@@ -39,7 +39,7 @@ struct GeneralDownloadRequest {
   bool allowParallel = true;
   bool allowWorkStealing = true;
   bool overwriteExisting = false;
-  dalinira::engine::EngineType sourceEngine = dalinira::engine::EngineType::Chromium;
+  dalinira::engine::EngineType sourceEngine = dalinira::engine::EngineType::Gecko;
   uint64_t sourceTabId = 0;
   QUrl pageUrl;
   QUrl originalUrl;
@@ -66,7 +66,7 @@ struct GeneralDownloadJob {
   QByteArray lastModified;
   QDateTime createdAt;
   QDateTime updatedAt;
-  dalinira::engine::EngineType sourceEngine = dalinira::engine::EngineType::Chromium;
+  dalinira::engine::EngineType sourceEngine = dalinira::engine::EngineType::Gecko;
 };
 
 class GeneralDownloadManager final : public QObject {
@@ -112,6 +112,12 @@ signals:
   int indexOf(const QUuid &id) const;
   void begin(const QUuid &id);
   void scheduleQueue();
+  // The task's own manager and cookie jar when its source context gave
+  // cookies (see the .cpp), else the shared one.
+  QNetworkAccessManager *networkFor(Task *task);
+  // Follows a cookie-carrying download's redirects one hop at a time (see the
+  // .cpp), then probes the final URL.
+  void resolveRedirects(Task *task, int hopsLeft);
   void startHeadProbe(Task *task);
   void startRangeProbe(Task *task);
   void finishProbe(Task *task, bool rangeSupported, qint64 totalBytes,

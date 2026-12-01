@@ -109,7 +109,11 @@ void BookmarkBarReorder::startDrag(int index) {
     drag->setHotSpot(item.handle->mapTo(item.widget, pressPos_));
   }
   const QPointer<QWidget> handle = item.handle;
+  const QPointer<BookmarkBarReorder> self(this);
+  emit dragActiveChanged(true);
   drag->exec(Qt::MoveAction);
+  if (!self) return;
+  emit dragActiveChanged(false);
   // The release went to the drag; leave the button unpressed and unclicked.
   if (auto *button = qobject_cast<QToolButton *>(handle.data())) button->setDown(false);
   pressedHandle_ = nullptr;

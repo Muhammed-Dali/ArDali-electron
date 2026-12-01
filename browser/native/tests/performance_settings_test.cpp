@@ -16,7 +16,6 @@
 #include <QRadioButton>
 #include <QSettings>
 #include <QTemporaryDir>
-#include <QWebEngineProfile>
 #include <cassert>
 
 using namespace dalinira;

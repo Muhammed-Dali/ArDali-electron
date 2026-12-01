@@ -18,6 +18,13 @@ enum class DefaultBrowserResult {
   Failed
 };
 
+enum class DefaultBrowserStatus {
+  Default,
+  NotDefault,
+  Unsupported,
+  Error
+};
+
 class IDefaultBrowserIntegration {
  public:
   virtual ~IDefaultBrowserIntegration() = default;
@@ -34,6 +41,7 @@ class SystemDefaultBrowserIntegration final : public QObject,
   explicit SystemDefaultBrowserIntegration(QObject *parent = nullptr);
 
   bool isSupported() const override;
+  void checkDefaultBrowser(std::function<void(DefaultBrowserStatus)> completion);
   void requestDefaultBrowser(
       std::function<void(DefaultBrowserResult)> completion) override;
 

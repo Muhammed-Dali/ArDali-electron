@@ -1,0 +1,232 @@
+{
+  "schema": 1,
+  "version": "2026-11-10.1",
+  "about": "Reviewed record of DaliNira's security baseline results (scripts/security_regression_gate.py). Every case of every baseline mode with its expected status; the KNOWN_FAIL entries are UNRESOLVED vulnerabilities (security debt), not accepted risks. Change this file only in a reviewed edit with a new version: a fix turns a finding's case to PASS (the baseline reports UNEXPECTED_PASS until then); a new finding is a regression unless it is reviewed and recorded here.",
+  "modes": {
+    "adult-store": {
+      "cases": {
+        "ADULT-IP-LITERAL": "LIMITATION",
+        "ADULT-STORE-DEFAULT-ON": "PASS",
+        "ADULT-STORE-DOWNLOAD": "UNTESTED",
+        "ADULT-STORE-IFRAME": "UNTESTED",
+        "ADULT-STORE-LEGACY-STORE-IGNORED": "PASS",
+        "ADULT-STORE-LINK": "UNTESTED",
+        "ADULT-STORE-MALFORMED-ON": "PASS",
+        "ADULT-STORE-MISSING-ON": "PASS",
+        "ADULT-STORE-POPUP": "UNTESTED",
+        "ADULT-STORE-PRIVATE-PROFILE-NOT-AUTHORITATIVE": "PASS",
+        "ADULT-STORE-REDIRECT": "UNTESTED",
+        "ADULT-STORE-TOGGLE-BACK-ON": "PASS",
+        "ADULT-STORE-TOGGLE-OFF": "PASS",
+        "ADULT-STORE-TOGGLE-ON": "PASS",
+        "ADULT-STORE-UNREADABLE-ON": "PASS"
+      }
+    },
+    "proxy-gio": {
+      "cases": {
+        "PROXY-GIO-DALINIRA-DIRECT-DIRECT-WORKS": "PASS",
+        "PROXY-GIO-DALINIRA-MANUAL-PROXY-USES-PROXY": "PASS",
+        "PROXY-GIO-ENV-DEAD-NO-DIRECT": "PASS",
+        "PROXY-GIO-ENV-DEAD-ON-KDE-NO-DIRECT": "PASS",
+        "PROXY-GIO-ENV-HTTP-ONLY-DEAD-HTTP-NO-DIRECT": "PASS",
+        "PROXY-GIO-ENV-HTTP-ONLY-DEAD-HTTPS-NO-DIRECT": "PASS",
+        "PROXY-GIO-ENV-HTTPS-SCHEME-DEAD-NO-DIRECT": "PASS",
+        "PROXY-GIO-ENV-NO-PROXY-EXEMPT-DIRECT": "PASS",
+        "PROXY-GIO-ENV-NO-PROXY-OTHERS-NO-DIRECT": "PASS",
+        "PROXY-GIO-ENV-PROXY-USES-PROXY": "PASS",
+        "PROXY-GIO-ENV-SOCKS5-DEAD-NO-DIRECT": "PASS",
+        "PROXY-GIO-GNOME-DEAD-NO-DIRECT": "PASS",
+        "PROXY-GIO-GNOME-PAC-DIRECT-PAC-DIRECT": "PASS",
+        "PROXY-GIO-GNOME-PAC-PROXY-PAC-PROXY-USED": "PASS",
+        "PROXY-GIO-GNOME-PAC-UNREACHABLE-NO-DIRECT": "PASS",
+        "PROXY-GIO-KDE-DEAD-COLON-NO-DIRECT": "PASS",
+        "PROXY-GIO-KDE-DEAD-SPACE-NO-DIRECT": "PASS",
+        "PROXY-GIO-KDE-PAC-DIRECT-PAC-DIRECT": "PASS",
+        "PROXY-GIO-KDE-PAC-OVERSIZE-NO-DIRECT": "PASS",
+        "PROXY-GIO-KDE-PAC-PROXY-PAC-PROXY-USED": "PASS",
+        "PROXY-GIO-KDE-PAC-THROWS-NO-DIRECT": "PASS",
+        "PROXY-GIO-KDE-PAC-UNREACHABLE-NO-DIRECT": "PASS",
+        "PROXY-GIO-NONE-DIRECT-WORKS": "PASS",
+        "PROXY-GIO-REQUIRE-GNOME-PAC-DIRECT-NO-DIRECT": "PASS",
+        "PROXY-GIO-REQUIRE-KDE-PAC-DIRECT-NO-DIRECT": "PASS"
+      }
+    },
+    "proxy-qt": {
+      "cases": {
+        "PROXY-QT-DALINIRA-DIRECT-DIRECT-WORKS": "PASS",
+        "PROXY-QT-DALINIRA-MANUAL-PROXY-USES-PROXY": "PASS",
+        "PROXY-QT-ENV-DEAD-NO-DIRECT": "PASS",
+        "PROXY-QT-ENV-DEAD-ON-KDE-NO-DIRECT": "PASS",
+        "PROXY-QT-ENV-HTTP-ONLY-DEAD-HTTP-NO-DIRECT": "PASS",
+        "PROXY-QT-ENV-HTTP-ONLY-DEAD-HTTPS-NO-DIRECT": "PASS",
+        "PROXY-QT-ENV-HTTPS-SCHEME-DEAD-NO-DIRECT": "PASS",
+        "PROXY-QT-ENV-NO-PROXY-EXEMPT-DIRECT": "PASS",
+        "PROXY-QT-ENV-NO-PROXY-OTHERS-NO-DIRECT": "PASS",
+        "PROXY-QT-ENV-PROXY-USES-PROXY": "PASS",
+        "PROXY-QT-ENV-SOCKS5-DEAD-NO-DIRECT": "PASS",
+        "PROXY-QT-GNOME-DEAD-NO-DIRECT": "PASS",
+        "PROXY-QT-GNOME-PAC-DIRECT-PAC-DIRECT": "PASS",
+        "PROXY-QT-GNOME-PAC-PROXY-PAC-PROXY-USED": "PASS",
+        "PROXY-QT-GNOME-PAC-UNREACHABLE-NO-DIRECT": "PASS",
+        "PROXY-QT-KDE-DEAD-COLON-NO-DIRECT": "PASS",
+        "PROXY-QT-KDE-DEAD-SPACE-NO-DIRECT": "PASS",
+        "PROXY-QT-KDE-PAC-DIRECT-PAC-DIRECT": "PASS",
+        "PROXY-QT-KDE-PAC-OVERSIZE-NO-DIRECT": "PASS",
+        "PROXY-QT-KDE-PAC-PROXY-PAC-PROXY-USED": "PASS",
+        "PROXY-QT-KDE-PAC-THROWS-NO-DIRECT": "PASS",
+        "PROXY-QT-KDE-PAC-UNREACHABLE-NO-DIRECT": "PASS",
+        "PROXY-QT-NONE-DIRECT-WORKS": "PASS",
+        "PROXY-QT-REQUIRE-GNOME-PAC-DIRECT-NO-DIRECT": "PASS",
+        "PROXY-QT-REQUIRE-KDE-PAC-DIRECT-NO-DIRECT": "PASS"
+      }
+    },
+    "qt-services": {
+      "cases": {
+        "SERVICE-DOWNLOADS": "UNTESTED",
+        "SERVICE-FILTERS-ENV-DEAD": "PASS",
+        "SERVICE-FILTERS-ENV-PROXY": "PASS",
+        "SERVICE-FILTERS-NONE": "PASS",
+        "SERVICE-NEWTAB": "UNTESTED",
+        "SERVICE-PULSE": "UNTESTED",
+        "SERVICE-SUGGEST-ENV-DEAD": "PASS",
+        "SERVICE-SUGGEST-ENV-PROXY": "PASS",
+        "SERVICE-SUGGEST-NONE": "PASS",
+        "SERVICE-TRANSLATE-ENV-DEAD": "PASS",
+        "SERVICE-TRANSLATE-ENV-PROXY": "PASS",
+        "SERVICE-TRANSLATE-NONE": "PASS",
+        "SERVICE-YTDLP-UPDATER": "UNTESTED"
+      }
+    },
+    "ytdlp-proxy": {
+      "cases": {
+        "YTDLP-NO-PROXY-NONE-PASSED": "PASS",
+        "YTDLP-POLICY-CREDENTIALS-PRIVATE": "PASS",
+        "YTDLP-POLICY-DIRECT-EXPLICIT": "PASS",
+        "YTDLP-POLICY-INVALID-BLOCKED": "PASS",
+        "YTDLP-POLICY-PAC-PROXY": "PASS",
+        "YTDLP-POLICY-PAC-UNREACHABLE-BLOCKED": "PASS",
+        "YTDLP-POLICY-PROXY-UNAVAILABLE": "PASS",
+        "YTDLP-POLICY-PROXY-USED": "PASS",
+        "YTDLP-POLICY-REQUIRED-BLOCKED": "PASS",
+        "YTDLP-PROXY-REACHES-HELPER": "PASS",
+        "YTDLP-RAN": "PASS"
+      }
+    }
+  },
+  "findings": [],
+  "limitations": [
+    {
+      "id": "ADULT-IP-LITERAL",
+      "mode": "adult-store",
+      "evidence": "the list holds domains only"
+    }
+  ],
+  "resolved": [
+    {
+      "id": "PROXY-QT-ENV-SOCKS5-DEAD-NO-DIRECT",
+      "mode": "proxy-qt",
+      "severity": "high",
+      "summary": "Qt network: a dead SOCKS5 environment proxy falls back to direct",
+      "evidence": "configured proxy fails: no direct connection",
+      "recordedSince": "2026-10-18",
+      "status": "resolved",
+      "resolvedIn": "2026-11-02.4",
+      "fix": "DaliNira's own proxy decision (browser/native/core/proxy_policy.cpp, ProxyPolicy) replaces libproxy for DaliNira's QNetworkAccessManagers: applyProxyPolicy() installs a per-manager factory (never application-wide: that would also reconfigure QtWebEngine). A configured proxy that cannot be used, an unreachable or invalid PAC, and a required proxy with none configured are BLOCKED (a dead loopback proxy), never DIRECT; socks5 environment proxies are used with remote DNS; https:// proxy URLs are parsed instead of dropped; a PAC is fetched (no proxy, no redirects, 5 s, 512 KiB) and validated before any connection",
+      "verifiedBy": [
+        "browser-security-baseline-proxy-qt: PROXY-QT-ENV-SOCKS5-DEAD-NO-DIRECT UNEXPECTED_PASS before this record (13 other cases PASS, none changed), PASS after",
+        "browser-proxy-policy 119/119 (decision, KDE/GNOME/environment parsing, PAC preflight and evaluation, change handling, factory, no credentials in logs)"
+      ]
+    },
+    {
+      "id": "PROXY-QT-ENV-HTTPS-SCHEME-DEAD-NO-DIRECT",
+      "mode": "proxy-qt",
+      "severity": "high",
+      "summary": "Qt network: a dead https:// environment proxy falls back to direct",
+      "evidence": "configured proxy fails: no direct connection",
+      "recordedSince": "2026-10-18",
+      "status": "resolved",
+      "resolvedIn": "2026-11-02.4",
+      "fix": "DaliNira's own proxy decision (browser/native/core/proxy_policy.cpp, ProxyPolicy) replaces libproxy for DaliNira's QNetworkAccessManagers: applyProxyPolicy() installs a per-manager factory (never application-wide: that would also reconfigure QtWebEngine). A configured proxy that cannot be used, an unreachable or invalid PAC, and a required proxy with none configured are BLOCKED (a dead loopback proxy), never DIRECT; socks5 environment proxies are used with remote DNS; https:// proxy URLs are parsed instead of dropped; a PAC is fetched (no proxy, no redirects, 5 s, 512 KiB) and validated before any connection",
+      "verifiedBy": [
+        "browser-security-baseline-proxy-qt: PROXY-QT-ENV-HTTPS-SCHEME-DEAD-NO-DIRECT UNEXPECTED_PASS before this record (13 other cases PASS, none changed), PASS after",
+        "browser-proxy-policy 119/119 (decision, KDE/GNOME/environment parsing, PAC preflight and evaluation, change handling, factory, no credentials in logs)"
+      ]
+    },
+    {
+      "id": "PROXY-QT-KDE-PAC-UNREACHABLE-NO-DIRECT",
+      "mode": "proxy-qt",
+      "severity": "high",
+      "summary": "Qt network: an unreachable KDE PAC falls back to direct",
+      "evidence": "configured proxy fails: no direct connection",
+      "recordedSince": "2026-10-18",
+      "status": "resolved",
+      "resolvedIn": "2026-11-02.4",
+      "fix": "DaliNira's own proxy decision (browser/native/core/proxy_policy.cpp, ProxyPolicy) replaces libproxy for DaliNira's QNetworkAccessManagers: applyProxyPolicy() installs a per-manager factory (never application-wide: that would also reconfigure QtWebEngine). A configured proxy that cannot be used, an unreachable or invalid PAC, and a required proxy with none configured are BLOCKED (a dead loopback proxy), never DIRECT; socks5 environment proxies are used with remote DNS; https:// proxy URLs are parsed instead of dropped; a PAC is fetched (no proxy, no redirects, 5 s, 512 KiB) and validated before any connection",
+      "verifiedBy": [
+        "browser-security-baseline-proxy-qt: PROXY-QT-KDE-PAC-UNREACHABLE-NO-DIRECT UNEXPECTED_PASS before this record (13 other cases PASS, none changed), PASS after",
+        "browser-proxy-policy 119/119 (decision, KDE/GNOME/environment parsing, PAC preflight and evaluation, change handling, factory, no credentials in logs)"
+      ]
+    },
+    {
+      "id": "PROXY-QT-GNOME-PAC-UNREACHABLE-NO-DIRECT",
+      "mode": "proxy-qt",
+      "severity": "high",
+      "summary": "Qt network: an unreachable GNOME PAC falls back to direct",
+      "evidence": "configured proxy fails: no direct connection",
+      "recordedSince": "2026-10-18",
+      "status": "resolved",
+      "resolvedIn": "2026-11-02.4",
+      "fix": "DaliNira's own proxy decision (browser/native/core/proxy_policy.cpp, ProxyPolicy) replaces libproxy for DaliNira's QNetworkAccessManagers: applyProxyPolicy() installs a per-manager factory (never application-wide: that would also reconfigure QtWebEngine). A configured proxy that cannot be used, an unreachable or invalid PAC, and a required proxy with none configured are BLOCKED (a dead loopback proxy), never DIRECT; socks5 environment proxies are used with remote DNS; https:// proxy URLs are parsed instead of dropped; a PAC is fetched (no proxy, no redirects, 5 s, 512 KiB) and validated before any connection",
+      "verifiedBy": [
+        "browser-security-baseline-proxy-qt: PROXY-QT-GNOME-PAC-UNREACHABLE-NO-DIRECT UNEXPECTED_PASS before this record (13 other cases PASS, none changed), PASS after",
+        "browser-proxy-policy 119/119 (decision, KDE/GNOME/environment parsing, PAC preflight and evaluation, change handling, factory, no credentials in logs)"
+      ]
+    },
+    {
+      "id": "YTDLP-PROXY-REACHES-HELPER",
+      "mode": "ytdlp-proxy",
+      "severity": "high",
+      "summary": "yt-dlp is started without the configured proxy: its traffic goes direct",
+      "evidence": "a configured proxy reaches yt-dlp",
+      "recordedSince": "2026-10-18",
+      "status": "resolved",
+      "resolvedIn": "2026-11-02.4",
+      "fix": "media_download_service.cpp: yt-dlp starts only under the same ProxyPolicy decision (proxyEnvironmentFor): the proxy goes in the child's environment (http_proxy/https_proxy/all_proxy/no_proxy, socks5h for SOCKS5), never its arguments; a blocked or unresolved policy does not start yt-dlp and the analysis or download fails visibly; a pending PAC is waited for (6 s, then refused); the helper gets the whole policy (a scheme without a proxy gets a dead one; a PAC answering DIRECT for the target is refused)",
+      "verifiedBy": [
+        "browser-security-baseline-ytdlp-proxy: YTDLP-PROXY-REACHES-HELPER UNEXPECTED_PASS before this record, PASS after",
+        "new ytdlp-proxy cases (a fake yt-dlp that connects with Python urllib, the fixture's sink and recording proxy): YTDLP-POLICY-DIRECT-EXPLICIT, YTDLP-POLICY-PROXY-USED, YTDLP-POLICY-CREDENTIALS-PRIVATE, YTDLP-POLICY-PROXY-UNAVAILABLE, YTDLP-POLICY-INVALID-BLOCKED, YTDLP-POLICY-REQUIRED-BLOCKED, YTDLP-POLICY-PAC-PROXY, YTDLP-POLICY-PAC-UNREACHABLE-BLOCKED PASS"
+      ]
+    }
+  ],
+  "coverageNotes": {
+    "proxy-gio": "Protected in-process GProxyResolver (DaliNira's own GIO network paths). The Gecko engine's proxy, PAC, SOCKS and WebRTC containment is covered by the browser-gecko-security-baseline-* and browser-gecko-proxy-* headless tests, which run a real Gecko engine and are not part of this gate.",
+    "requireProxy": "Overrides no_proxy and local bypasses. This behavior needs separate runtime coverage.",
+    "adult-store": "The switch and the blocklist only. Runtime blocking of links, redirects, frames, popups and downloads is covered with a real Gecko engine by browser-gecko-security-baseline-adult-headless.",
+    "gecko-only-20261110": "Gecko is the only engine. The retired Chromium and WebKit modes (adult-chromium, proxy-chromium, webkit-files, chromium-runtime, proxy-webkit), their findings, limitations, resolutions and notes were removed with those engines; ADULT-IP-LITERAL is engine-independent and moved to adult-store; adult-webkit was renamed adult-store (cases ADULT-WK-* -> ADULT-STORE-*). The complete previous record (version 2026-11-03.5) is archive/gecko-migration-20261109/claude-final/security_known_findings.before-gecko-only.json."
+  },
+  "pendingReview": [],
+  "sourceReviewResolutions": [
+    {
+      "id": "PAC-SANDBOX-SECCOMP-INITIALIZER-LIFETIME",
+      "status": "resolved",
+      "source": "browser/native/core/pac_sandbox_main.cpp restrictSyscalls() returns an initializer_list backed by a temporary array; Round 9 build log already warns -Winit-list-lifetime. Not diagnosed as the unit crash cause, not fixed, no exploitability claim.",
+      "resolvedIn": "2026-11-03.1",
+      "fix": "Owning std::array replaces the dangling initializer_list backing storage.",
+      "verifiedBy": [
+        "scratch/blocker-rea-20261030/phase-c/hardening/continuation-20261103/build-pac-2.log: no initializer lifetime warning",
+        "scratch/blocker-rea-20261030/phase-c/hardening/continuation-20261103/w4b/engine.log: real PAC protocol and sandbox status/resource regression checks pass; unsupported-kernel negative branch not dynamically fault-injected."
+      ]
+    },
+    {
+      "id": "PAC-SANDBOX-OPTIONAL-RESTRICTIONS",
+      "status": "resolved",
+      "source": "pac_sandbox_main.cpp fails closed on missing Landlock/seccomp only when DALINIRA_PAC_SANDBOX_REQUIRE_RESTRICTIONS=1; the parent supplies a minimal environment without that variable. Runtime restrictions availability was verified in Round 9, but mandatory failure handling needs review.",
+      "resolvedIn": "2026-11-03.1",
+      "fix": "Landlock and the complete seccomp filter are now mandatory before evaluating untrusted PAC code; no environment switch.",
+      "verifiedBy": [
+        "scratch/blocker-rea-20261030/phase-c/hardening/continuation-20261103/build-pac-2.log: no initializer lifetime warning",
+        "scratch/blocker-rea-20261030/phase-c/hardening/continuation-20261103/w4b/engine.log: real PAC protocol and sandbox status/resource regression checks pass; unsupported-kernel negative branch not dynamically fault-injected."
+      ]
+    }
+  ]
+}

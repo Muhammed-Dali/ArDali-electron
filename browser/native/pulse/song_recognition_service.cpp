@@ -1,4 +1,5 @@
 #include "song_recognition_service.h"
+#include "core/proxy_policy.h"
 
 #include "security_utils.h"
 
@@ -40,6 +41,7 @@ SongRecognitionService::SongRecognitionService(SongFinderSettings *settings, QOb
   captureService_ = new AudioCaptureService(this);
   deviceManager_ = new AudioDeviceManager(this);
   networkManager_ = new QNetworkAccessManager(this);
+  dalinira::network::applyProxyPolicy(networkManager_);
 
   recognitionTimer_ = new QTimer(this);
   recognitionTimer_->setInterval(settings_->requestIntervalSecs() * 1000);
@@ -204,7 +206,7 @@ void SongRecognitionService::clearWebContextMetadata() {
   webContextUpdatedAt_ = 0;
 }
 
-bool SongRecognitionService::startListening(const QString &requestedDeviceId) {
+bool SongRecognitionService::startListening(const QString &requestedDeviceId, bool allowWebMetadata) {
   deviceManager_->startMonitoring();
   if (cachedDevices_.isEmpty()) refreshDevices();
 
@@ -220,6 +222,7 @@ bool SongRecognitionService::startListening(const QString &requestedDeviceId) {
   const bool isAuto = (targetDeviceId.isEmpty() || targetDeviceId == QStringLiteral("auto") || targetDeviceId.startsWith(QStringLiteral("auto:")));
 
   ++currentSessionId_;
+  allowWebMetadata_ = allowWebMetadata;
   sessionStartedAt_ = QDateTime::currentMSecsSinceEpoch();
   dismissActiveResult();
   clearWebContextMetadata();
@@ -502,7 +505,7 @@ void SongRecognitionService::handleShazamResponse(const QByteArray &data, int st
 
     // Strict Web tab metadata fallback validation
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (settings_->webMetadataFallback() &&
+    if (allowWebMetadata_ && settings_->webMetadataFallback() &&
         consecutiveNoMatch_ >= 3 &&
         (webContextUpdatedAt_ >= sessionStartedAt_) &&
         (now - webContextUpdatedAt_ < kWebContextTtlMs) &&

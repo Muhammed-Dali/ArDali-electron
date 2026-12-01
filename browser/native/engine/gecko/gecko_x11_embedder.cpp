@@ -1,6 +1,7 @@
 #include "engine/gecko/gecko_x11_embedder.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QLoggingCategory>
@@ -33,11 +34,11 @@ QString hexWindow(xcb_window_t window) {
 
 }  // namespace
 
-GeckoX11Embedder::GeckoX11Embedder(QObject *parent) : QObject(parent) {
+GeckoX11Embedder::GeckoX11Embedder(QObject *parent) : GeckoPresentationBackend(parent) {
   // Other platforms (offscreen, Wayland) may still answer the X11 interface,
   // without a connection.
   auto *x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
-  if (x11 && x11->connection()) {
+  if (QGuiApplication::platformName() == QLatin1String("xcb") && x11 && x11->connection()) {
     conn_ = x11->connection();
     root_ = xcb_setup_roots_iterator(xcb_get_setup(conn_)).data->root;
   }
@@ -48,6 +49,12 @@ GeckoX11Embedder::~GeckoX11Embedder() {
   if (QCoreApplication::instance()) {
     QCoreApplication::instance()->removeNativeEventFilter(this);
   }
+}
+
+QWidget *GeckoX11Embedder::attach(qint64 pid, const QString &tag, QWidget *parent, QString *why) {
+  const auto found = findHostWindow(pid, tag, why);
+  if (!found) return nullptr;
+  return embed(*found, parent);
 }
 
 bool GeckoX11Embedder::isUsable(QString *why) const {
@@ -89,16 +96,17 @@ QList<xcb_window_t> GeckoX11Embedder::clientList() const {
 }
 
 QList<xcb_window_t> GeckoX11Embedder::topLevelCandidates() const {
-  if (hasWindowManager()) {
-    return clientList();
-  }
-  // Without a window manager every top-level is a direct child of the root.
-  QList<xcb_window_t> windows;
+  // Managed windows may live under WM frames. A display awaiting adoption
+  // is deliberately never mapped, so a WM will not list it as a client.
+  // Include root children too; identity, uniqueness and server PID checks
+  // below apply equally to these candidates. Discovery must not require
+  // briefly displaying the host as a standalone desktop window.
+  QList<xcb_window_t> windows = hasWindowManager() ? clientList() : QList<xcb_window_t>{};
   auto tree = reply(xcb_query_tree_reply(conn_, xcb_query_tree(conn_, root_), nullptr));
   if (tree) {
     const xcb_window_t *children = xcb_query_tree_children(tree.get());
     for (int i = 0; i < xcb_query_tree_children_length(tree.get()); ++i) {
-      windows.append(children[i]);
+      if (!windows.contains(children[i])) windows.append(children[i]);
     }
   }
   return windows;
@@ -188,6 +196,12 @@ QWidget *GeckoX11Embedder::embed(const HostWindow &host, QWidget *parent) {
   foreign->setObjectName(QStringLiteral("gecko-host-window"));
   QWidget *container = QWidget::createWindowContainer(foreign, parent);
   container->setObjectName(QStringLiteral("gecko-container"));
+  container_ = container;
+  reassertedFor_ = {};
+  reasserts_ = 0;
+  reassertPending_ = false;
+  geometryRefused_ = false;
+  correctionLanded_.invalidate();
   container->setFocusPolicy(Qt::StrongFocus);
   container->setMinimumSize(200, 150);
 
@@ -209,6 +223,130 @@ QWidget *GeckoX11Embedder::embed(const HostWindow &host, QWidget *parent) {
   return container;
 }
 
+void GeckoX11Embedder::reassertContainerSize(uint16_t width, uint16_t height) {
+  if (!conn_ || !window_ || !container_ || !container_->isVisible() || container_->width() <= 0 ||
+      container_->height() <= 0) return;
+  const QSize expected = hostNativeSize(container_);
+  {
+    // ConfigureNotify is historical, including notifications from Qt's own
+    // resize connection. A burst of old sizes must not consume the client's
+    // correction budget once the server already has the current size. This
+    // reply also orders our preceding corrections on the same connection.
+    const auto live = reply(xcb_get_geometry_reply(conn_, xcb_get_geometry(conn_, window_), nullptr));
+    if (!live) return;
+    width = live->width;
+    height = live->height;
+  }
+  constexpr qint64 kFightWindowMs = 250;
+  if (expected == QSize(width, height)) {
+    // Count server-observed corrections, not queued notifications. Duplicate
+    // matching notifications must not reset a genuine fight's budget either.
+    if (reassertPending_) { reassertPending_ = false; correctionLanded_.start(); }
+    return;
+  }
+  // A new container size, or a self-resize long after our last correction
+  // landed: a new episode, corrected again (a measurement of event arrival,
+  // not a timer).
+  // Once refused, only an explicit presentation retry or a new container
+  // size starts over: ordinary reconciliation cannot replenish the budget.
+  if (expected != reassertedFor_ ||
+      (!reassertPending_ && !geometryRefused_ &&
+       (!correctionLanded_.isValid() || correctionLanded_.elapsed() > kFightWindowMs))) {
+    reassertedFor_ = expected;
+    reasserts_ = 0;
+    geometryRefused_ = false;
+  }
+  if (++reasserts_ > 4) {
+    // A client that fights every correction: stop, and say so (the surface
+    // shows it instead of a page silently left at the wrong size).
+    if (!geometryRefused_) {
+      geometryRefused_ = true;
+      qCWarning(lcGeckoX11) << "the embedded window keeps resizing itself to" << width << "x" << height
+                            << "instead of" << expected;
+      emit embeddedGeometryRefused(QStringLiteral("%1x%2 instead of %3x%4").arg(width).arg(height)
+                                       .arg(expected.width()).arg(expected.height()));
+    }
+    return;
+  }
+  const uint32_t values[] = {uint32_t(expected.width()), uint32_t(expected.height())};
+  xcb_configure_window(conn_, window_, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, values);
+  xcb_flush(conn_);
+  reassertPending_ = true;
+  qCDebug(lcGeckoX11) << "embedded window resized to" << width << "x" << height << "by another client; restored"
+                      << expected;
+}
+
+void GeckoX11Embedder::retryGeometry() {
+  reassertedFor_ = {};
+  reasserts_ = 0;
+  reassertPending_ = false;
+  geometryRefused_ = false;
+  correctionLanded_.invalidate();
+  // A refused client may still have the same wrong size and emit no further
+  // ConfigureNotify. Reconcile it when this retry's container becomes visible.
+}
+
+bool GeckoX11Embedder::needsOverlayRestack(const QList<xcb_window_t> &order,
+                                              xcb_window_t page, xcb_window_t overlay) {
+  const int pageIndex = order.indexOf(page), overlayIndex = order.indexOf(overlay);
+  return page && overlay && page != overlay && pageIndex >= 0 && overlayIndex >= 0 && pageIndex > overlayIndex;
+}
+
+void GeckoX11Embedder::synchronizePresentation(QWidget *container) {
+  if (!conn_ || !window_ || !topLevel_ || !topLevel_->isVisible() || !container ||
+      !container->isVisible() || container->window() != topLevel_) return;
+  auto tree = reply(xcb_query_tree_reply(conn_, xcb_query_tree(conn_, window_), nullptr));
+  // Never map the host as a standalone window while it is being detached.
+  if (!tree || tree->parent == root_) return;
+  reassertContainerSize(0, 0);
+  xcb_map_window(conn_, window_);
+  const uint32_t above = XCB_STACK_MODE_ABOVE;
+  xcb_configure_window(conn_, window_, XCB_CONFIG_WINDOW_STACK_MODE, &above);
+  xcb_flush(conn_);
+}
+
+bool GeckoX11Embedder::keepBelowOverlay(QWidget *overlay) {
+  if (!conn_ || !window_ || !topLevel_ || !overlay || overlay->window() != topLevel_ ||
+      !overlay->isVisible() || !overlay->internalWinId() ||
+      !overlay->property("daliniraNativeOverlay").toBool()) return false;
+  const auto id = static_cast<xcb_window_t>(overlay->internalWinId());
+  const auto owner = static_cast<xcb_window_t>(topLevel_->internalWinId());
+  auto pageTree = reply(xcb_query_tree_reply(conn_, xcb_query_tree(conn_, window_), nullptr));
+  auto overlayTree = reply(xcb_query_tree_reply(conn_, xcb_query_tree(conn_, id), nullptr));
+  if (!owner || !pageTree || !overlayTree || pageTree->parent != owner || overlayTree->parent != owner)
+    return false;
+  auto siblings = reply(xcb_query_tree_reply(conn_, xcb_query_tree(conn_, owner), nullptr));
+  if (!siblings) return false;
+  QList<xcb_window_t> order;
+  const auto *children = xcb_query_tree_children(siblings.get());
+  for (int i = 0; i < xcb_query_tree_children_length(siblings.get()); ++i) order.append(children[i]);
+  if (!needsOverlayRestack(order, window_, id)) return true;
+  // Lift the overlay above Gecko. Lowering Gecko below the overlay can also
+  // put it beneath an opaque Qt content/backing sibling between the two,
+  // leaving both websites and New Tab showing only the dark Qt background.
+  // QWidget::raise() can be a no-op here because its cached order does not
+  // include stacking changes made by the foreign window.
+  // Move the registered overlays above this one together, bottom to top,
+  // so a sidebar cannot overtake a popup that was above it. Update Qt's
+  // sibling order too: otherwise its backing-store clipping can still treat
+  // the overlay as obscured by the opaque Qt sibling we just lifted it over.
+  xcb_window_t below = window_;
+  for (int i = order.indexOf(id); i < order.size(); ++i) {
+    const auto candidate = order.at(i);
+    QWidget *widget = QWidget::find(candidate);
+    if (candidate != id && (!widget || widget->window() != topLevel_ || !widget->isVisible() ||
+                           !widget->property("daliniraNativeOverlay").toBool())) continue;
+    if (widget) widget->raise();
+    const uint32_t values[] = { below, XCB_STACK_MODE_ABOVE };
+    auto error = reply(xcb_request_check(conn_, xcb_configure_window_checked(
+        conn_, candidate, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, values)));
+    if (error) return false;
+    below = candidate;
+  }
+  xcb_flush(conn_);
+  return true;
+}
+
 void GeckoX11Embedder::forget() {
   if (window_ && grabbed_) {
     xcb_ungrab_button(conn_, XCB_BUTTON_INDEX_ANY, window_, XCB_MOD_MASK_ANY);
@@ -216,7 +354,9 @@ void GeckoX11Embedder::forget() {
   }
   window_ = 0;
   topLevel_.clear();
+  container_.clear();
   grabbed_ = false;
+  returningToQt_ = false;
 }
 
 xcb_window_t GeckoX11Embedder::inputFocus() const {
@@ -245,13 +385,51 @@ bool GeckoX11Embedder::isFocusMoveIntoEmbedded(const xcb_focus_out_event_t &even
          focus == embedded;
 }
 
+bool GeckoX11Embedder::isFocusReturnToTopLevel(const xcb_focus_out_event_t &event, xcb_window_t embedded,
+                                               xcb_window_t topLevel, xcb_window_t focus) {
+  // NotifyAncestor: to a window the page is inside of; only Qt's top-level
+  // itself counts (not the root, another window or application). Grab and
+  // ungrab FocusOuts (menus, the window manager's own grabs) never do.
+  return embedded && topLevel && event.event == embedded && event.detail == XCB_NOTIFY_DETAIL_ANCESTOR &&
+         event.mode == XCB_NOTIFY_MODE_NORMAL && focus == topLevel;
+}
+
+bool GeckoX11Embedder::topLevelHasKeyboard() const {
+  return window_ && topLevel_ && topLevel_->internalWinId() &&
+         inputFocus() == static_cast<xcb_window_t>(topLevel_->internalWinId());
+}
+
+bool GeckoX11Embedder::keyboardInTopLevel() const {
+  // The X server's input focus now (Qt's xcb integration reports a FocusOut
+  // to another application only after a delay): our top level or a window
+  // inside it, never PointerRoot, None or another client's window.
+  if (!conn_ || !topLevel_ || !topLevel_->internalWinId()) return false;
+  const auto top = static_cast<xcb_window_t>(topLevel_->internalWinId());
+  xcb_window_t current = inputFocus();
+  for (int depth = 0; current && current != XCB_INPUT_FOCUS_POINTER_ROOT && current != root_ && depth < 32; ++depth) {
+    if (current == top) return true;
+    auto tree = reply(xcb_query_tree_reply(conn_, xcb_query_tree(conn_, current), nullptr));
+    if (!tree) break;
+    current = tree->parent;
+  }
+  return false;
+}
+
 bool GeckoX11Embedder::focusEmbedded() {
   if (!window_) return false;
   // Qt's connection: the container's pending map goes first.
   auto attrs = reply(xcb_get_window_attributes_reply(conn_, xcb_get_window_attributes(conn_, window_), nullptr));
   if (!attrs || attrs->map_state != XCB_MAP_STATE_VIEWABLE) return false;
+  // CurrentTime: the focus moves only between windows of this top level (the
+  // caller checked that the X focus is in it, keyboardInTopLevel), so no
+  // other client's newer focus can be overridden. Qt exposes no public last
+  // server timestamp, and a timestamp older than the window manager's last
+  // focus change would make the server ignore the request. Revert-to-parent:
+  // when GTK withdraws or the view hides the page, the keyboard falls back
+  // to DaliNira's own window, not to PointerRoot/None.
   xcb_set_input_focus(conn_, XCB_INPUT_FOCUS_PARENT, window_, XCB_CURRENT_TIME);
   xcb_flush(conn_);
+  returningToQt_ = false;
   return true;
 }
 
@@ -260,6 +438,7 @@ void GeckoX11Embedder::focusQt(QWidget *topLevel) {
   xcb_set_input_focus(conn_, XCB_INPUT_FOCUS_PARENT, static_cast<xcb_window_t>(topLevel->winId()),
                       XCB_CURRENT_TIME);
   xcb_flush(conn_);
+  returningToQt_ = true;
 }
 
 QJsonObject GeckoX11Embedder::inspect(QWidget *topLevel, QWidget *container) const {
@@ -327,10 +506,19 @@ bool GeckoX11Embedder::nativeEventFilter(const QByteArray &eventType, void *mess
   }
   auto *event = static_cast<xcb_generic_event_t *>(message);
   switch (event->response_type & ~0x80) {
+    case XCB_CONFIGURE_NOTIFY: {
+      const auto *configure = reinterpret_cast<xcb_configure_notify_event_t *>(event);
+      if (configure->window == window_) {
+        reassertContainerSize(configure->width, configure->height);
+        emit embeddedStackingChanged();
+      }
+      break;
+    }
     case XCB_BUTTON_PRESS: {
       auto *press = reinterpret_cast<xcb_button_press_event_t *>(event);
       if (grabbed_ && press->event == window_) {
         xcb_set_input_focus(conn_, XCB_INPUT_FOCUS_PARENT, window_, press->time);
+        returningToQt_ = false;
         xcb_allow_events(conn_, XCB_ALLOW_REPLAY_POINTER, press->time);
         xcb_flush(conn_);
         emit embeddedClicked();
@@ -347,6 +535,15 @@ bool GeckoX11Embedder::nativeEventFilter(const QByteArray &eventType, void *mess
         qCDebug(lcGeckoX11) << "the page took the keyboard: the window stays active";
         return true;
       }
+      if (window_ && out->event == window_ && out->detail == XCB_NOTIFY_DETAIL_ANCESTOR) {
+        if (returningToQt_) {
+          returningToQt_ = false;  // DaliNira gave Qt the keyboard back
+        } else if (isFocusReturnToTopLevel(*out, window_, top, inputFocus())) {
+          qCDebug(lcGeckoX11) << "the page lost the keyboard to its own top level" << hexWindow(top)
+                              << QDateTime::currentMSecsSinceEpoch();
+          emit embeddedFocusReturnedToTopLevel(topLevel_.data());
+        }
+      }
       [[fallthrough]];
     }
     case XCB_FOCUS_IN: {
@@ -361,6 +558,7 @@ bool GeckoX11Embedder::nativeEventFilter(const QByteArray &eventType, void *mess
       auto *rep = reinterpret_cast<xcb_reparent_notify_event_t *>(event);
       if (rep->window == window_) {
         qCDebug(lcGeckoX11) << "reparented to" << hexWindow(rep->parent);
+        emit embeddedStackingChanged();
       }
       break;
     }
@@ -373,8 +571,23 @@ bool GeckoX11Embedder::nativeEventFilter(const QByteArray &eventType, void *mess
     }
     case XCB_MAP_NOTIFY: {
       auto *map = reinterpret_cast<xcb_map_notify_event_t *>(event);
+      const auto top = topLevel_ ? static_cast<xcb_window_t>(topLevel_->internalWinId()) : xcb_window_t(0);
       if (map->window == window_) {
         qCDebug(lcGeckoX11) << "mapped";
+        emit embeddedStackingChanged();
+      }
+      // The page window, the top level, or any of DaliNira's native windows in
+      // that top level (the container's or an intermediate native ancestor's,
+      // which Qt may map last).
+      const QWidget *mapped = QWidget::find(static_cast<WId>(map->window));
+      if (window_ && (map->window == window_ || (top && map->window == top) ||
+                      (mapped && topLevel_ && mapped->window() == topLevel_.data()))) {
+        // Qt maps native children asynchronously and GTK may withdraw and
+        // re-map its window: only a window that is viewable now (all of its
+        // ancestors mapped) can take the keyboard.
+        auto attrs = reply(xcb_get_window_attributes_reply(
+            conn_, xcb_get_window_attributes(conn_, window_), nullptr));
+        if (attrs && attrs->map_state == XCB_MAP_STATE_VIEWABLE) emit embeddedViewable();
       }
       break;
     }

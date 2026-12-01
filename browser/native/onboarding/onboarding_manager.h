@@ -23,7 +23,6 @@ class OnboardingManager final : public QObject {
   static constexpr auto kSettingsImportHistoryKey = "onboarding/import_history";
   static constexpr auto kSettingsImportPasswordsKey = "onboarding/import_passwords";
   static constexpr auto kSettingsImportHtmlPathKey = "onboarding/import_html_path";
-  static constexpr auto kSettingsEngineKey = "browser/engine";
   static constexpr int kCurrentOnboardingVersion = 1;
 
   enum class ImportChoice {
@@ -73,9 +72,6 @@ class OnboardingManager final : public QObject {
   QString importHtmlPath() const;
   void setImportHtmlPath(const QString &path);
 
-  // Engine choice (Step 3) - backed by DaliNira's existing preference system
-  QString selectedEngine() const;
-  void setSelectedEngine(const QString &engine);
 
   // Layout choice (Step 4) - backed by DaliNira's existing preference system
   static constexpr auto kSettingsLayoutKey = "browser/layout";
@@ -104,7 +100,6 @@ class OnboardingManager final : public QObject {
   void onboardingReopened();
   void currentStepChanged(int stepIndex, const QString &stepId);
   void importChoiceChanged(ImportChoice choice);
-  void engineSelectionChanged(const QString &engine);
   void layoutSelectionChanged(const QString &layout);
   void themeSelectionChanged(const QString &theme);
   void stateReset();

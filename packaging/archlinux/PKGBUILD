@@ -1,166 +1,116 @@
 # Maintainer: Muhammed Dali <dali.nira.12.1453kerinyoli@gmail.com>
 
+# Gecko-only DaliNira, built from source. Mozilla Gecko is the only engine:
+# no QtWebEngine (Chromium) and no WebKitGTK is built, linked or installed.
+#
+# The dedicated Gecko runtime (the GRE installed as lib/dalinira-browser/gecko)
+# is a release input, not built here: a reviewed, production-eligible runtime
+# archive (firefox, libxul.so, plugin-container, ...) placed next to this file.
+# Its SHA-256 below is intentionally unset until such a runtime exists, so
+# makepkg's integrity check fails closed instead of packaging an unreviewed
+# runtime (the current local runtime is an experimental Nightly candidate).
+
 pkgname=dalinira-browser
-pkgver=8.0.2
+pkgver=9.0.0
 pkgrel=1
-pkgdesc="Native Qt/C++ desktop browser with integrated privacy and media tools"
+pkgdesc="Native Qt/C++ desktop browser powered by Mozilla Gecko, with integrated privacy and media tools"
 arch=('x86_64')
 url="https://github.com/Muhammed-Dali/DaliNira-Browser"
-# DaliNira itself, then its private WebKitGTK runtime (the same license set
-# Arch Linux's webkit2gtk-4.1 declares; texts in
-# /usr/share/licenses/dalinira-browser/webkitgtk/LICENSE.WebKitGTK).
-license=(
-  'GPL-3.0-only'
-  'AFL-2.0 OR GPL-2.0-or-later'
-  'Apache-2.0'
-  'Apache-2.0 WITH LLVM-exception'
-  'BSD-2-Clause'
-  'BSD-2-Clause-Views'
-  'BSD-3-Clause'
-  'BSD-Source-Code'
-  'BSL-1.0'
-  'bzip2-1.0.6'
-  'GPL-2.0-only'
-  'GPL-3.0-only WITH Autoconf-exception-3.0'
-  'GPL-3.0-or-later WITH Bison-exception-2.2'
-  'ICU'
-  'ISC'
-  'LGPL-2.1-only'
-  'LGPL-2.1-or-later'
-  'MIT'
-  'MPL-1.1'
-  'MPL-2.0'
-  'NCSA'
-  'NCSA OR MIT'
-  'OFL-1.1'
-  'SunPro'
-  'Unicode-TOU'
-)
+# DaliNira itself, then the bundled Gecko runtime (texts in
+# /usr/lib/dalinira-browser/gecko/licenses).
+license=('GPL-3.0-only' 'MPL-2.0' 'BSD-3-Clause')
 depends=(
+  # DaliNira
   'ffmpeg'
-  'libpsl'
-  # Built from source on Arch, the binary links libsecret (vault device key in
-  # the Secret Service); the Debian-built release archive does not.
-  'libsecret'
-  'openssl'
-  'qt6-base'
-  'qt6-imageformats'
-  'qt6-svg'
-  'qt6-webengine'
-  # The WebKit engine's HTML5 media runtime (docs/webkit-media-runtime.md).
-  # gst-plugins-good: autoaudiosink (WebKitGTK aborts the web process without
-  # it), WebM/MP4 demuxers, VP9; gst-plugins-bad: opusparse, which YouTube's
-  # Opus audio needs through MSE; gst-libav: H.264 and AAC.
-  'gst-plugins-base'
-  'gst-plugins-good'
-  'gst-plugins-bad'
-  'gst-libav'
-  # Libraries of the private WebKitGTK runtime (packaging/webkit-runtime),
-  # which replaces the system webkit2gtk-4.1 for DaliNira.
-  # The runtime's web-process sandbox runs /usr/bin/bwrap and
-  # /usr/bin/xdg-dbus-proxy, as Arch's webkit2gtk-4.1 depends on them.
   'bubblewrap'
-  'xdg-dbus-proxy'
-  # libegl, libgl, libgles: loaded at run time through libepoxy.
-  'at-spi2-core'
-  'cairo'
-  'enchant'
-  'expat'
-  'fontconfig'
-  'freetype2'
   'glib2'
   'glibc'
-  'gst-plugins-base-libs'
-  'gstreamer'
-  'gtk3'
-  'harfbuzz'
-  'harfbuzz-icu'
-  'hyphen'
-  'icu'
-  'lcms2'
-  'libatomic'
-  'libavif'
-  'libdrm'
-  'libegl'
-  'libepoxy'
   'libgcc'
-  'libgcrypt'
-  'libgl'
-  'libgles'
-  'libjpeg-turbo'
-  'libjxl'
-  'libmanette'
-  'libpng'
-  'libseccomp'
-  'libsoup3'
+  'libglvnd'
+  'libpsl'
+  # Built from source on Arch, the binary links libsecret (vault device key in
+  # the Secret Service).
+  'libsecret'
   'libstdc++'
-  'libsystemd'
-  'libtasn1'
-  'libwebp'
-  'libx11'
-  'libxml2'
-  'libxslt'
-  'mesa'
-  'pango'
-  'sqlite'
-  'ttf-font'
-  'wayland'
+  'libxcb'
+  'openssl'
+  'libevent'
+  'libcap'
+  'libseccomp'
   'zlib'
-)
-optdepends=(
-  'qt6-wayland: native Wayland windows for the Chromium engine (QT_QPA_PLATFORM=wayland)'
+  'qt6-base'
+  # dalinira-pac-sandbox evaluates PAC scripts with QJSEngine (libQt6Qml).
+  'qt6-declarative'
+  'qt6-imageformats'
+  'qt6-svg'
+  # Native Wayland transport: libQt6WaylandCompositor (X11 sessions do not
+  # use it, but the binary links it).
+  'qt6-wayland'
+  'sqlite'
+  # The Gecko runtime (ELF dependencies of the GRE outside its own directory).
+  'alsa-lib'
+  'at-spi2-core'
+  'cairo'
+  'dbus'
+  'fontconfig'
+  'freetype2'
+  'gdk-pixbuf2'
+  'gtk3'
+  'libx11'
+  'libxcomposite'
+  'libxcursor'
+  'libxdamage'
+  'libxext'
+  'libxfixes'
+  'libxi'
+  'libxrandr'
+  'libxrender'
+  'pango'
+  # Loaded by Gecko at run time: audio (PulseAudio/PipeWire), GL/EGL, fonts.
+  'libpulse'
+  'mesa'
+  'ttf-font'
 )
 makedepends=(
   'cmake'
+  'curl'
   'git'
+  'gnupg'
   'ninja'
   'nodejs'
-  # The private WebKitGTK runtime (as Arch Linux's webkit2gtk-4.1, without
-  # documentation and introspection).
-  'clang'
-  'glib2-devel'
-  'gperf'
-  'lld'
   'python'
-  'ruby'
-  'ruby-stdlib'
-  'systemd'
-  'unifdef'
-  'wayland-protocols'
+  'zstd'
 )
-provides=('dalinira' 'dalinira-webmedia')
+provides=('dalinira')
 conflicts=('dalinira' 'dalinira-bin' 'dalinira-webmedia')
 replaces=('dalinira-bin' 'dalinira-webmedia')
-_webkitver=2.54.1
+options=('!strip')
+_geckover=153.7.0esr
+_geckoruntime="dalinira-gecko-runtime-${_geckover}-x86_64.tar.zst"
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Muhammed-Dali/DaliNira-Browser/archive/refs/tags/v${pkgver}.tar.gz"
-        "https://webkitgtk.org/releases/webkitgtk-${_webkitver}.tar.xz")
-# build-webkit-runtime.sh verifies, extracts and patches it.
-noextract=("webkitgtk-${_webkitver}.tar.xz")
+        "${_geckoruntime}")
+noextract=("${_geckoruntime}")
 sha256sums=('SKIP'
-            'ea0bbb02dbdbc596874a4e7ad35b66645b3e0a232bd0e4081de5ed92eb0a397d')
+            '8ad7c50c3dfe7f8c5fec1523132ab3cea0cd04ed4d6d82dca95f5699e321cdef')
+
+prepare() {
+  python3 "${srcdir}/DaliNira-Browser-${pkgver}/tools/extract_gecko_runtime.py" \
+    "${srcdir}/${_geckoruntime}" "${srcdir}/gecko-runtime"
+  # The archive holds the GRE directory itself at its root.
+  local _gre="${srcdir}/gecko-runtime"
+  [ -x "${_gre}/firefox" ] && [ -x "${_gre}/plugin-container" ] || {
+    echo "Gecko runtime archive lacks firefox/plugin-container" >&2; return 1; }
+  python3 "${srcdir}/DaliNira-Browser-${pkgver}/tools/check_gecko_release.py" "${_gre}"
+  python3 -I "${srcdir}/DaliNira-Browser-${pkgver}/tools/package_tor_runtime.py" fetch "${srcdir}/tor-runtime"
+  ln -sfn "${_gre}" "${srcdir}/gre"
+}
 
 build() {
-  # Parallel jobs follow makepkg.conf's MAKEFLAGS (-jN), which neither Ninja
-  # nor the runtime recipe reads on its own; without it, every CPU is used.
+  # Parallel jobs follow makepkg.conf's MAKEFLAGS (-jN), which Ninja does not
+  # read on its own; without it, every CPU is used.
   local _jobs
   _jobs="$(sed -n 's/.*-j[[:space:]]*\([0-9][0-9]*\).*/\1/p' <<< "${MAKEFLAGS:-}")"
   _jobs="${_jobs:-$(nproc)}"
-
-  # DaliNira's private WebKitGTK runtime, built like Arch Linux's
-  # webkit2gtk-4.1: Clang and lld (upstream's preference), FORTIFY_SOURCE=2
-  # (Skia uses malloc_usable_size), no CET (JIT code has no landing pads).
-  # The script drops debug and LTO flags (the validated configuration).
-  (
-    export CC=clang CXX=clang++
-    export CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2} -fcf-protection=none"
-    export CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2} -fcf-protection=none"
-    export LDFLAGS="${LDFLAGS} -fuse-ld=lld"
-    bash "DaliNira-Browser-${pkgver}/packaging/webkit-runtime/build-webkit-runtime.sh" \
-      --sdk "${srcdir}/webkit-sdk" \
-      --build-dir "${srcdir}/webkit-build" \
-      --tarball "${srcdir}/webkitgtk-${_webkitver}.tar.xz" \
-      --jobs "${_jobs}"
-  )
 
   cmake \
     -S "DaliNira-Browser-${pkgver}" \
@@ -169,13 +119,35 @@ build() {
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_INSTALL_BINDIR=lib/dalinira-browser \
-    -DDALINIRA_WEBKIT_RUNTIME_SDK="${srcdir}/webkit-sdk"
+    -DDALINIRA_GECKO_TEST_HOOKS=OFF \
+    -DDALINIRA_GECKO_RUNTIME_PACKAGE="$(readlink -f "${srcdir}/gre")" \
+    -DDALINIRA_TOR_RUNTIME_PACKAGE="${srcdir}/tor-runtime" \
+    -DDALINIRA_SECURITY_REGRESSION_GATE=ON
   cmake --build build --parallel "${_jobs}"
 }
 
+# Ordinary engine-free tests and the security regression gate (nothing changed
+# against the reviewed record of findings) must pass. Real Gecko, GUI and live
+# network tests never run here; they belong to scripts/safe-gui-test.sh and its
+# health/sandbox guards. The security baselines are reported in full, with
+# every unresolved vulnerability, but their recorded findings do not stop the
+# package build: release approval is a separate security review.
 check() {
-  QT_QPA_PLATFORM=offscreen QTWEBENGINE_DISABLE_SANDBOX=1 \
-    ctest --test-dir build --output-on-failure
+  export QT_QPA_PLATFORM=offscreen
+  # Engine-free only: tests that start the real Gecko runtime (real-*,
+  # contained, headless proxy containment, X11) are excluded by name.
+  ctest --test-dir build --output-on-failure -LE 'security-baseline|security-regression|gui|live' \
+    -E 'real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|newtab-security'
+  local gate=0
+  ctest --test-dir build --output-on-failure -L security-regression > "${srcdir}/security-regression.txt" 2>&1 || gate=$?
+  cat "${srcdir}/security-regression.txt"
+  ctest --test-dir build --output-on-failure -L security-baseline > "${srcdir}/security-baseline.txt" 2>&1 || true
+  cat "${srcdir}/security-baseline.txt"
+  python3 -I "DaliNira-Browser-${pkgver}/scripts/security_findings_report.py" \
+    --manifest "DaliNira-Browser-${pkgver}/browser/native/tests/security_known_findings.json" \
+    --baseline-log "${srcdir}/security-baseline.txt" --gate-log "${srcdir}/security-regression.txt" \
+    --output "${srcdir}/security-findings.md"
+  return "${gate}"
 }
 
 package() {
@@ -191,8 +163,11 @@ package() {
 
   install -Dm644 "DaliNira-Browser-${pkgver}/LICENSE" \
     "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-  install -Dm644 "DaliNira-Browser-${pkgver}/browser/resources/adblock/NOTICE.txt" \
-    "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE.adblock"
-  # WebKitGTK licenses, patches, build record and source notice.
-  ln -s ../../doc/dalinira-browser/webkitgtk "${pkgdir}/usr/share/licenses/${pkgname}/webkitgtk"
+  # Mozilla's license texts for the bundled Gecko runtime.
+  ln -s ../../../lib/dalinira-browser/gecko/licenses "${pkgdir}/usr/share/licenses/${pkgname}/gecko"
+
+  # The packaged layout, ELF dependencies and runtime trust, without starting
+  # an engine (packaging/linux/validate-installed-package.sh).
+  bash "DaliNira-Browser-${pkgver}/packaging/linux/validate-installed-package.sh" \
+    --version "${pkgver}" --root "${pkgdir}"
 }

@@ -6,6 +6,7 @@
 #include <QMouseEvent>
 #include <QPropertyAnimation>
 #include <QSettings>
+#include <QWindow>
 
 namespace dalinira::layout {
 
@@ -94,11 +95,11 @@ bool BrowserLayoutController::isSidePanelVisible() const {
 }
 
 bool BrowserLayoutController::isSidePanelOnLeft() const {
-  return mode_ == BrowserLayoutMode::VerticalTabsLeft && isSidePanelVisible();
+  return mode_ != BrowserLayoutMode::Classic && panelOnLeft() && isSidePanelVisible();
 }
 
 bool BrowserLayoutController::isSidePanelOnRight() const {
-  return mode_ == BrowserLayoutMode::VerticalTabsRight && isSidePanelVisible();
+  return mode_ != BrowserLayoutMode::Classic && !panelOnLeft() && isSidePanelVisible();
 }
 
 bool BrowserLayoutController::isHorizontalTabsVisible() const {
@@ -128,10 +129,13 @@ bool BrowserLayoutController::preservesPageWidget(QWidget *page) const {
 
 void BrowserLayoutController::setLayoutMode(BrowserLayoutMode mode, bool animated) {
   mode_ = mode;
+  if (mode == BrowserLayoutMode::FloatingSidebar)
+    floatingOnRight_ = QSettings().value(QStringLiteral("browser/sidePanelDockedMode"), QStringLiteral("left_panel")).toString() == QLatin1String("right_panel");
   animationsEnabled_ = animated;
   stopSlide();
   hideTimer_->stop();
   pointerRevealed_ = false;
+  revealSuppressed_ = false;
   // Start from a clean slate: the panel's place follows from the new mode.
   undock();
   if (sidePanel_) sidePanel_->hide();
@@ -159,12 +163,14 @@ void BrowserLayoutController::setLayoutMode(BrowserLayoutMode mode, bool animate
 }
 
 void BrowserLayoutController::applyClassicLayout(bool /*animated*/) {
-  if (topBar_) topBar_->show();
+  if (topBar_) topBar_->setVisible(!fullScreen_);
+  if (navBar_) navBar_->setVisible(!fullScreen_);
   if (tabStrip_) tabStrip_->show();
 }
 
 void BrowserLayoutController::applyLeftPanelLayout(bool /*animated*/) {
-  if (topBar_) topBar_->show();
+  if (topBar_) topBar_->setVisible(!fullScreen_);
+  if (navBar_) navBar_->hide();
   if (tabStrip_) tabStrip_->hide();
 }
 
@@ -191,13 +197,72 @@ void BrowserLayoutController::setAutoHideEnabled(bool enabled) {
 }
 
 void BrowserLayoutController::setNewTabActive(bool newTab, bool loading) {
-  // New Tab keeps the panel open; a navigation away from it releases the
-  // hold once it has finished loading, so the page does not resize mid-load.
-  bool hold = newTabHold_;
-  if (newTab) hold = true;
-  else if (!loading) hold = false;
-  if (hold == newTabHold_) return;
-  newTabHold_ = hold;
+  Q_UNUSED(loading);
+  // Only New Tab owns this hold. A stale engine loading snapshot must never
+  // keep a website docked after navigation/search has already left New Tab.
+  if (newTabHold_ == newTab) return;
+  newTabHold_ = newTab;
+  if (!newTab && sidePanel_ && isAutoHideActive()) {
+    // Leaving New Tab (the address bar, the page's own search, a tile, a
+    // website tab picked in the panel) is a navigation: the panel glides
+    // away by itself, wherever the pointer rests, and focus left in the
+    // omnibox (it lives in this panel) does not hold it.
+    collapseForNavigation();
+    return;
+  }
+  evaluate();
+}
+
+bool BrowserLayoutController::pointerInRevealBand(const QPoint &globalPos) const {
+  if (!bodyContainer_) return false;
+  const QPoint local = bodyContainer_->mapFromGlobal(globalPos);
+  const int edgeDistance = panelOnLeft() ? local.x() : bodyContainer_->width() - 1 - local.x();
+  return local.y() >= 0 && local.y() < bodyContainer_->height() && edgeDistance >= 0 && edgeDistance < kRevealEdgePx;
+}
+
+void BrowserLayoutController::collapseForNavigation() {
+  if (!sidePanel_ || !isAutoHideActive() || newTabHold_) {
+    evaluate();
+    return;
+  }
+  hideTimer_->stop();
+  pointerRevealed_ = false;
+  clearPanelFocus();
+  // The pointer may rest on the window edge where the panel was: that is not
+  // a new approach. It reveals again once it has left the band (or by key).
+  revealSuppressed_ = pointerInRevealBand(QCursor::pos());
+  navigationCollapse_ = true;
+  evaluate(true);
+  navigationCollapse_ = false;
+}
+
+bool BrowserLayoutController::clearPanelFocus() {
+  QWidget *focus = QApplication::focusWidget();
+  if (!focus || !sidePanel_ || (focus != sidePanel_ && !sidePanel_->isAncestorOf(focus))) return false;
+  focus->clearFocus();
+  return true;
+}
+
+void BrowserLayoutController::releaseKeyboardReveal() {
+  if (!sidePanel_ || !isAutoHideActive() || newTabHold_) return;
+  // The user navigated (address bar, bookmark, search) and the page takes
+  // focus: a revealed panel goes now, also with the pointer resting on it.
+  // An embedded native page may leave Qt's focus widget on the omnibox (it
+  // lives in this panel); collapseForNavigation releases it explicitly.
+  QWidget *focus = QApplication::focusWidget();
+  const bool panelFocus = focus && (focus == sidePanel_ || sidePanel_->isAncestorOf(focus));
+  if (state_ == SidePanelState::Revealed || panelFocus) collapseForNavigation();
+}
+
+void BrowserLayoutController::panelFocusLost() {
+  if (userBusyElsewhere()) return;
+  if (!pointerOverPanel(QCursor::pos())) {
+    hidePointerRevealed();
+    return;
+  }
+  // Revealed only by focus, pointer on the panel: the pointer owns the
+  // reveal from now on, so leaving the panel hides it.
+  if (state_ == SidePanelState::Revealed && isAutoHideActive() && !fullScreen_) pointerRevealed_ = true;
   evaluate();
 }
 
@@ -229,36 +294,44 @@ SidePanelState BrowserLayoutController::targetState() const {
   // Pinned, or the New Tab page: part of the window, beside the page (also
   // in the floating layout, whose card style is for the overlay reveal).
   if (!isAutoHideActive() || newTabHold_) return SidePanelState::Docked;
+  QWidget *focus = QApplication::focusWidget();
+  if (focus && (focus == sidePanel_ || sidePanel_->isAncestorOf(focus))) return SidePanelState::Revealed;
   if (pointerRevealed_) return SidePanelState::Revealed;
   return SidePanelState::Collapsed;
 }
 
-void BrowserLayoutController::evaluate() {
+void BrowserLayoutController::evaluate(bool navigation) {
   SidePanelState next = targetState();
-  // Leaving New Tab (or "kept open") while the pointer is on the docked panel,
-  // e.g. after clicking a website tab in it: it stays usable over the page
-  // until the pointer leaves, instead of vanishing under the pointer.
-  if (next == SidePanelState::Collapsed && state_ == SidePanelState::Docked && !fullScreen_ &&
+  // A docked panel that stops being held without a navigation (auto-hide
+  // switched on with the pointer on the pin button) stays usable over the
+  // page until the pointer leaves. A navigation never takes this hold: the
+  // panel glides away (collapseForNavigation).
+  if (!navigation && next == SidePanelState::Collapsed && state_ == SidePanelState::Docked && !fullScreen_ &&
       pointerOverPanel(QCursor::pos())) {
     pointerRevealed_ = true;
     next = SidePanelState::Revealed;
   }
   if (next != state_) applyState(next);
+  updateRevealEdge();
 }
 
 void BrowserLayoutController::applyState(SidePanelState next) {
   if (!sidePanel_ || !bodyContainer_) return;
+  const QPointer<QWidget> focused = QApplication::focusWidget();
+  const bool panelHadFocus = focused && sidePanel_->isAncestorOf(focused);
   const SidePanelState previous = state_;
   state_ = next;
   if (next != SidePanelState::Revealed) hideTimer_->stop();
-  // A WebKit page is a native window, and with it the page stack: an alien
+  // A Gecko page is an embedded native window, and with it the page stack: an alien
   // panel would be painted under the page. A native panel stacks above it.
   if (next != SidePanelState::None && pageStack_ && pageStack_->internalWinId() && !sidePanel_->internalWinId())
     sidePanel_->winId();
   // The floating layout's overlay is an inset, rounded card.
+  // A docked panel gliding out keeps its docked look.
   sidePanel_->setProperty("floatingCard",
                           isFloatingPanelEnabled() && (next == SidePanelState::Revealed ||
-                                                       (next == SidePanelState::Collapsed && sidePanel_->isVisible())));
+                                                       (next == SidePanelState::Collapsed && sidePanel_->isVisible() &&
+                                                        !docked_)));
   switch (next) {
     case SidePanelState::None:
       stopSlide();
@@ -273,32 +346,91 @@ void BrowserLayoutController::applyState(SidePanelState next) {
     case SidePanelState::Collapsed: {
       const bool wasShown = sidePanel_->isVisible();
       if (docked_) {
+        const QRect dockedGlobal(sidePanel_->mapToGlobal(QPoint(0, 0)), sidePanel_->size());
         undock();  // the page takes the full width once, here
-        sidePanel_->setGeometry(overlayRect(true));
+        prepareNativeOverlay();
+        if (wasShown && animationsEnabled_) {
+          // The docked panel becomes an overlay where it is (reparenting
+          // to the native overlay host hid it) and glides out over the page.
+          QWidget *parent = sidePanel_->parentWidget();
+          const QRect start(parent ? parent->mapFromGlobal(dockedGlobal.topLeft()) : dockedGlobal.topLeft(),
+                            dockedGlobal.size());
+          sidePanel_->setGeometry(start);
+          sidePanel_->show();
+          sidePanel_->raise();
+          slideTo(outsideBody(start), true, navigationCollapse_ ? kNavigationSlideMs : kSlideMs);
+          break;
+        }
+        sidePanel_->setGeometry(overlayGeometry(true));
         sidePanel_->raise();
       }
-      if (wasShown) slideTo(overlayRect(false), true);
+      if (wasShown) slideTo(overlayGeometry(false), true, navigationCollapse_ ? kNavigationSlideMs : kSlideMs);
       else sidePanel_->hide();
       break;
     }
     case SidePanelState::Revealed:
       if (docked_) {
         undock();
-        sidePanel_->setGeometry(overlayRect(true));
+        prepareNativeOverlay();
+        sidePanel_->setGeometry(overlayGeometry(true));
         sidePanel_->show();
         sidePanel_->raise();
         stopSlide();
         break;
       }
+      prepareNativeOverlay();
       if (!sidePanel_->isVisible() || previous == SidePanelState::Collapsed) {
-        if (!sidePanel_->isVisible()) sidePanel_->setGeometry(overlayRect(false));
+        if (!sidePanel_->isVisible()) sidePanel_->setGeometry(overlayGeometry(false));
         sidePanel_->show();
       }
       sidePanel_->raise();
-      slideTo(overlayRect(true), false);
+      slideTo(overlayGeometry(true), false);
       break;
   }
+  if (panelHadFocus && focused && sidePanel_->isVisible()) focused->setFocus(Qt::OtherFocusReason);
+  updateRevealEdge();
   emit sidePanelStateChanged(next);
+}
+
+void BrowserLayoutController::updateRevealEdge() {
+  if (!nativeOverlayHost_ || !bodyContainer_) return;
+  const bool shown = (state_ == SidePanelState::Collapsed || state_ == SidePanelState::Revealed) &&
+                     isAutoHideActive() && !fullScreen_;
+  if (!shown) { if (revealEdge_) revealEdge_->hide(); return; }
+  if (!revealEdge_) {
+    revealEdge_ = new QWidget(nativeOverlayHost_);
+    revealEdge_->setObjectName(QStringLiteral("sidePanelRevealEdge"));
+    revealEdge_->setAttribute(Qt::WA_ShowWithoutActivating);
+    revealEdge_->setAutoFillBackground(true);
+    revealEdge_->setFocusPolicy(Qt::NoFocus);
+    revealEdge_->setMouseTracking(true);
+    revealEdge_->setProperty("daliniraNativeOverlay", true);
+    revealEdge_->winId();
+  }
+  // A native page does not forward Qt mouse moves. A thin native edge gets
+  // Enter directly, without page scripts, polling or a visible toolbar button.
+  const QPoint origin = nativeOverlayHost_->mapFromGlobal(bodyContainer_->mapToGlobal(QPoint()));
+  const int x = panelOnLeft() ? 0 : bodyContainer_->width() - kRevealEdgePx;
+  revealEdge_->setGeometry(origin.x() + x, origin.y(), kRevealEdgePx, bodyContainer_->height());
+  revealEdge_->show();
+  revealEdge_->raise();
+}
+
+void BrowserLayoutController::prepareNativeOverlay() {
+  if (!sidePanel_ || !nativeOverlayHost_) return;
+  // A foreign page is a direct native child of the top-level window. An
+  // overlay nested under the body cannot be stacked above that sibling.
+  // Join the existing native-overlay restacking policy; never move the page.
+  sidePanel_->setProperty("daliniraNativeOverlay", true);
+  if (sidePanel_->parentWidget() != nativeOverlayHost_) sidePanel_->setParent(nativeOverlayHost_);
+  if (!sidePanel_->internalWinId()) sidePanel_->winId();
+}
+
+QRect BrowserLayoutController::overlayGeometry(bool shown) const {
+  QRect geometry = overlayRect(shown);
+  if (sidePanel_ && bodyContainer_ && sidePanel_->parentWidget() && sidePanel_->parentWidget() != bodyContainer_)
+    geometry.translate(sidePanel_->parentWidget()->mapFromGlobal(bodyContainer_->mapToGlobal(QPoint())));
+  return geometry;
 }
 
 void BrowserLayoutController::dock() {
@@ -324,11 +456,12 @@ QRect BrowserLayoutController::overlayRect(bool shown) const {
   if (!bodyContainer_ || !sidePanel_) return {};
   const QRect body = bodyContainer_->rect();
   if (isFloatingPanelEnabled()) {
-    // The floating layout: a card inset from the left edge.
+    // The floating layout: a card inset from its remembered left/right edge.
     const int margin = 8;
     const int width = qBound(sidePanel_->minimumWidth(), 224, sidePanel_->maximumWidth());
-    const QRect visible(margin, margin, width, qMax(1, body.height() - margin * 2));
-    return shown ? visible : visible.translated(-(width + margin + 2), 0);
+    const QRect visible(panelOnLeft() ? margin : body.width() - width - margin,
+                        margin, width, qMax(1, body.height() - margin * 2));
+    return shown ? visible : visible.translated((panelOnLeft() ? -1 : 1) * (width + margin + 2), 0);
   }
   // A docked layout's panel over the page, flush with its own edge.
   const int width = qBound(sidePanel_->minimumWidth(), dockedWidth_, sidePanel_->maximumWidth());
@@ -337,7 +470,18 @@ QRect BrowserLayoutController::overlayRect(bool shown) const {
   return QRect(shown ? body.width() - width : body.width() + 2, 0, width, height);
 }
 
-void BrowserLayoutController::slideTo(const QRect &target, bool hideAtEnd) {
+QRect BrowserLayoutController::outsideBody(const QRect &geometry) const {
+  QRect target = geometry;
+  if (!sidePanel_ || !bodyContainer_) return target;
+  QWidget *parent = sidePanel_->parentWidget();
+  const QPoint body = parent && parent != bodyContainer_ ? parent->mapFromGlobal(bodyContainer_->mapToGlobal(QPoint()))
+                                                         : QPoint();
+  if (panelOnLeft()) target.moveRight(body.x() - 2);
+  else target.moveLeft(body.x() + bodyContainer_->width() + 2);
+  return target;
+}
+
+void BrowserLayoutController::slideTo(const QRect &target, bool hideAtEnd, int durationMs) {
   stopSlide();
   if (!animationsEnabled_ || !sidePanel_->isVisible()) {
     sidePanel_->setGeometry(target);
@@ -345,9 +489,9 @@ void BrowserLayoutController::slideTo(const QRect &target, bool hideAtEnd) {
     return;
   }
   // A short geometry slide of the panel alone: the page is never relaid out
-  // or repainted by it (no WebKit/Chromium specific path).
+  // or repainted by it (no engine-specific path).
   auto *animation = new QPropertyAnimation(sidePanel_, "geometry", this);
-  animation->setDuration(kSlideMs);
+  animation->setDuration(durationMs);
   animation->setEasingCurve(QEasingCurve::OutCubic);
   animation->setStartValue(sidePanel_->geometry());
   animation->setEndValue(target);
@@ -385,24 +529,47 @@ bool BrowserLayoutController::pointerOverPanel(const QPoint &globalPos) const {
 }
 
 bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == bodyContainer_ && event->type() == QEvent::Resize) updateRevealEdge();
+  if (event->type() == QEvent::FocusOut && sidePanel_) {
+    auto *widget = qobject_cast<QWidget *>(watched);
+    if (widget && sidePanel_->isAncestorOf(widget)) {
+      QTimer::singleShot(0, this, [this] { panelFocusLost(); });
+    }
+  }
   if (state_ == SidePanelState::Collapsed || state_ == SidePanelState::Revealed) {
     switch (event->type()) {
       case QEvent::Resize:
         if (watched == bodyContainer_ && state_ == SidePanelState::Revealed && !slide_)
-          sidePanel_->setGeometry(overlayRect(true));
+          sidePanel_->setGeometry(overlayGeometry(true));
         break;
       case QEvent::Leave:
+        // The pointer left the edge band: its next arrival is a new approach.
+        if (watched == revealEdge_ && !pointerInRevealBand(QCursor::pos())) revealSuppressed_ = false;
         // Native panels report leaving even where the page hides moves.
-        if (watched == sidePanel_ && pointerRevealed_ && state_ == SidePanelState::Revealed &&
+        if ((watched == sidePanel_ || watched == revealEdge_) && pointerRevealed_ && state_ == SidePanelState::Revealed &&
             !pointerOverPanel(QCursor::pos()))
           hideTimer_->start();
         break;
       case QEvent::Enter:
+        // Not while the pointer still rests where a navigation collapsed it
+        // (the edge appearing under it reports an Enter of its own).
+        if (watched == revealEdge_ && !revealSuppressed_) {
+          pointerRevealed_ = true;
+          evaluate();
+        }
         if (watched == sidePanel_) hideTimer_->stop();
         break;
       case QEvent::MouseMove: {
         auto *widget = qobject_cast<QWidget *>(watched);
-        if (!widget || !bodyContainer_ || (widget != bodyContainer_ && !bodyContainer_->isAncestorOf(widget)))
+        if (!widget) {
+          // A native Wayland page is a foreign QWindow embedded in the body
+          // (createWindowContainer): its moves never reach a QWidget. Widget
+          // windows are skipped (their QWidget gets the same event below).
+          if (isEmbeddedPageWindow(qobject_cast<QWindow *>(watched)))
+            updatePanelForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+          break;
+        }
+        if (!bodyContainer_ || (widget != bodyContainer_ && !bodyContainer_->isAncestorOf(widget)))
           break;
         updatePanelForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
         break;
@@ -414,6 +581,15 @@ bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
   return QObject::eventFilter(watched, event);
 }
 
+bool BrowserLayoutController::isEmbeddedPageWindow(const QWindow *window) const {
+  if (!window || !bodyContainer_ || window->inherits("QWidgetWindow")) return false;
+  const QWindow *topLevel = bodyContainer_->window() ? bodyContainer_->window()->windowHandle() : nullptr;
+  if (!topLevel || window == topLevel) return false;
+  for (const QWindow *ancestor = window->parent(); ancestor; ancestor = ancestor->parent())
+    if (ancestor == topLevel) return true;
+  return false;
+}
+
 void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos) {
   if (!isAutoHideActive() || fullScreen_ || !bodyContainer_ || !sidePanel_) return;
   if (state_ != SidePanelState::Collapsed && state_ != SidePanelState::Revealed) return;
@@ -423,10 +599,12 @@ void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos) {
   if (state_ == SidePanelState::Collapsed) {
     // A narrow band along the panel's own edge of the body (the page area),
     // so ordinary page use never reveals it.
-    const int edgeDistance = panelOnLeft() ? local.x() : body.width() - 1 - local.x();
-    if (local.y() >= 0 && local.y() < body.height() && edgeDistance >= 0 && edgeDistance < kRevealEdgePx) {
+    if (pointerInRevealBand(globalPos)) {
+      if (revealSuppressed_) return;  // still resting where a navigation collapsed it
       pointerRevealed_ = true;
       evaluate();
+    } else {
+      revealSuppressed_ = false;  // left the band: the next arrival reveals
     }
     return;
   }
@@ -442,6 +620,14 @@ void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos) {
     return;
   }
   if (!hideTimer_->isActive()) hideTimer_->start();
+}
+
+void BrowserLayoutController::revealForKeyboard() {
+  if (mode_ == BrowserLayoutMode::Classic || fullScreen_) return;
+  hideTimer_->stop();
+  revealSuppressed_ = false;
+  pointerRevealed_ = true;
+  evaluate();
 }
 
 } // namespace dalinira::layout

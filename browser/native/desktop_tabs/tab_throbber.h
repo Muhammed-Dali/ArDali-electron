@@ -8,7 +8,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QUuid>
-#include <QWebEngineView>
+
 
 class TabThrobber final : public QObject {
   Q_OBJECT
@@ -22,7 +22,6 @@ class TabThrobber final : public QObject {
     QIcon cachedFavicon;
     bool isLoading = false;
     bool visibleOnTabBar = false;
-    qint64 startTimeMs = 0;
   };
 
   static TabThrobber &instance();
@@ -30,7 +29,7 @@ class TabThrobber final : public QObject {
   explicit TabThrobber(QObject *parent = nullptr);
   ~TabThrobber() override = default;
 
-  void startLoading(const QObject *view, QObject *ownerWindow, qint64 currentTimeMs = 0);
+  void startLoading(const QObject *view, QObject *ownerWindow);
   void finishLoading(const QObject *view, bool success);
   void cacheFavicon(const QObject *view, const QIcon &icon);
   void updateOwner(const QObject *view, QObject *newOwner);

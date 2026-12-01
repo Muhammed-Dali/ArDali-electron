@@ -36,49 +36,32 @@ set(required_files
   "${stage}/usr/share/icons/hicolor/256x256/apps/dalinira.png"
   "${stage}/usr/share/icons/hicolor/128x128/apps/dalinira.png"
   "${stage}/usr/share/icons/hicolor/32x32/apps/dalinira.png"
-  "${executable_root}/dalinira-webengine-process"
+  "${executable_root}/dalinira-pac-sandbox"
+  "${executable_root}/fonts-standard/MANIFEST.sha256"
+  "${executable_root}/fonts-standard/fonts.conf.in"
+  "${executable_root}/fonts-standard/fonts/noto/NotoSans-Regular.ttf"
+  "${executable_root}/fonts-standard/fonts/liberation/LiberationSans-Regular.ttf"
+  "${executable_root}/fonts-standard/LICENSES"
+  "${executable_root}/gecko-host/application.ini"
+  "${executable_root}/gecko-host/omni.ja"
+  "${executable_root}/gecko-host/distribution/policies.json"
+  "${executable_root}/gecko-host/distribution/extensions/uBlock0@raymondhill.net.xpi"
   "${stage}/usr/share/dalinira-browser/i18n"
-  "${stage}/usr/share/dalinira-browser/resources/adblock/NOTICE.txt"
 )
-# The WebKit engine's web process extension (network filtering), when built.
-if(DALINIRA_EXPECT_WEBKIT)
-  list(APPEND required_files "${executable_root}/webkit-extensions/libdalinira-webkit-extension.so")
-endif()
-# The private WebKitGTK runtime, when the build uses one: exactly the runtime
-# part of WebKitGTK at the prefix compiled into it, plus its legal files.
-set(webkit_runtime "${executable_root}/webkit")
-if(DALINIRA_EXPECT_WEBKIT_RUNTIME)
-  list(APPEND required_files
-    "${webkit_runtime}/lib/libwebkit2gtk-4.1.so.0"
-    "${webkit_runtime}/lib/libjavascriptcoregtk-4.1.so.0"
-    "${webkit_runtime}/lib/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so"
-    "${webkit_runtime}/libexec/webkit2gtk-4.1/WebKitWebProcess"
-    "${webkit_runtime}/libexec/webkit2gtk-4.1/WebKitNetworkProcess"
-    "${webkit_runtime}/libexec/webkit2gtk-4.1/WebKitGPUProcess"
-    "${webkit_runtime}/share/locale/tr/LC_MESSAGES/WebKitGTK-4.1.mo"
-    "${webkit_runtime}/BUILD-INFO"
-    "${stage}/usr/share/doc/dalinira-browser/webkitgtk/LICENSE.WebKitGTK"
-    "${stage}/usr/share/doc/dalinira-browser/webkitgtk/SOURCE.md"
-    "${stage}/usr/share/doc/dalinira-browser/webkitgtk/COPYRIGHT.debian"
-    "${stage}/usr/share/doc/dalinira-browser/webkitgtk/BUILD-INFO"
-  )
-  file(GLOB runtime_patches "${stage}/usr/share/doc/dalinira-browser/webkitgtk/patches/*.patch")
-  if(NOT runtime_patches)
-    message(FATAL_ERROR "the WebKit runtime's patches are not installed with its license files")
+# Retired engines must never enter a staged package.
+foreach(retired_path "${executable_root}/dalinira-webengine-process"
+    "${executable_root}/webkit" "${executable_root}/webkit-extensions")
+  if(EXISTS "${retired_path}")
+    message(FATAL_ERROR "retired engine artifact installed: ${retired_path}")
   endif()
-  foreach(development_file
-      "${webkit_runtime}/include"
-      "${webkit_runtime}/bin"
-      "${webkit_runtime}/lib/pkgconfig"
-      "${webkit_runtime}/lib/libwebkit2gtk-4.1.so"
-      "${webkit_runtime}/lib/libjavascriptcoregtk-4.1.so"
-      "${webkit_runtime}/libexec/webkit2gtk-4.1/jsc")
-    if(EXISTS "${development_file}")
-      message(FATAL_ERROR "development file in the packaged WebKit runtime: ${development_file}")
-    endif()
-  endforeach()
-elseif(EXISTS "${webkit_runtime}")
-  message(FATAL_ERROR "WebKit runtime installed by a build without one: ${webkit_runtime}")
+endforeach()
+if(DALINIRA_EXPECT_GECKO_RUNTIME)
+  list(APPEND required_files "${executable_root}/gecko/firefox"
+    "${executable_root}/gecko/libxul.so" "${executable_root}/gecko/plugin-container")
+endif()
+if(DALINIRA_EXPECT_TOR_RUNTIME)
+  execute_process(COMMAND "${executable_root}/dalinira-browser" --check-tor-runtime
+                  COMMAND_ERROR_IS_FATAL ANY)
 endif()
 
 foreach(required_file IN LISTS required_files)

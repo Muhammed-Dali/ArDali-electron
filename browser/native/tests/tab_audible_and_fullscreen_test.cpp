@@ -10,10 +10,7 @@
 #include <QMainWindow>
 #include <QTabBar>
 #include <QTemporaryDir>
-#include <QWebEnginePage>
-#include <QWebEngineProfile>
-#include <QWebEngineSettings>
-#include <QWebEngineView>
+#include "engine/engine_view.h"
 #include <QWidget>
 
 #include <iostream>
@@ -36,11 +33,9 @@ int main(int argc, char *argv[]) {
   // 2. Verify TabManager Audible State
   TabManager tabManager;
   QObject owner;
-  QWebEngineProfile profile(&app);
-  QWebEngineView webView;
-  webView.setPage(new QWebEnginePage(&profile, &webView));
+  dalinira::engine::EngineView webView;
 
-  const auto tabId = tabManager.registerTab(&webView, &owner, false, QStringLiteral("YouTube - Music"));
+  const auto tabId = tabManager.registerEngineTab(&webView, &owner, false, QStringLiteral("YouTube - Music"));
   const TabManager::TabRecord *record = tabManager.record(tabId);
   if (!record || record->recentlyAudible) {
     std::cerr << "Tab should not be audible by default\n";
@@ -155,25 +150,12 @@ int main(int argc, char *argv[]) {
 
   // No content process (an unrendered page): nothing is measured.
   if (dalinira::TabResourceModel::readProcessUsage(0).valid ||
-      dalinira::TabResourceModel::readProcessUsage(webView.page()->renderProcessPid()).valid) {
+      dalinira::TabResourceModel::readProcessUsage(webView.contentProcessId()).valid) {
     std::cerr << "an unrendered page has no measurable content process\n";
     return 1;
   }
 
   hoverCard.hideCard();
-
-  // 7. Verify FullScreenSupportEnabled on Profile
-  QTemporaryDir dataDir;
-  BrowserPolicy policy;
-  BrowserProfileService profileService(dataDir.path(), &policy);
-  if (profileService.profile() && profileService.profile()->settings()) {
-    const bool fullScreenEnabled = profileService.profile()->settings()->testAttribute(
-        QWebEngineSettings::FullScreenSupportEnabled);
-    if (!fullScreenEnabled) {
-      std::cerr << "FullScreenSupportEnabled must be true on profile\n";
-      return 1;
-    }
-  }
 
   // 8. Verify FullScreen Window State & Chrome Preservation Logic
   struct FullScreenHarness {

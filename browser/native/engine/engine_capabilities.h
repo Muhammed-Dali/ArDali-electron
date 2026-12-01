@@ -12,7 +12,6 @@ enum class EngineCapability {
   PrivateProfile,
   Favicons,
   Downloads,
-  AdBlock,
   AdultContentProtection,
   Permissions,
   AudioEffects,
@@ -21,7 +20,15 @@ enum class EngineCapability {
   Fullscreen,
   Print,
   DevTools,
-  MediaRouting
+  MediaRouting,
+  // Page translation (needs the engine to run DaliNira's translation script).
+  Translation,
+  // "Save page as" writes the page itself (HTML), not a PDF of it.
+  PageSave,
+  // "Save as PDF" writes the rendered page to a PDF file.
+  PrintToPdf,
+  // Native vault password autofill through a feature-negotiated host actor.
+  PasswordAutofill
 };
 
 class EngineCapabilities {

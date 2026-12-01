@@ -1,0 +1,47 @@
+# DaliNira dedicated Gecko runtime: Firefox ESR 153.7.0esr, unmodified upstream
+# source (no patches). Consumed by tools/build_gecko_esr.sh, which supplies
+# MOZ_OBJDIR, MOZBUILD_STATE_PATH and the fixed environment. Every option here
+# is part of the recipe hash recorded in the build attestations.
+
+ac_add_options --enable-application=browser
+
+# Optimised, non-debug, hardened. No LTO and no PGO: LTO does not fit this
+# machine's memory, and PGO needs a running browser (profile-driven, not
+# reproducible). Both are documented limitations versus Mozilla's own builds.
+ac_add_options --enable-release
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --enable-hardening
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+
+# Reproducibility: source/object paths are remapped in C/C++ and Rust outputs
+# so the result does not depend on where a build ran; the build ID is fixed by
+# MOZ_BUILD_DATE in tools/build_gecko_esr.sh.
+ac_add_options --enable-path-remapping=c,rust
+ac_add_options --disable-geckodriver
+
+# No in-application updater: updates arrive as DaliNira runtime/package
+# updates (see the security-update procedure in the release evidence).
+ac_add_options --disable-updater
+ac_add_options --disable-crashreporter
+
+# No toolchain or sysroot downloads during the build: the toolchain is the
+# recorded local one. wasi-sysroot is provided locally to enable Mozilla's
+# RLBox wasm-sandboxed third-party libraries (graphite, ogg, hunspell, expat,
+# woff2, soundtouch). DALINIRA_WASI_ROOT is the directory that holds
+# wasi-toolchain/ and wasi-bin/ (tools/build_gecko_esr.sh sets it; default:
+# the build's work directory).
+ac_add_options --disable-bootstrap
+ac_add_options --with-wasi-sysroot="${DALINIRA_WASI_ROOT:?set DALINIRA_WASI_ROOT}/wasi-toolchain/usr/share/wasi-sysroot"
+export WASM_CC="${DALINIRA_WASI_ROOT}/wasi-bin/wasm-cc"
+export WASM_CXX="${DALINIRA_WASI_ROOT}/wasi-bin/wasm-cxx"
+
+ac_add_options --enable-linker=lld
+export CC=clang
+export CXX=clang++
+
+# Unofficial branding (no Mozilla trademark grant is inferred) and no
+# Mozilla-hosted telemetry/data-reporting defaults (MOZILLA_OFFICIAL unset).
+ac_add_options --with-distribution-id=org.dalinira
+

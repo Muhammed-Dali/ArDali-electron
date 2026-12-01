@@ -3,7 +3,6 @@
 #include <QByteArray>
 #include <QString>
 
-#include "engine/engine_type.h"
 
 namespace dalinira::engine {
 
@@ -11,21 +10,10 @@ namespace dalinira::engine {
 // backends DaliNira uses on it. Decided once, before QApplication exists,
 // because Qt and GDK read QT_QPA_PLATFORM / GDK_BACKEND only at start-up.
 //
-//   Chromium (QtWebEngine) works with any Qt platform plugin: native X11,
-//   XWayland (xcb on a Wayland session) and native Wayland. On a Wayland
-//   session DaliNira prefers XWayland unless the user chose a platform
-//   (QT_QPA_PLATFORM=wayland), because tab dragging between windows needs
-//   global window positions, which native Wayland does not expose.
-//
-//   WebKit (WebKitGTK 4.1) is embedded as an XEmbed GtkPlug inside a native
-//   Qt child window. That needs Qt on xcb and GDK on x11 talking to the same
-//   X server; a native Wayland surface cannot host a foreign GTK window. On a
-//   Wayland session WebKit therefore always runs through XWayland, and when
-//   the session has no XWayland at all WebKit is unavailable.
-//
-//   Gecko (experimental) runs in a separate host process whose X11 window is
-//   embedded into a Qt window: Qt on xcb, XWayland on Wayland sessions, and
-//   unavailable without an X server, as WebKit.
+// Gecko runs in DaliNira's separate host process, whose X11 window is
+// embedded into a Qt window: Qt runs on xcb on native X11 sessions and through
+// XWayland on Wayland sessions. Native Wayland is an explicit preview until
+// security and real desktop acceptance pass; the default remains X11.
 enum class DisplayServer { X11, Wayland, Unknown };
 
 struct DisplayEnvironment {
@@ -44,14 +32,31 @@ struct DisplayPlan {
   QByteArray gdkBackend;   // GDK_BACKEND to set; empty: keep the current value
   bool engineSupported = true;  // false: the engine cannot show pages on this display
   QString note;            // why the plan overrides the user's or Qt's choice
+  bool nativeWayland = false; // explicit preview only until desktop acceptance passes
 };
 
-DisplayPlan planDisplay(EngineType engine, const DisplayEnvironment &environment);
+DisplayPlan planDisplay(const DisplayEnvironment &environment, bool nativeWaylandPreview = false);
 void applyDisplayPlan(const DisplayPlan &plan);
 
-// After QGuiApplication exists: the windowing backend actually in use.
+// Measured only after QGuiApplication initialization. Environment hints never
+// establish a native connection or authorize a presentation backend.
+enum class DisplayTransport { Unknown, Headless, X11, Wayland };
+struct DisplayConnection {
+  DisplayTransport transport = DisplayTransport::Unknown;
+  bool connected = false;
+  bool verifiedXWayland = false; // server advertises XWAYLAND, not a session hint
+  QString platform;
+};
+struct DisplayCapabilities {
+  bool presentation = false;
+  bool tabReorder = true;
+  bool liveTabTransfer = false;
+  bool simultaneousSurfaces = false;
+  QString reason;
+};
+DisplayConnection currentDisplayConnection();
+DisplayCapabilities displayCapabilities(const DisplayConnection &connection);
 bool qtUsesX11();
-// "x11", "xwayland", "wayland" or Qt's platform name (e.g. "offscreen").
 QString activeDisplayBackend();
 
 }  // namespace dalinira::engine

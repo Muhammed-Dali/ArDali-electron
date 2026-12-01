@@ -108,6 +108,7 @@ GeckoValidatedRuntime GeckoRuntime::validate(const GeckoRuntimePaths &paths, QSt
   GeckoValidatedRuntime runtime;
   QString applicationName;
   QString maxVersion;
+  QString minVersion;
   if (!gre.isEmpty()) {
     runtime.greDirectory = gre;
     runtime.executable = gre + QStringLiteral("/firefox");
@@ -119,9 +120,16 @@ GeckoValidatedRuntime GeckoRuntime::validate(const GeckoRuntimePaths &paths, QSt
     // The update-disable policy is read from the host application through
     // browser.policies.alternatePath, which only Nightly builds honour.
     QFile constants(gre + QStringLiteral("/modules/AppConstants.sys.mjs"));
-    if (!constants.open(QIODevice::ReadOnly) || !constants.readAll().contains("NIGHTLY_BUILD: true,")) {
-      found.append(QStringLiteral("the Gecko runtime is not a Nightly development build; packaged runtimes need "
-                                  "DaliNira's dedicated Gecko build to disable application updates"));
+    if (!constants.open(QIODevice::ReadOnly)) {
+      found.append(QStringLiteral("failed to read %1/modules/AppConstants.sys.mjs").arg(gre));
+    } else {
+      const QByteArray content = constants.readAll();
+      const bool updaterDisabled = content.contains("MOZ_UPDATER: false,");
+      const bool nightlyBuild = content.contains("NIGHTLY_BUILD: true,");
+      if (!updaterDisabled && !nightlyBuild) {
+        found.append(QStringLiteral("the Gecko runtime is not a Nightly development build and does not disable application updates; "
+                                    "packaged runtimes need DaliNira's dedicated Gecko build to disable application updates"));
+      }
     }
     if (QFileInfo::exists(gre + QStringLiteral("/distribution/policies.json"))) {
       found.append(QStringLiteral("%1/distribution/policies.json would take precedence over the host's update policy").arg(gre));
@@ -140,6 +148,7 @@ GeckoValidatedRuntime GeckoRuntime::validate(const GeckoRuntimePaths &paths, QSt
     }
     applicationName = iniValue(runtime.applicationIni, QStringLiteral("App"), QStringLiteral("Name"));
     maxVersion = iniValue(runtime.applicationIni, QStringLiteral("Gecko"), QStringLiteral("MaxVersion"));
+    minVersion = iniValue(runtime.applicationIni, QStringLiteral("Gecko"), QStringLiteral("MinVersion"));
     if (applicationName != QLatin1String("DaliNiraGeckoHost")) {
       found.append(QStringLiteral("%1 is not the DaliNira Gecko Host").arg(runtime.applicationIni));
     }
@@ -158,10 +167,20 @@ GeckoValidatedRuntime GeckoRuntime::validate(const GeckoRuntimePaths &paths, QSt
       }
     }
   }
-  if (!runtime.milestone.isEmpty() && maxVersion.endsWith(QLatin1String(".*")) &&
-      majorVersion(runtime.milestone) != majorVersion(maxVersion)) {
-    found.append(QStringLiteral("Gecko %1 is not the version the host application supports (%2)")
-                     .arg(runtime.milestone, maxVersion));
+  if (!runtime.milestone.isEmpty()) {
+    const int actualMajor = majorVersion(runtime.milestone);
+    const int maxMajor = maxVersion.endsWith(QLatin1String(".*")) ? majorVersion(maxVersion) : -1;
+    const int minMajor = !minVersion.isEmpty() ? majorVersion(minVersion) : -1;
+    bool supported = (actualMajor >= 0);
+    if (supported && maxMajor >= 0 && minMajor >= 0) {
+      supported = (actualMajor >= minMajor && actualMajor <= maxMajor);
+    } else if (supported && maxMajor >= 0) {
+      supported = (actualMajor == maxMajor);
+    }
+    if (!supported) {
+      found.append(QStringLiteral("Gecko %1 is not the version the host application supports (%2)")
+                       .arg(runtime.milestone, maxVersion));
+    }
   }
 
   if (problems) *problems = found;
@@ -173,6 +192,21 @@ GeckoRuntimePaths GeckoRuntime::developmentPaths() {
   GeckoRuntimePaths paths;
   paths.greDirectory = qEnvironmentVariable("DALINIRA_GECKO_RUNTIME");
   paths.hostApplicationDirectory = qEnvironmentVariable("DALINIRA_GECKO_HOST_APP");
+  // Staged/installed layouts must be independent of the developer's build
+  // directory. Discovery does not bypass validate(): the selected files and
+  // directory chains still undergo the same trust/version/policy checks.
+  // main.cpp validates the selected engine before QApplication exists.
+  // Linux's executable link also avoids relying on argv[0] or the cwd.
+  const QString executablePath = QFileInfo(QStringLiteral("/proc/self/exe")).canonicalFilePath();
+  if (!executablePath.isEmpty()) {
+    const QDir executableDirectory(QFileInfo(executablePath).absolutePath());
+    const QString bundledGre = executableDirectory.filePath(QStringLiteral("gecko"));
+    const QString bundledHost = executableDirectory.filePath(QStringLiteral("gecko-host"));
+    if (paths.greDirectory.isEmpty() && QFileInfo(bundledGre).isDir())
+      paths.greDirectory = bundledGre;
+    if (paths.hostApplicationDirectory.isEmpty() && QFileInfo(bundledHost).isDir())
+      paths.hostApplicationDirectory = bundledHost;
+  }
 #if defined(DALINIRA_GECKO_DEVELOPMENT_RUNTIME)
   if (paths.greDirectory.isEmpty()) paths.greDirectory = QStringLiteral(DALINIRA_GECKO_DEVELOPMENT_RUNTIME);
 #endif
@@ -180,6 +214,13 @@ GeckoRuntimePaths GeckoRuntime::developmentPaths() {
   if (paths.hostApplicationDirectory.isEmpty()) paths.hostApplicationDirectory = QStringLiteral(DALINIRA_GECKO_HOST_APP_DIR);
 #endif
   return paths;
+}
+
+QString GeckoRuntime::standardFontsRoot() {
+  const QString executablePath = QFileInfo(QStringLiteral("/proc/self/exe")).canonicalFilePath();
+  if (executablePath.isEmpty()) return {};
+  const QString root = QFileInfo(QFileInfo(executablePath).absolutePath() + QStringLiteral("/fonts-standard")).canonicalFilePath();
+  return !root.isEmpty() && QFileInfo(root).isDir() ? root : QString();
 }
 
 }  // namespace dalinira::engine

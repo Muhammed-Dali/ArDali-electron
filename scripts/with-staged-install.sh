@@ -4,8 +4,8 @@
 # the package's files are mounted at their real install paths. Everything
 # else (display, GPU, D-Bus, audio, the user's home) is the real system;
 # /usr/share/doc is replaced by an empty tmpfs so the package's
-# documentation directory can be mounted there. Used to validate a built package, the
-# private WebKitGTK runtime above all, whose paths are compiled in.
+# documentation directory can be mounted there. Used to validate a built package
+# (the bundled Gecko runtime above all) at its installed paths.
 #
 #   scripts/with-staged-install.sh ROOT -- COMMAND [ARG...]
 #

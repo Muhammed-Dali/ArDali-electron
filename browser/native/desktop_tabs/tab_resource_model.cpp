@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QSet>
 
 #include <unistd.h>
 
@@ -37,6 +38,17 @@ TabActivity TabResourceModel::activityFor(TabLifecycleState lifecycle, bool visi
 }
 
 TabResourceSnapshot TabResourceModel::snapshot(const QUuid &id, const QVector<TabResourceInput> &tabs) {
+  // Prune state for closed tabs/processes. No asynchronous callbacks or global
+  // polling: the visible hover card asks for one current snapshot every 1.5 s.
+  QSet<QUuid> liveTabs;
+  QSet<qint64> liveProcesses;
+  for (const auto &tab : tabs) {
+    liveTabs.insert(tab.id);
+    if (tab.processId > 0) liveProcesses.insert(tab.processId);
+  }
+  missingSince_.removeIf([&](auto it) { return !liveTabs.contains(it.key()); });
+  lastDedicatedBytes_.removeIf([&](auto it) { return !liveTabs.contains(it.key()); });
+  cpuSamples_.removeIf([&](auto it) { return !liveProcesses.contains(it.key()); });
   TabResourceSnapshot result;
   const TabResourceInput *self = nullptr;
   for (const TabResourceInput &tab : tabs) {
@@ -50,6 +62,7 @@ TabResourceSnapshot TabResourceModel::snapshot(const QUuid &id, const QVector<Ta
   if (result.activity == TabActivity::Sleeping) {
     // A sleeping tab has no content process of its own any more; whatever it
     // shared keeps running for the other tabs, not for this one.
+    missingSince_.remove(id);
     result.memory = TabMemoryAttribution::Released;
     result.tabMemoryBytes = 0;
     result.tabMemoryExact = true;
@@ -59,14 +72,23 @@ TabResourceSnapshot TabResourceModel::snapshot(const QUuid &id, const QVector<Ta
   // Only a figure measured in the tab's current situation may be shown as
   // "before sleep"; an older one (e.g. from before it shared its process) is dropped.
   lastDedicatedBytes_.remove(id);
-  if (self->processId <= 0) return result;  // Unavailable
+  const auto missing = [&] {
+    const qint64 now = clock_();
+    if (!missingSince_.contains(id)) missingSince_.insert(id, now);
+    // A failed lookup/read must settle, even if navigation keeps redirecting
+    // or the extension never reports a process. Later good samples recover.
+    if (now - missingSince_.value(id) < 5000) result.memory = TabMemoryAttribution::Loading;
+    return result;
+  };
+  if (self->processId <= 0) return missing();
 
   result.processId = self->processId;
   for (const TabResourceInput &tab : tabs) {
     if (tab.processId == self->processId && tab.lifecycle != TabLifecycleState::Discarded) ++result.tabsInProcess;
   }
   const ProcessUsage usage = reader_(self->processId);
-  if (!usage.valid) return result;
+  if (!usage.valid) return missing();
+  missingSince_.remove(id);
   result.processMemoryBytes = usage.pssBytes;
   result.processPrivateBytes = usage.privateBytes;
 

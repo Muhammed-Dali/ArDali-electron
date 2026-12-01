@@ -1,18 +1,39 @@
 #include <QApplication>
-#include <QWebEngineView>
-#include <QWebEngineProfile>
-#include <QWebEngineScriptCollection>
 #include <QTemporaryDir>
 #include <cassert>
 #include <iostream>
 
+#include "audio/audio_platform_policy.h"
 #include "audio/web_audio_effects_controller.h"
-#include "blocker/dalinira_blocker_service.h"
-#include "blocker/dalinira_blocker_request_interceptor.h"
+#include "engine/engine_view.h"
 #include "pulse/song_recognition_service.h"
 #include "pulse/song_finder_settings.h"
 #include "downloads/media_download_service.h"
-#include "blocker/dalinira_blocker_shield_button.h"
+
+namespace {
+
+class TestAudioEngineView final : public dalinira::engine::EngineView {
+ public:
+  using EngineView::EngineView;
+  QUrl url() const override { return url_; }
+  void setTestUrl(const QUrl &url) {
+    url_ = url;
+    emit urlChanged(url);
+  }
+  void configureAudioBootstrap(const QJsonObject &config, const QUrl &localPlayer) override {
+    bootstrapConfig = config;
+    bootstrapLocalPlayer = localPlayer;
+    bootstrapEnabled = config.value(QStringLiteral("enabled")).toBool();
+  }
+  bool bootstrapEnabled = false;
+  QJsonObject bootstrapConfig;
+  QUrl bootstrapLocalPlayer;
+
+ private:
+  QUrl url_;
+};
+
+}  // namespace
 
 int main(int argc, char *argv[]) {
   qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -26,31 +47,43 @@ int main(int argc, char *argv[]) {
     auto *audioController = new WebAudioEffectsController(&app);
     assert(audioController->equalizerFrequencies().size() == 32);
 
-    auto *view = new QWebEngineView();
-    auto *page = new QWebEnginePage(QWebEngineProfile::defaultProfile(), view);
-    view->setPage(page);
+    auto *view = new TestAudioEngineView();
+    view->setTestUrl(QUrl(QStringLiteral("https://www.youtube.com/watch?v=test")));
 
-    audioController->registerWebView(view, QUrl(QStringLiteral("https://www.youtube.com/watch?v=test")));
+    // Effects start off in a fresh profile (persisted switch, default off):
+    // a page carries no active audio runtime until they are switched on.
+    assert(!audioController->enabled());
+    audioController->registerEngineView(view, view->url());
+    assert(!view->bootstrapEnabled);
 
-    // Verify document bootstrap was installed into page scripts
-    QWebEngineScriptCollection &scripts = page->scripts();
-    const auto installed = scripts.find(QStringLiteral("dalinira-web-audio-document-bootstrap"));
-    assert(!installed.isEmpty());
-    assert(installed.first().name() == QStringLiteral("dalinira-web-audio-document-bootstrap"));
-    assert(installed.first().sourceCode().contains(QStringLiteral("hostname === domain")));
+    const auto checkBootstrap = [&](TestAudioEngineView *target) {
+      assert(target->bootstrapEnabled);
+      assert(target->bootstrapLocalPlayer.isEmpty());
+      assert(target->bootstrapConfig.value(QStringLiteral("equalizer")).toObject().contains(QStringLiteral("bands")));
+    };
+    audioController->setEnabled(true);
+    assert(audioController->enabled());
+    checkBootstrap(view);
+    assert(dalinira::audio::isSupportedAudioPlatform(QUrl(QStringLiteral("https://www.youtube.com/watch?v=test"))));
+    assert(!dalinira::audio::isSupportedAudioPlatform(QUrl(QStringLiteral("https://amazon.com/"))));
 
-    auto *normalView = new QWebEngineView();
-    auto *normalPage = new QWebEnginePage(QWebEngineProfile::defaultProfile(), normalView);
-    normalView->setPage(normalPage);
-    audioController->registerWebView(normalView, QUrl(QStringLiteral("https://amazon.com/")));
-    assert(normalPage->scripts().find(QStringLiteral("dalinira-web-audio-document-bootstrap")).isEmpty());
-    emit normalView->urlChanged(QUrl(QStringLiteral("https://music.youtube.com/")));
-    assert(!normalPage->scripts().find(QStringLiteral("dalinira-web-audio-document-bootstrap")).isEmpty());
-    emit normalView->urlChanged(QUrl(QStringLiteral("https://amazon.com/")));
-    assert(normalPage->scripts().find(QStringLiteral("dalinira-web-audio-document-bootstrap")).isEmpty());
+    auto *normalView = new TestAudioEngineView();
+    normalView->setTestUrl(QUrl(QStringLiteral("https://amazon.com/")));
+    audioController->registerEngineView(normalView, normalView->url());
+    checkBootstrap(normalView);  // guarded: refused by the runtime on amazon.com
+    normalView->setTestUrl(QUrl(QStringLiteral("https://music.youtube.com/")));
+    checkBootstrap(normalView);  // replaced, never duplicated
+    normalView->setTestUrl(QUrl(QStringLiteral("https://amazon.com/")));
+    checkBootstrap(normalView);
+
+    // Switched off: disabled on every page.
+    audioController->setEnabled(false);
+    assert(!view->bootstrapEnabled);
+    assert(!normalView->bootstrapEnabled);
 
     // Verify parameter adjustments
     audioController->setEnabled(true);
+    checkBootstrap(view);
     audioController->setBassDb(12.0);
     audioController->setEqualizerBand(0, 6.0);
     assert(audioController->bassDb() == 12.0);
@@ -59,36 +92,6 @@ int main(int argc, char *argv[]) {
     delete normalView;
     delete view;
     std::cout << "PASS: Audio Effects Controller & View Registration" << std::endl;
-  }
-
-  // 2. Test Blocker Service & Tab Tracking
-  {
-    std::cout << "Testing Blocker Service & Tab Tracking..." << std::endl;
-    QTemporaryDir tempDir;
-    assert(tempDir.isValid());
-
-    auto *blockerService = new DaliNiraBlockerService(tempDir.path(), &app);
-    const quint64 testTabId = 0x12345678;
-    const QUrl testUrl("https://example.com/news");
-
-    blockerService->registerTab(testTabId, testUrl);
-    blockerService->setActiveTabId(testTabId);
-    assert(blockerService->activeTabId() == testTabId);
-
-    // Verify evaluateRequest works
-    const QUrl adUrl("https://doubleclick.net/ad");
-    RequestDecision decision = blockerService->evaluateRequest(adUrl, 0, testUrl, testTabId, QStringLiteral("get"));
-    std::cout << "Blocker decision action: " << static_cast<int>(decision.action) << std::endl;
-    assert(decision.action == DaliNiraBlockerAction::Block ||
-           decision.action == DaliNiraBlockerAction::Allow ||
-           decision.action == DaliNiraBlockerAction::Redirect ||
-           decision.action == DaliNiraBlockerAction::ModifyHeaders);
-
-    const auto stats = blockerService->statsForTab(testTabId);
-    assert(stats.allowedRequests >= 0);
-
-    blockerService->unregisterTab(testTabId);
-    std::cout << "PASS: Blocker Service & Tab Tracking" << std::endl;
   }
 
   // 3. Test Song Recognition Service & Metadata
@@ -122,88 +125,6 @@ int main(int argc, char *argv[]) {
     assert(!MediaDownloadService::isSupportedMediaUrl(QUrl("dalinira://newtab/")));
     assert(!MediaDownloadService::isSupportedMediaUrl(QUrl("about:blank")));
     std::cout << "PASS: Media Detection Service URL Support" << std::endl;
-  }
-
-  // 5. Test Ad Blocker Per-Tab State, Internal Page Neutralization & Detach Preservation
-  {
-    std::cout << "Testing Ad Blocker Per-Tab State & Lifecycle..." << std::endl;
-    QTemporaryDir tempDir;
-    auto *blockerService = new DaliNiraBlockerService(tempDir.path(), &app);
-    auto *shieldButton = new DaliNiraBlockerShieldButton(blockerService);
-
-    const quint64 tabYouTube = 1001;
-    const quint64 tabFacebook = 1002;
-    const quint64 tabNewTab = 1003;
-
-    blockerService->registerTab(tabYouTube, QUrl("https://www.youtube.com/watch?v=123"));
-    blockerService->registerTab(tabFacebook, QUrl("https://www.facebook.com/feed"));
-    blockerService->registerTab(tabNewTab, QUrl("dalinira://newtab/"));
-
-    // Simulate blocked requests on YouTube
-    for (int i = 0; i < 7; ++i) {
-      blockerService->evaluateRequest(QUrl("https://adservice.google.com/ads.js"), 2,
-                                      QUrl("https://www.youtube.com/watch?v=123"), tabYouTube);
-    }
-    assert(blockerService->statsForTab(tabYouTube).blockedRequests == 7);
-
-    // Simulate blocked requests on Facebook
-    for (int i = 0; i < 3; ++i) {
-      blockerService->evaluateRequest(QUrl("https://ad.doubleclick.net/ad.js"), 2,
-                                      QUrl("https://www.facebook.com/feed"), tabFacebook);
-    }
-    assert(blockerService->statsForTab(tabFacebook).blockedRequests == 3);
-
-    // Verify Tab A (YouTube) activates shield with count 7
-    shieldButton->setInternalPage(false);
-    shieldButton->setActiveHost("youtube.com");
-    shieldButton->setBlockedCount(blockerService->statsForTab(tabYouTube).blockedRequests);
-    assert(shieldButton->blockedCount() == 7);
-    assert(!shieldButton->isInternalPage());
-
-    // Switch to Tab B (dalinira://newtab) -> count must disappear, internal page inactive, but button ALWAYS clickable!
-    shieldButton->setInternalPage(true);
-    shieldButton->setActiveHost(QString());
-    shieldButton->setBlockedCount(0);
-    assert(shieldButton->isEnabled());
-    assert(shieldButton->blockedCount() == 0);
-    assert(shieldButton->isInternalPage());
-
-    // Switch back to Tab A (YouTube) -> count returns to 7
-    shieldButton->setInternalPage(false);
-    shieldButton->setActiveHost("youtube.com");
-    shieldButton->setBlockedCount(blockerService->statsForTab(tabYouTube).blockedRequests);
-    assert(shieldButton->blockedCount() == 7);
-    assert(!shieldButton->isInternalPage());
-
-    // Switch to Tab C (Facebook) -> independent count 3
-    shieldButton->setInternalPage(false);
-    shieldButton->setActiveHost("facebook.com");
-    shieldButton->setBlockedCount(blockerService->statsForTab(tabFacebook).blockedRequests);
-    assert(shieldButton->blockedCount() == 3);
-
-    // Detach YouTube tab into another window -> state preserved
-    blockerService->registerTab(tabYouTube, QUrl("https://www.youtube.com/watch?v=123"));
-    auto *detachedShieldButton = new DaliNiraBlockerShieldButton(blockerService);
-    detachedShieldButton->setInternalPage(false);
-    detachedShieldButton->setActiveHost("youtube.com");
-    detachedShieldButton->setBlockedCount(blockerService->statsForTab(tabYouTube).blockedRequests);
-    assert(detachedShieldButton->blockedCount() == 7);
-
-    // Navigate YouTube tab to Facebook -> host changed, stats reset for new site
-    blockerService->updateTabUrl(tabYouTube, QUrl("https://www.facebook.com/profile"));
-    assert(blockerService->statsForTab(tabYouTube).blockedRequests == 0);
-
-    // Verify internal requests never get blocked count incremented
-    const auto internalDecision = blockerService->evaluateRequest(
-        QUrl("dalinira://newtab/bundle.js"), 2, QUrl("dalinira://newtab/"), tabNewTab);
-    assert(internalDecision.action == DaliNiraBlockerAction::Allow);
-    assert(internalDecision.rulesetId == QStringLiteral("dalinira-internal"));
-    assert(blockerService->statsForTab(tabNewTab).blockedRequests == 0);
-
-    delete detachedShieldButton;
-    delete shieldButton;
-    delete blockerService;
-    std::cout << "PASS: Ad Blocker Per-Tab State & Lifecycle" << std::endl;
   }
 
   // 6. Test Search Engine URL Generation Parity

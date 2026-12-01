@@ -53,9 +53,7 @@ enum class EndDragReason {
 
 enum class TabStyle {
   ChromeCurved,
-  DaliNiraSignature,
-  FloatingPill,
-  DaliNiraConnected
+  FloatingPill
 };
 
 struct TabGeometry {
@@ -77,6 +75,7 @@ struct TabGeometry {
   bool isAudible = false;
   bool isLoading = false;
   bool isSleeping = false;
+  bool isTor = false;
   QString title;
   QIcon icon;
 };

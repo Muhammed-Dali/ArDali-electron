@@ -20,6 +20,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
@@ -30,8 +31,6 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <QWebEnginePage>
-#include <QWebEngineView>
 #include <QWindow>
 #include <functional>
 #include <iostream>
@@ -41,27 +40,14 @@
 #include "core/browser_profile_service.h"
 #include "desktop_tabs/tab_manager.h"
 #include "desktop_tabs/tab_performance_manager.h"
-#include "engine/chromium/chromium_backend.h"
 #include "engine/display_platform.h"
 #include "engine/engine_backend.h"
 #include "engine/engine_storage_manager.h"
 #include "engine/engine_view.h"
-#include "newtab/new_tab_scheme.h"
+#include "engine/gecko/gecko_backend.h"
+#include "engine/gecko/gecko_engine_view.h"
+#include "engine/gecko/gecko_presentation_surface.h"
 #include "session/session_store.h"
-#if defined(DALINIRA_BUILD_WEBKIT)
-#include "engine/webkit/webkit_backend.h"
-#include <X11/Xlib.h>
-#if defined(DALINIRA_TEST_XTEST)
-#include <X11/extensions/XTest.h>
-#endif
-#undef KeyPress
-#undef KeyRelease
-#undef FocusIn
-#undef FocusOut
-#undef None
-#undef Bool
-#undef Status
-#endif
 
 #define CHECK(condition)                                                                    \
   do {                                                                                      \
@@ -88,49 +74,23 @@ DisplayEnvironment env(const char *session, const char *wayland, const char *x11
 }
 
 int runLogic() {
-  // X11 session: nothing to override; GDK follows Qt for Chromium's dialogs.
-  DisplayPlan plan = planDisplay(EngineType::Chromium, env("x11", "", ":0"));
-  CHECK(plan.engineSupported && plan.qpaPlatform.isEmpty() && plan.gdkBackend.isEmpty() && plan.note.isEmpty());
-  plan = planDisplay(EngineType::WebKit, env("x11", "", ":0"));
+  // Gecko: its host's X11 window is embedded via XEmbed on X11 and XWayland.
+  DisplayPlan plan = planDisplay(env("x11", "", ":0"));
   CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && plan.gdkBackend == "x11" && plan.note.isEmpty());
 
-  // Wayland session with XWayland: Chromium prefers XWayland unless the user
-  // chose a platform; an explicit native Wayland choice is honoured.
-  plan = planDisplay(EngineType::Chromium, env("wayland", "wayland-0", ":0"));
-  CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && plan.gdkBackend == "x11");
-  plan = planDisplay(EngineType::Chromium, env("wayland", "wayland-0", ":0", "wayland"));
-  CHECK(plan.engineSupported && plan.qpaPlatform.isEmpty() && plan.gdkBackend == "wayland");
-  plan = planDisplay(EngineType::Chromium, env("wayland", "wayland-0", ":0", "wayland;xcb", "wayland"));
-  CHECK(plan.qpaPlatform.isEmpty() && plan.gdkBackend.isEmpty());
-  // Wayland without XWayland: Qt picks native Wayland by itself.
-  plan = planDisplay(EngineType::Chromium, env("wayland", "wayland-0", ""));
-  CHECK(plan.engineSupported && plan.qpaPlatform.isEmpty() && plan.gdkBackend == "wayland");
-  // XDG_SESSION_TYPE missing (e.g. a nested session): WAYLAND_DISPLAY decides.
-  plan = planDisplay(EngineType::Chromium, env("", "wayland-1", ":1"));
-  CHECK(plan.qpaPlatform == "xcb");
-
-  // WebKit is always XEmbed: XWayland on Wayland, even when the user asked
-  // for native Wayland, and unavailable without any X server.
-  plan = planDisplay(EngineType::WebKit, env("wayland", "wayland-0", ":0"));
-  CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && plan.gdkBackend == "x11" && plan.note.isEmpty());
-  plan = planDisplay(EngineType::WebKit, env("wayland", "wayland-0", ":0", "wayland", "wayland"));
+  plan = planDisplay(env("wayland", "wayland-0", ":0"));
   CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && plan.gdkBackend == "x11" && !plan.note.isEmpty());
-  plan = planDisplay(EngineType::WebKit, env("wayland", "wayland-0", ":0", "xcb", "x11,wayland"));
+  plan = planDisplay(env("wayland", "wayland-0", ":0", "wayland"));
+  CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && plan.gdkBackend == "x11" && !plan.note.isEmpty());
+  plan = planDisplay(env("wayland", "wayland-0", ":0", "xcb", "x11,wayland"));
   CHECK(plan.qpaPlatform.isEmpty() && plan.gdkBackend.isEmpty());
-  plan = planDisplay(EngineType::WebKit, env("wayland", "wayland-0", ""));
+  // XDG_SESSION_TYPE missing (e.g. a nested session): WAYLAND_DISPLAY decides.
+  plan = planDisplay(env("", "wayland-1", ":1"));
+  CHECK(plan.qpaPlatform == "xcb");
+  plan = planDisplay(env("wayland", "wayland-0", ""));
   CHECK(!plan.engineSupported && !plan.note.isEmpty());
   // Headless tooling keeps its platform.
-  plan = planDisplay(EngineType::WebKit, env("wayland", "wayland-0", "", "offscreen"));
-  CHECK(plan.engineSupported && plan.qpaPlatform.isEmpty());
-  // Gecko: its host's X11 window is embedded: Qt on xcb (XWayland), never
-  // native Wayland; no X server at all means Chromium.
-  plan = planDisplay(EngineType::Gecko, env("x11", "", ":0"));
-  CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && plan.gdkBackend == "x11");
-  plan = planDisplay(EngineType::Gecko, env("wayland", "wayland-0", ":0", "wayland"));
-  CHECK(plan.engineSupported && plan.qpaPlatform == "xcb" && !plan.note.isEmpty());
-  plan = planDisplay(EngineType::Gecko, env("wayland", "wayland-0", ""));
-  CHECK(!plan.engineSupported && !plan.note.isEmpty());
-  plan = planDisplay(EngineType::Gecko, env("wayland", "wayland-0", "", "offscreen"));
+  plan = planDisplay(env("wayland", "wayland-0", "", "offscreen"));
   CHECK(plan.engineSupported && plan.qpaPlatform.isEmpty());
   std::cout << "[PASS] display platform plan" << std::endl;
   return 0;
@@ -157,17 +117,14 @@ void settle(int ms) {
   waitUntil([] { return false; }, ms);
 }
 
-// A tab's page widget: the EngineView of a WebKit tab, the QWebEngineView of
-// a Chromium tab.
+// A tab's page widget: the EngineView of a Gecko tab.
 QWidget *pageWidget(BrowserWindow &window, int index) {
   const BrowserTabInfo &info = window.tabInfo(index);
-  if (info.engineView) return info.engineView.data();
-  return info.view.data();
+  return info.engineView.data();
 }
 
 QWidget *currentPage(BrowserWindow &window) {
-  if (auto *engineView = window.currentEngineView()) return engineView;
-  return window.currentView();
+  return window.currentEngineView();
 }
 
 bool isActivePage(QWidget *page) {
@@ -175,18 +132,22 @@ bool isActivePage(QWidget *page) {
   return page->isVisible();
 }
 
-QVariant evaluate(QWidget *view, const QString &script) {
-  // A result can arrive after the timeout below; the callback owns its state.
-  const auto state = std::make_shared<std::pair<bool, QVariant>>(false, QVariant());
-  const auto callback = [state](const QVariant &result) {
-    state->second = result;
-    state->first = true;
-  };
-  if (auto *engineView = qobject_cast<dalinira::engine::EngineView *>(view)) engineView->runJavaScript(script, callback);
-  else if (auto *webView = qobject_cast<QWebEngineView *>(view)) webView->page()->runJavaScript(script, callback);
-  else return {};
-  if (!waitUntil([&] { return state->first; }, 10000)) return {};
-  return state->second;
+// Gecko has no page JavaScript evaluation (fixed host actors only), so the
+// page side is observed through the embedded Gecko presentation surface.
+dalinira::engine::GeckoBackend *gGecko = nullptr;
+
+QJsonObject surfaceState(QWidget *view) {
+  auto *surface = gGecko ? gGecko->surfaceFor(view) : nullptr;
+  return surface ? surface->inspect() : QJsonObject();
+}
+
+// The Gecko surface shows this tab's page, embedded and viewable.
+bool presenting(QWidget *view) {
+  auto *geckoView = qobject_cast<dalinira::engine::GeckoEngineView *>(view);
+  auto *surface = gGecko ? gGecko->surfaceFor(view) : nullptr;
+  if (!geckoView || !surface || !surface->isPresenting(geckoView)) return false;
+  const QJsonObject state = surface->inspect();
+  return state.value(QStringLiteral("insideQtTopLevel")).toBool() && state.value(QStringLiteral("viewable")).toBool();
 }
 
 bool pageReady(BrowserWindow &window, int index, const QString &title) {
@@ -200,69 +161,17 @@ bool focusInside(QWidget *widget) {
   return focus && (focus == widget || widget->isAncestorOf(focus));
 }
 
-// The page's CSS viewport follows the view (resize, maximize, fullscreen).
+// The embedded Gecko window follows the view (resize, maximize, fullscreen):
+// it is presented with exactly the view's size.
 bool viewportFollows(QWidget *view) {
   return waitUntil([&] {
-    const int inner = evaluate(view, QStringLiteral("window.innerWidth")).toInt();
-    return inner > 0 && qAbs(inner - view->width()) <= 2;
+    if (!presenting(view)) return false;
+    const QJsonObject geometry = surfaceState(view).value(QStringLiteral("geometry")).toObject();
+    return view->width() > 0 && geometry.value(QStringLiteral("width")).toInt() == view->width() &&
+           geometry.value(QStringLiteral("height")).toInt() == view->height();
   }, 8000);
 }
 
-#if defined(DALINIRA_BUILD_WEBKIT)
-// Where the X server's keyboard focus is, relative to a WebKit tab's host.
-class XFocusProbe {
- public:
-  XFocusProbe() : display_(XOpenDisplay(nullptr)) {}
-  ~XFocusProbe() {
-    if (display_) XCloseDisplay(display_);
-  }
-  bool valid() const { return display_; }
-  unsigned long focusWindow() const {
-    Window focused = 0;
-    int revert = 0;
-    if (display_) XGetInputFocus(display_, &focused, &revert);
-    return focused;
-  }
-  bool insideWindow(WId host) const {
-    if (!display_ || !host) return false;
-    Window focused = 0;
-    int revert = 0;
-    XGetInputFocus(display_, &focused, &revert);
-    const Window rootWindow = DefaultRootWindow(display_);
-    for (Window w = focused; w > 1 && w != rootWindow;) {  // 0: None, 1: PointerRoot
-      if (w == static_cast<Window>(host)) return true;
-      Window root = 0, parent = 0, *children = nullptr;
-      unsigned int count = 0;
-      if (!XQueryTree(display_, w, &root, &parent, &children, &count)) return false;
-      if (children) XFree(children);
-      w = parent;
-    }
-    return false;
-  }
-#if defined(DALINIRA_TEST_XTEST)
-  // Real key events through the X server, typed only while the X keyboard
-  // focus is verified to be inside `target`, so nothing reaches other windows.
-  bool type(const char *text, WId target) {
-    int event = 0, error = 0, major = 0, minor = 0;
-    if (!display_ || !XTestQueryExtension(display_, &event, &error, &major, &minor)) return false;
-    for (const char *c = text; *c; ++c) {
-      if (!insideWindow(target)) return false;
-      const char keyName[2] = {*c, 0};
-      const KeyCode code = XKeysymToKeycode(display_, XStringToKeysym(keyName));
-      if (!code) return false;
-      XTestFakeKeyEvent(display_, code, True, CurrentTime);
-      XTestFakeKeyEvent(display_, code, False, CurrentTime);
-      XSync(display_, False);
-      settle(40);
-    }
-    return true;
-  }
-#endif
-
- private:
-  Display *display_;
-};
-#endif
 
 void typeIntoQtFocus(const QString &text) {
   for (const QChar ch : text) {
@@ -294,7 +203,11 @@ bool contextMenuMaps(BrowserWindow &window, QWidget *view) {
     }
   });
   poll.start(50);
+  // Gecko content menus are non-modal popups (BrowserWindow::showContentContextMenu):
+  // the call returns at once, so wait for the popup to map.
   window.showPageContextMenu(view->mapToGlobal(view->rect().center()));
+  waitUntil([&] { return mapped; }, 5000);
+  if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) menu->close();
   return mapped;
 }
 
@@ -304,9 +217,8 @@ const char *kPage =
     "<input id=t value=''><p>%1</p>";
 
 int runPhase(const QString &engine, const QString &expectedBackend, const QString &base, int argc, char *argv[]) {
-  const bool webkit = engine == QLatin1String("webkit");
-  const EngineType engineType = webkit ? EngineType::WebKit : EngineType::Chromium;
-  const DisplayPlan plan = planDisplay(engineType, DisplayEnvironment::fromProcess());
+  const EngineType engineType = EngineType::Gecko;
+  const DisplayPlan plan = planDisplay(DisplayEnvironment::fromProcess());
   if (!plan.engineSupported) {
     std::cout << "[SKIP] " << plan.note.toStdString() << std::endl;
     return 77;
@@ -314,45 +226,35 @@ int runPhase(const QString &engine, const QString &expectedBackend, const QStrin
   dalinira::engine::applyDisplayPlan(plan);
   dalinira::application_identity::apply();
   dalinira::engine::EngineBackend::setSelectedEngineType(engineType);
-  if (webkit) QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
-  else registerDaliNiraUrlSchemes();
+  QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
   QApplication app(argc, argv);
   dalinira::application_identity::apply();
   const QString tag = QStringLiteral("[%1/%2]").arg(engine, dalinira::engine::activeDisplayBackend());
   const auto log = [&](const QString &text) { std::cout << tag.toStdString() << ' ' << text.toStdString() << std::endl; };
   log(QStringLiteral("platform %1, plan note: %2").arg(QGuiApplication::platformName(),
                                                        plan.note.isEmpty() ? QStringLiteral("-") : plan.note));
-  CHECK(dalinira::engine::activeDisplayBackend() == expectedBackend);
+  const auto connection=dalinira::engine::currentDisplayConnection();
+  CHECK(connection.connected);
+  if(expectedBackend==QLatin1String("wayland")) CHECK(connection.transport==dalinira::engine::DisplayTransport::Wayland);
+  else CHECK(connection.transport==dalinira::engine::DisplayTransport::X11);
+  CHECK(dalinira::engine::displayCapabilities(connection).presentation);
 
   const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   QDir().mkpath(dataDir);
   BrowserProfileService profileService(dataDir, nullptr, &app);
   dalinira::engine::EngineStorageManager engineStorage(dataDir);
-  if (!webkit) {
-    auto backend = std::make_unique<dalinira::engine::ChromiumBackend>(profileService.profile(), &app);
-    CHECK(backend->initialize(engineStorage));
-    dalinira::engine::EngineBackend::registerBackend(EngineType::Chromium, std::move(backend));
-  }
-#if defined(DALINIRA_BUILD_WEBKIT)
-  else {
-    auto backend = std::make_unique<dalinira::engine::WebKitBackend>(&app);
-    CHECK(backend->initialize(engineStorage));
-    dalinira::engine::EngineBackend::registerBackend(EngineType::WebKit, std::move(backend));
-  }
-  XFocusProbe xfocus;
-  if (webkit) CHECK(xfocus.valid());
-#else
-  else {
-    std::cout << "[SKIP] built without WebKit" << std::endl;
+  auto backend = std::make_unique<dalinira::engine::GeckoBackend>(dalinira::engine::GeckoBackend::Config{}, &app);
+  if (!backend->initialize(engineStorage)) {
+    std::cout << "[SKIP] Gecko runtime unavailable" << std::endl;
     return 77;
   }
-#endif
+  gGecko = backend.get();
+  dalinira::engine::EngineBackend::registerBackend(EngineType::Gecko, std::move(backend));
 
   TabManager tabManager(&app);
   tabManager.performanceManager()->setPolicyMode(dalinira::PerformancePolicyMode::Off);
   SessionStore sessionStore(dataDir, engine);
   BrowserServices services;
-  services.profile = webkit ? nullptr : profileService.profile();
   services.profileService = &profileService;
   services.tabManager = &tabManager;
   services.sessionStore = &sessionStore;
@@ -394,17 +296,12 @@ int runPhase(const QString &engine, const QString &expectedBackend, const QStrin
     QWidget *view = currentPage(*window);
     CHECK(view && view == pageWidget(*window, index));
     CHECK(waitUntil([&] { return view->isVisible() && isActivePage(view); }, 5000));
-    // WebKit reports the page visibility to the web process asynchronously.
-    CHECK(waitUntil([&] {
-      return evaluate(view, QStringLiteral("document.visibilityState")).toString() == QLatin1String("visible");
-    }, 5000));
+    // The Gecko surface switches to the selected tab's page.
+    CHECK(waitUntil([&] { return presenting(view); }, 5000));
     omnibox->setFocus(Qt::ShortcutFocusReason);
     CHECK(waitUntil([&] { return QApplication::focusWidget() == omnibox; }, 3000));
     view->setFocus(Qt::MouseFocusReason);
     CHECK(waitUntil([&] { return focusInside(view); }, 3000));
-#if defined(DALINIRA_BUILD_WEBKIT)
-    if (webkit) CHECK(waitUntil([&] { return xfocus.insideWindow(view->internalWinId()); }, 3000));
-#endif
   }
   CHECK(!isActivePage(pageWidget(*window, 0)));  // tab 1 is current
   log(QStringLiteral("PASS tab switching with focus transfer"));
@@ -413,74 +310,24 @@ int runPhase(const QString &engine, const QString &expectedBackend, const QStrin
   CHECK(view);
 
   // Omnibox first: keys reach the omnibox and never the page.
-  CHECK(evaluate(view, QStringLiteral("document.getElementById('t').focus(); document.activeElement.id")).toString() ==
-        QLatin1String("t"));
   omnibox->setFocus(Qt::ShortcutFocusReason);
   omnibox->clear();
   CHECK(waitUntil([&] { return QApplication::focusWidget() == omnibox; }, 3000));
-#if defined(DALINIRA_BUILD_WEBKIT)
-  if (webkit) {
-    // The X keyboard focus left the GTK surface.
-    CHECK(waitUntil([&] { return !xfocus.insideWindow(view->internalWinId()); }, 3000));
-    CHECK(waitUntil([&] { return !evaluate(view, QStringLiteral("document.hasFocus()")).toBool(); }, 3000));
-  }
-#endif
   typeIntoQtFocus(QStringLiteral("omni"));
   CHECK(omnibox->text() == QLatin1String("omni"));
   QString omniboxText = omnibox->text();
-#if defined(DALINIRA_BUILD_WEBKIT) && defined(DALINIRA_TEST_XTEST)
-  if (webkit && active && xfocus.insideWindow(window->internalWinId())) {
-    // Real X key events while Qt owns the focus go to the omnibox, not WebKit.
-    CHECK(xfocus.type("x", window->internalWinId()));
-    omniboxText += QLatin1Char('x');
-    if (!waitUntil([&] { return omnibox->text() == omniboxText; }, 3000)) {
-      QWidget *popup = QApplication::activePopupWidget();
-      std::cout << "[DIAG] omnibox='" << omnibox->text().toStdString() << "' focusWidget="
-                << (QApplication::focusWidget() ? QApplication::focusWidget()->metaObject()->className() : "null")
-                << " popup=" << (popup ? popup->metaObject()->className() : "null")
-                << " xfocus=0x" << std::hex << xfocus.focusWindow() << " top=0x" << window->internalWinId()
-                << " host=0x" << view->internalWinId() << std::dec
-                << " page='" << evaluate(view, QStringLiteral("document.getElementById('t').value")).toString().toStdString()
-                << "'" << std::endl;
-      CHECK(false && "real X key while the omnibox has focus");
-    }
-    CHECK(evaluate(view, QStringLiteral("document.getElementById('t').value")).toString().isEmpty());
-  }
-#endif
 
   // Then the page: focus follows and keys reach the page's text field.
   view->setFocus(Qt::MouseFocusReason);
   CHECK(waitUntil([&] { return focusInside(view); }, 3000));
-  CHECK(evaluate(view, QStringLiteral("document.getElementById('t').focus(); document.activeElement.id")).toString() ==
-        QLatin1String("t"));
-  if (!webkit) {
-    typeIntoQtFocus(QStringLiteral("dali"));
-    CHECK(omnibox->text() == omniboxText);
-    CHECK(waitUntil([&] {
-      return evaluate(view, QStringLiteral("document.getElementById('t').value")).toString() == QLatin1String("dali");
-    }, 3000));
-    log(QStringLiteral("PASS omnibox then page focus, keyboard input"));
+  CHECK(omnibox->text() == omniboxText);
+  // X11 input focus can move into the embedded page only in an active window.
+  if (active) {
+    CHECK(waitUntil([&] { return surfaceState(view).value(QStringLiteral("inputFocusOnEmbedded")).toBool(); }, 3000));
+    log(QStringLiteral("PASS omnibox then page focus; keyboard on the embedded Gecko page"));
+  } else {
+    log(QStringLiteral("[NOTE] page keyboard focus not checked: window inactive"));
   }
-#if defined(DALINIRA_BUILD_WEBKIT)
-  else {
-    CHECK(waitUntil([&] { return xfocus.insideWindow(view->internalWinId()); }, 3000));
-    CHECK(waitUntil([&] { return evaluate(view, QStringLiteral("document.hasFocus()")).toBool(); }, 3000));
-#if defined(DALINIRA_TEST_XTEST)
-    if (active) {
-      CHECK(xfocus.type("dali", view->internalWinId()));
-      CHECK(waitUntil([&] {
-        return evaluate(view, QStringLiteral("document.getElementById('t').value")).toString() == QLatin1String("dali");
-      }, 3000));
-      CHECK(omnibox->text() == omniboxText);
-      log(QStringLiteral("PASS omnibox then page focus, real X keyboard input"));
-    } else {
-      log(QStringLiteral("PASS omnibox then page focus ([NOTE] window inactive: real key input skipped)"));
-    }
-#else
-    log(QStringLiteral("PASS omnibox then page focus (built without XTest: real key input skipped)"));
-#endif
-  }
-#endif
 
   // Resize.
   const QSize before = view->size();
@@ -533,7 +380,8 @@ int runPhase(const QString &engine, const QString &expectedBackend, const QStrin
   window->closeTab(1);
   CHECK(waitUntil([&] { return window->tabCount() == 1; }, 5000));
   CHECK(currentPage(*window) && waitUntil([&] { return currentPage(*window)->isVisible(); }, 3000));
-  CHECK(evaluate(currentPage(*window), QStringLiteral("document.title")).toString() == QLatin1String("Page A"));
+  CHECK(window->tabInfo(0).title == QLatin1String("Page A"));
+  CHECK(waitUntil([&] { return presenting(currentPage(*window)); }, 5000));
   log(QStringLiteral("PASS tab close"));
 
   window->close();
@@ -601,10 +449,7 @@ int runGui(int argc, char *argv[]) {
     QString engine;
     QString backend;
   };
-  QList<Phase> phases{{QStringLiteral("chromium"), qpa == "wayland" ? QStringLiteral("wayland") : xBackend}};
-#if defined(DALINIRA_BUILD_WEBKIT)
-  phases.append({QStringLiteral("webkit"), xBackend});  // WebKit is always XEmbed (XWayland on Wayland)
-#endif
+  QList<Phase> phases{{QStringLiteral("gecko"), xBackend}};
   for (const Phase &phase : phases) {
     QProcess child;
     child.setProcessEnvironment(environment);

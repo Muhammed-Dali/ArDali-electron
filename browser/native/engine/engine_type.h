@@ -5,76 +5,35 @@
 
 namespace dalinira::engine {
 
+// DaliNira has one browser engine: Mozilla Gecko, run out of process by the
+// DaliNira Gecko host. The type stays an enum so engine-scoped data (sessions,
+// UI settings, New Tab data) keeps a stable key.
 enum class EngineType {
-  Chromium,
-  WebKit,
   Gecko
 };
 
-// The engine's stable key: the persisted `browser/engine` setting, the
-// --engine value, and the name of its workspace scopes (sessions, UI
-// settings, New Tab data). Chromium is the default engine.
-inline QString engineKey(EngineType type) {
-  switch (type) {
-    case EngineType::Chromium:
-      return QStringLiteral("chromium");
-    case EngineType::WebKit:
-      return QStringLiteral("webkit");
-    case EngineType::Gecko:
-      return QStringLiteral("gecko");
-  }
-  return QStringLiteral("chromium");
+// The engine's stable key: the name of its workspace scopes (sessions, UI
+// settings, New Tab data).
+inline QString engineKey(EngineType) {
+  return QStringLiteral("gecko");
 }
 
 // The engine a key names, ignoring case and surrounding whitespace; none for
-// an empty or unknown key.
+// an empty or unknown key (including the retired "chromium" and "webkit").
 inline std::optional<EngineType> parseEngineKey(const QString &key) {
-  const QString normalized = key.trimmed().toLower();
-  if (normalized == engineKey(EngineType::Chromium)) return EngineType::Chromium;
-  if (normalized == engineKey(EngineType::WebKit)) return EngineType::WebKit;
-  if (normalized == engineKey(EngineType::Gecko)) return EngineType::Gecko;
+  if (key.trimmed().toLower() == QLatin1String("gecko")) return EngineType::Gecko;
   return std::nullopt;
 }
 
-// As parseEngineKey(), with Chromium for an empty or unknown key.
-inline EngineType engineTypeFromKey(const QString &key) {
-  return parseEngineKey(key).value_or(EngineType::Chromium);
+// Keys of the engines earlier DaliNira versions offered. Their stored data
+// (sessions, engine-scoped settings) is kept on disk but no longer used.
+inline bool isRetiredEngineKey(const QString &key) {
+  const QString normalized = key.trimmed().toLower();
+  return normalized == QLatin1String("chromium") || normalized == QLatin1String("webkit");
 }
 
-inline QString engineTypeName(EngineType type) {
-  switch (type) {
-    case EngineType::Chromium:
-      return QStringLiteral("Chromium");
-    case EngineType::WebKit:
-      return QStringLiteral("WebKit");
-    case EngineType::Gecko:
-      return QStringLiteral("Gecko");
-  }
-  return QStringLiteral("Unknown");
-}
-
-inline QString engineLayoutEngineName(EngineType type) {
-  switch (type) {
-    case EngineType::Chromium:
-      return QStringLiteral("Blink");
-    case EngineType::WebKit:
-      return QStringLiteral("WebCore");
-    case EngineType::Gecko:
-      return QStringLiteral("Gecko");
-  }
-  return QStringLiteral("Unknown");
-}
-
-inline QString engineJsEngineName(EngineType type) {
-  switch (type) {
-    case EngineType::Chromium:
-      return QStringLiteral("V8");
-    case EngineType::WebKit:
-      return QStringLiteral("JavaScriptCore");
-    case EngineType::Gecko:
-      return QStringLiteral("SpiderMonkey");
-  }
-  return QStringLiteral("Unknown");
-}
+inline QString engineTypeName(EngineType) { return QStringLiteral("Gecko"); }
+inline QString engineLayoutEngineName(EngineType) { return QStringLiteral("Gecko"); }
+inline QString engineJsEngineName(EngineType) { return QStringLiteral("SpiderMonkey"); }
 
 } // namespace dalinira::engine

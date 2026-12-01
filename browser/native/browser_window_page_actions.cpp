@@ -1,29 +1,34 @@
 #include "browser_window.h"
+#include "engine/x11_top_level_geometry.h"
 #include "layout/browser_layout_controller.h"
 #include "browser_window_internal.h"
 #include "core/browser_icons.h"
+#include "core/browser_profile_service.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "desktop_tabs/find_bar_widget.h"
 #include "engine/engine_view.h"
 #include "i18n/i18n.h"
+#include "passwords/credential_vault.h"
+#include "passwords/credential_vault_manager.h"
+#include "passwords/vault_unlock_dialog.h"
 
 #include <algorithm>
 
 #include <QAction>
 #include <QDir>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QPrintDialog>
 #include <QPointer>
 #include <QPrinter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTextBrowser>
 #include <QToolBar>
 #include <QVBoxLayout>
-#include <QWebEngineFindTextResult>
-#include <QWebEngineFullScreenRequest>
 
 using dalinira::i18n::I18n;
 
@@ -39,9 +44,7 @@ void BrowserWindow::showFindBar() {
   }
   const bool reopening = findBar_->isHidden();
   findBar_->refreshAppearance();
-  // A WebKit page makes the page stack a native X window; an alien popup would
-  // be painted under it. A native popup stacks above it once raised.
-  if (pageStack_ && pageStack_->internalWinId() && !findBar_->internalWinId()) findBar_->winId();
+  keepOverlayAboveNativePage(findBar_);
   updateFindBarPosition();
   findBar_->show();
   findBar_->raise();
@@ -50,27 +53,25 @@ void BrowserWindow::showFindBar() {
     const QString trimmed = text.trimmed();
     return trimmed.contains(QLatin1Char('\n')) ? QString() : trimmed;
   };
-  const QString selected = currentView() ? usableSelection(currentView()->selectedText()) : QString();
-  if (!selected.isEmpty()) {
-    findBar_->setFindText(selected);
-    handleFindRequest(selected, true, findBar_->isCaseSensitive());
-  } else if (reopening && !findBar_->findText().isEmpty()) {
+  if (reopening && !findBar_->findText().isEmpty()) {
     // Closing cleared the highlights; the kept query searches again.
     handleFindRequest(findBar_->findText(), true, findBar_->isCaseSensitive());
   }
   findBar_->focusAndSelectAll();
 
-  // Engines without a synchronous selection (WebKit) prefill once the page
-  // answers, unless the user has started typing meanwhile.
+  // The page's selection prefills once the page answers (there is no
+  // synchronous selection), unless the user has started typing meanwhile.
   auto *engineView = currentEngineView();
-  if (!currentView() && engineView) {
+  if (engineView) {
     const QPointer<dalinira::desktop_tabs::FindBarWidget> bar = findBar_;
     const QString queryAtOpen = findBar_->findText();
-    engineView->runIsolatedJavaScript(
-        QStringLiteral("String(window.getSelection ? window.getSelection() : '')"),
-        [bar, queryAtOpen, usableSelection](const QVariant &value) {
+    const QPointer<dalinira::engine::EngineView> source = engineView;
+    const QPointer<BrowserWindow> owner = this;
+    engineView->requestSelectedText(
+        [owner, bar, source, queryAtOpen, usableSelection](const QVariant &value) {
           const QString text = usableSelection(value.toString());
-          if (!bar || !bar->isVisible() || text.isEmpty() || bar->findText() != queryAtOpen ||
+          if (!owner || !source || owner->currentEngineView() != source || !bar || !bar->isVisible() ||
+              text.isEmpty() || bar->findText() != queryAtOpen ||
               text == queryAtOpen)
             return;
           bar->setFindText(text);
@@ -86,8 +87,6 @@ void BrowserWindow::hideFindBar() {
   handleClearFind();
   if (auto *engineView = currentEngineView()) {
     engineView->setFocus(Qt::ShortcutFocusReason);
-  } else if (auto *view = currentView()) {
-    view->setFocus();
   }
 }
 
@@ -98,9 +97,9 @@ void BrowserWindow::updateFindBarPosition() {
   const int availableWidth = std::max(220, width() - horizontalMargin * 2);
   const int popupWidth = std::min(findBar_->sizeHint().width(), availableWidth);
   const int popupHeight = findBar_->sizeHint().height();
-  const int navBottom = navBar_
-      ? navBar_->mapTo(this, QPoint(0, navBar_->height())).y()
-      : 80;
+  const int navBottom = navigationInSidePanel() && findButton_ && findButton_->isVisible()
+      ? findButton_->mapTo(this, QPoint(0, findButton_->height())).y()
+      : navBar_ ? navBar_->mapTo(this, QPoint(0, navBar_->height())).y() : 80;
   const int top = std::min(std::max(0, height() - popupHeight), navBottom + verticalGap);
   // Hang under the toolbar's find button like the other toolbar popups, but
   // never past the window edge (narrow windows, button hidden in fullscreen).
@@ -120,63 +119,127 @@ void BrowserWindow::handleFindRequest(const QString &text, bool forward, bool ca
       return;
     }
     ev->findText(text, forward, caseSensitive);
-    return;
   }
-
-  auto *view = currentView();
-  if (!view || !view->page()) return;
-
-  if (text.isEmpty()) {
-    handleClearFind();
-    return;
-  }
-
-  QWebEnginePage::FindFlags flags;
-  if (!forward) flags |= QWebEnginePage::FindBackward;
-  if (caseSensitive) flags |= QWebEnginePage::FindCaseSensitively;
-
-  view->page()->findText(text, flags, [this](const QWebEngineFindTextResult &result) {
-    if (findBar_) {
-      findBar_->setMatchCount(result.activeMatch(), result.numberOfMatches());
-    }
-  });
 }
 
 void BrowserWindow::handleClearFind() {
   if (auto *ev = currentEngineView()) {
     ev->clearFind();
   }
-  if (auto *view = currentView()) {
-    if (view->page()) {
-      view->page()->findText(QString());
-    }
-  }
   if (findBar_) {
     findBar_->clearMatchCount();
   }
 }
 
-void BrowserWindow::printCurrentPage() {
-  if (auto *ev = currentEngineView()) {
-    ev->print();
+void BrowserWindow::fillCurrentPageFromVault() {
+  if (isIncognito() || !currentEngineSupports(dalinira::engine::EngineCapability::PasswordAutofill)) return;
+  if (!services_.profileService || !services_.profileService->isPasswordAutofillEnabled()) return;
+  auto *vault = services_.profileService->credentialVault();
+  if (!vault) return;
+  const int tabIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (tabIndex < 0 || tabIndex >= tabs_.size()) return;
+  auto *view = currentEngineView();
+  if (!view || tabs_.at(tabIndex).engineView != view || tabs_.at(tabIndex).isInternal ||
+      view->isPrivateBrowsing() || view->isLoading()) {
     return;
   }
-  auto *view = currentView();
-  if (!view || !view->page()) return;
-  auto printer = std::make_shared<QPrinter>(QPrinter::HighResolution);
-  QPrintDialog dialog(printer.get(), this);
-  dialog.setWindowTitle(I18n::text(QStringLiteral("print.dialog_title")));
-  if (dialog.exec() == QDialog::Accepted) {
-    auto conn = std::make_shared<QMetaObject::Connection>();
-    *conn = connect(view, &QWebEngineView::printFinished, view, [printer, conn](bool success) {
-      Q_UNUSED(success);
-      QObject::disconnect(*conn);
-    });
-    view->print(printer.get());
+  const QUrl pageUrl = tabActionUrl(tabIndex);
+  const QString origin = CredentialVaultManager::canonicalHttpsOrigin(pageUrl);
+  const QString expectedDocId = view->documentId();
+  if (origin.isEmpty() || expectedDocId.isEmpty() ||
+      CredentialVaultManager::canonicalHttpsOrigin(view->url()) != origin) {
+    return;
+  }
+  const uint64_t expectedTabId = tabs_.at(tabIndex).id;
+  const QPointer<dalinira::engine::EngineView> guardedView(view);
+  const auto stillSameActiveDocument = [this, guardedView, expectedTabId, expectedDocId, origin]() -> bool {
+    if (isIncognito() || !guardedView || currentEngineView() != guardedView) return false;
+    const int currentIdx = tabStrip_ ? tabStrip_->currentIndex() : -1;
+    if (currentIdx < 0 || currentIdx >= tabs_.size()) return false;
+    const auto &tab = tabs_.at(currentIdx);
+    if (tab.id != expectedTabId || tab.engineView != guardedView || tab.isInternal) return false;
+    if (guardedView->isPrivateBrowsing() || guardedView->isLoading()) return false;
+    if (guardedView->documentId() != expectedDocId) return false;
+    return CredentialVaultManager::canonicalHttpsOrigin(tabActionUrl(currentIdx)) == origin &&
+           CredentialVaultManager::canonicalHttpsOrigin(guardedView->url()) == origin;
+  };
+
+  const QVector<VaultMetadata> vaults = vault->vaultsForOrigin(pageUrl);
+  if (vaults.isEmpty()) return;
+  int vaultIndex = 0;
+  if (vaults.size() > 1) {
+    QStringList names;
+    for (const VaultMetadata &metadata : vaults) names.append(metadata.name);
+    bool ok = false;
+    const QString selected = QInputDialog::getItem(
+        this, I18n::text(QStringLiteral("passwords.choose_vault")),
+        I18n::text(QStringLiteral("passwords.choose_vault")), names, 0, false, &ok);
+    if (!ok || !stillSameActiveDocument()) return;
+    vaultIndex = names.indexOf(selected);
+    if (vaultIndex < 0) return;
+  }
+  const QString vaultId = vaults.at(vaultIndex).id;
+  VaultUnlockDialog unlock(vault, origin, this, VaultUnlockDialog::Purpose::ReauthenticateForAutofill, vaultId);
+  if (unlock.exec() != QDialog::Accepted || !stillSameActiveDocument() ||
+      !vault->hasSensitiveAuthorization(vaultId)) {
+    return;
+  }
+
+  QVector<CredentialMetadata> records;
+  for (const CredentialMetadata &record : vault->forOrigin(pageUrl)) {
+    if (record.vaultId == vaultId && record.origin == origin) records.append(record);
+  }
+  if (records.isEmpty()) return;
+  int recordIndex = 0;
+  if (records.size() > 1) {
+    QStringList names;
+    for (const CredentialMetadata &record : records) names.append(record.username);
+    bool ok = false;
+    const QString selected = QInputDialog::getItem(
+        this, I18n::text(QStringLiteral("passwords.choose_account")),
+        I18n::text(QStringLiteral("passwords.choose_account")), names, 0, false, &ok);
+    if (!ok || !stillSameActiveDocument()) return;
+    recordIndex = names.indexOf(selected);
+    if (recordIndex < 0) return;
+  }
+
+  if (!stillSameActiveDocument() || !vault->hasSensitiveAuthorization(vaultId)) return;
+  CredentialSecret secret;
+  const auto wipeSecret = qScopeGuard([&secret] { secret.wipe(); });
+  if (!vault->reveal(records.at(recordIndex).id, &secret)) return;
+  if (CredentialVault::canonicalHttpsOrigin(QUrl(secret.origin)) != origin ||
+      secret.username.isEmpty() || secret.password.isEmpty() || !stillSameActiveDocument()) {
+    return;
+  }
+  guardedView->fillLoginForm(expectedDocId, origin, secret.username, secret.password, {});
+  secret.wipe();
+}
+
+void BrowserWindow::printCurrentPage() {
+  // Also reached by shortcut: an engine without printing has nothing to show.
+  if (!currentEngineSupports(dalinira::engine::EngineCapability::Print)) return;
+  if (auto *ev = currentEngineView()) {
+    if (ev->hasOwnPrintDialog()) {
+      ev->print();
+      return;
+    }
+    const QPointer<dalinira::engine::EngineView> target(ev);
+    QPrinter printer(QPrinter::HighResolution);
+    QPrintDialog dialog(&printer, this);
+    dialog.setWindowTitle(I18n::text(QStringLiteral("print.dialog_title")));
+    if (dialog.exec() != QDialog::Accepted || !target) return;
+    // Qt's "Print to File" writes a PDF; any other choice is a real printer.
+    if (printer.outputFormat() == QPrinter::PdfFormat || printer.printerName().isEmpty()) {
+      if (!printer.outputFileName().isEmpty()) target->printToPdf(printer.outputFileName());
+    } else {
+      target->printToPrinter(printer.printerName(), printer.copyCount());
+    }
   }
 }
 
 void BrowserWindow::printCurrentPageToPdf() {
+  // No save dialog for a PDF the engine would never write.
+  if (!currentEngineSupports(dalinira::engine::EngineCapability::PrintToPdf)) return;
   if (auto *ev = currentEngineView()) {
     QString title = ev->title().trimmed();
     if (title.isEmpty()) title = I18n::text(QStringLiteral("page.default_file_name"));
@@ -189,28 +252,14 @@ void BrowserWindow::printCurrentPageToPdf() {
     if (!filePath.isEmpty()) {
       ev->printToPdf(filePath);
     }
-    return;
-  }
-  auto *view = currentView();
-  if (!view || !view->page()) return;
-  QString title = view->title().trimmed();
-  if (title.isEmpty()) title = I18n::text(QStringLiteral("page.default_file_name"));
-  title.replace(QRegularExpression(QStringLiteral("[/\\\\?%*:|\"<>]")), QStringLiteral("_"));
-  const QString defaultPath = QDir::homePath() + QLatin1Char('/') + title + QStringLiteral(".pdf");
-  const QString filePath = QFileDialog::getSaveFileName(this,
-      I18n::text(QStringLiteral("print.pdf_save_title")),
-      defaultPath,
-      I18n::text(QStringLiteral("print.pdf_filter")));
-  if (!filePath.isEmpty()) {
-    view->page()->printToPdf(filePath);
   }
 }
 
 void BrowserWindow::captureVisiblePage() {
-  auto *view = currentView();
+  if (isActiveTabTor()) return;
   auto *ev = currentEngineView();
-  if (!view && !ev) return;
-  QString title = ev ? ev->title().trimmed() : view->title().trimmed();
+  if (!ev) return;
+  QString title = ev->title().trimmed();
   if (title.isEmpty()) title = I18n::text(QStringLiteral("page.default_file_name"));
   title.replace(QRegularExpression(QStringLiteral("[/\\\\?%*:|\"<>]")), QStringLiteral("_"));
   const QString filePath = QFileDialog::getSaveFileName(
@@ -221,35 +270,27 @@ void BrowserWindow::captureVisiblePage() {
   if (filePath.isEmpty()) return;
   QString target = filePath;
   if (!target.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) target += QStringLiteral(".png");
-  const QPixmap capture = ev ? ev->grab() : view->grab();
-  if (capture.isNull() || !capture.save(target, "PNG")) {
-    QMessageBox::warning(this,
-        I18n::text(QStringLiteral("capture.error_title")),
-        I18n::text(QStringLiteral("capture.error")));
-  }
+  const QPointer<BrowserWindow> guard(this);
+  const auto save = [guard, target](const QImage &capture) {
+    if (!guard) return;
+    if (capture.isNull() || !capture.save(target, "PNG")) {
+      QMessageBox::warning(guard,
+          I18n::text(QStringLiteral("capture.error_title")),
+          I18n::text(QStringLiteral("capture.error")));
+    }
+  };
+  ev->requestSnapshot(save);
 }
 
 void BrowserWindow::showReaderMode() {
-  auto *sourceView = currentView();
+  if (isActiveTabTor()) return;
   auto *sourceEv = currentEngineView();
   const int sourceIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
-  if ((!sourceView && !sourceEv) || sourceIndex < 0 || sourceIndex >= tabs_.size()) return;
-  const QUrl sourceUrl = sourceEv ? sourceEv->url() : sourceView->url();
+  if (!sourceEv || sourceIndex < 0 || sourceIndex >= tabs_.size()) return;
+  const QUrl sourceUrl = sourceEv->url();
   if (sourceUrl.scheme() != QLatin1String("http") && sourceUrl.scheme() != QLatin1String("https")) return;
   const uint64_t sourceTabId = tabs_[sourceIndex].id;
   const QPointer<BrowserWindow> guard(this);
-  const QString readerScript = QStringLiteral(R"JS((() => {
-    const root = document.querySelector('article, main, [role="main"]') || document.body;
-    if (!root) return null;
-    const blocks = [...root.querySelectorAll('h1,h2,h3,p,blockquote,pre,li')]
-      .map(node => ({tag: node.tagName.toLowerCase(), text: (node.innerText || '').replace(/\s+/g, ' ').trim()}))
-      .filter(item => item.text.length >= 20).slice(0, 500);
-    const length = blocks.reduce((total, item) => total + item.text.length, 0);
-    if (blocks.length < 3 || length < 300) return null;
-    return {title: (document.querySelector('article h1, main h1, h1')?.innerText || document.title || '').trim(),
-            site: location.hostname, url: location.href, blocks};
-  })())JS");
-
   auto callback = [guard, sourceTabId](const QVariant &value) {
     if (!guard) return;
     const QVariantMap article = value.toMap();
@@ -301,22 +342,18 @@ void BrowserWindow::showReaderMode() {
     });
   };
 
-  if (sourceEv) {
-    sourceEv->runJavaScript(readerScript, callback);
-  } else if (sourceView && sourceView->page()) {
-    sourceView->page()->runJavaScript(readerScript, callback);
-  }
+  sourceEv->requestReaderArticle(callback);
 }
 
 void BrowserWindow::toggleBrowserFullScreen() {
   if (isFullScreen()) {
     isWebFullScreen_ = false;
     if (topBar_) topBar_->show();
-    if (navBar_) navBar_->show();
+    if (navBar_) navBar_->setVisible(!navigationInSidePanel());
     if (layoutController_) layoutController_->setFullScreen(false);
     showNormal();
     if (windowStateBeforeFullScreen_.testFlag(Qt::WindowMaximized)) showMaximized();
-    else if (!geometryBeforeFullScreen_.isNull()) setGeometry(geometryBeforeFullScreen_);
+    else if (!geometryBeforeFullScreen_.isNull()) dalinira::engine::setTopLevelGeometry(this, geometryBeforeFullScreen_);
     updateBookmarkBarVisibility();
     return;
   }
@@ -325,16 +362,10 @@ void BrowserWindow::toggleBrowserFullScreen() {
   isWebFullScreen_ = true;
   if (topBar_) topBar_->hide();
   if (navBar_) navBar_->hide();
-  if (bookmarkBar_) bookmarkBar_->hide();
+  applyBookmarkBarPresentation();  // isWebFullScreen_: hidden, no floating reveal
   // Fullscreen is never covered: a side panel stays collapsed, no edge reveal.
   if (layoutController_) layoutController_->setFullScreen(true);
   showFullScreen();
-}
-
-void BrowserWindow::handleFullScreenRequest(QWebEngineView *view, const QWebEngineFullScreenRequest &request) {
-  auto req = const_cast<QWebEngineFullScreenRequest &>(request);
-  req.accept();
-  setPageFullScreen(req.toggleOn(), view);
 }
 
 void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
@@ -346,7 +377,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
       isWebFullScreen_ = true;
       if (topBar_) topBar_->hide();
       if (navBar_) navBar_->hide();
-      if (bookmarkBar_) bookmarkBar_->hide();
+      applyBookmarkBarPresentation();
       if (layoutController_) layoutController_->setFullScreen(true);
       showFullScreen();
     }
@@ -354,7 +385,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
     if (isWebFullScreen_) {
       isWebFullScreen_ = false;
       if (topBar_) topBar_->show();
-      if (navBar_) navBar_->show();
+      if (navBar_) navBar_->setVisible(!navigationInSidePanel());
       if (layoutController_) layoutController_->setFullScreen(false);
       updateBookmarkBarVisibility();
       const Qt::WindowStates prevState = windowStateBeforeFullScreen_ & ~Qt::WindowFullScreen;
@@ -363,7 +394,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
       } else {
         showNormal();
         if (!geometryBeforeFullScreen_.isNull()) {
-          setGeometry(geometryBeforeFullScreen_);
+          dalinira::engine::setTopLevelGeometry(this, geometryBeforeFullScreen_);
         }
       }
     }

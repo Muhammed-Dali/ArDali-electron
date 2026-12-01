@@ -1,15 +1,74 @@
 #include <QApplication>
 #include <QEventLoop>
+#include <QPointer>
 #include <QSettings>
 #include <QTimer>
 #include <QTemporaryDir>
-#include <QWebEnginePage>
-#include <QWebEngineView>
 #include <QWidget>
 #include <cassert>
 
+#include "engine/engine_view.h"
+#include "tab_lifecycle_adapter.h"
 #include "tab_manager.h"
 #include "tab_performance_manager.h"
+
+namespace {
+
+class TestEngineView final : public dalinira::engine::EngineView {
+ public:
+  using LifecycleState = dalinira::TabLifecycleState;
+
+  explicit TestEngineView(QWidget *parent = nullptr) : dalinira::engine::EngineView(parent) {}
+
+  TestEngineView *page() { return this; }
+  void bindAdapter(dalinira::TabLifecycleAdapter *adapter) { adapter_ = adapter; }
+
+  QUrl url() const override { return url_; }
+  void setUrl(const QUrl &url) {
+    url_ = url;
+    emit urlChanged(url);
+  }
+  void setHtml(const QString &, const QUrl &url) {
+    url_ = url;
+    QTimer::singleShot(0, this, [this] { emit loadFinished(true); });
+  }
+
+  bool isLoading() const override { return false; }
+  bool isAudible() const override { return audible_; }
+  bool supportsLifecycleState(dalinira::TabLifecycleState) const override { return true; }
+  dalinira::TabLifecycleState lifecycleState() const override { return state_; }
+  bool setLifecycleState(dalinira::TabLifecycleState state) override {
+    if (state_ == state) return true;
+    state_ = state;
+    emit lifecycleStateChanged(state_);
+    return true;
+  }
+
+  void recentlyAudibleChanged(bool audible) {
+    audible_ = audible;
+    emit audibleChanged(audible);
+  }
+  void recommendedStateChanged(dalinira::TabLifecycleState state) {
+    if (adapter_) emit adapter_->recommendedStateChanged(state);
+  }
+
+ private:
+  QUrl url_;
+  bool audible_ = false;
+  dalinira::TabLifecycleState state_ = dalinira::TabLifecycleState::Active;
+  QPointer<dalinira::TabLifecycleAdapter> adapter_;
+};
+
+TabManager::TabId registerTestTab(TabManager &manager, TestEngineView *view, QObject *owner,
+                                  bool detached, const QString &title) {
+  const auto id = manager.registerEngineTab(view, owner, detached, title, view ? view->url() : QUrl{});
+  if (view) {
+    if (const auto *rec = manager.record(id)) view->bindAdapter(rec->lifecycle);
+  }
+  return id;
+}
+
+}  // namespace
 
 int main(int argc, char *argv[]) {
   qputenv("QT_QPA_PLATFORM", QByteArray("offscreen"));
@@ -36,11 +95,11 @@ int main(int argc, char *argv[]) {
     assert(perf != nullptr);
 
     QObject owner1;
-    auto *view1 = new QWebEngineView();
+    auto *view1 = new TestEngineView();
     view1->setUrl(QUrl(QStringLiteral("https://example.com/test1")));
 
     const int64_t beforeMs = TabPerformanceManager::currentMonotonicMs();
-    const auto id1 = manager.registerTab(view1, &owner1, false, QStringLiteral("Tab 1"));
+    const auto id1 = registerTestTab(manager, view1, &owner1, false, QStringLiteral("Tab 1"));
     const int64_t afterMs = TabPerformanceManager::currentMonotonicMs();
 
     assert(!id1.isNull());
@@ -59,7 +118,7 @@ int main(int argc, char *argv[]) {
     delete view1;
   }
 
-  // Test 2: Internal tabs are excluded from WebEngine tracking and inherently protected
+  // Test 2: Internal tabs are excluded from engine tab tracking and inherently protected
   {
     TabManager manager;
     auto *perf = manager.performanceManager();
@@ -83,13 +142,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view1 = new QWebEngineView();
-    auto *view2 = new QWebEngineView();
+    auto *view1 = new TestEngineView();
+    auto *view2 = new TestEngineView();
     view1->setUrl(QUrl(QStringLiteral("https://example.com/tab1")));
     view2->setUrl(QUrl(QStringLiteral("https://example.com/tab2")));
 
-    const auto id1 = manager.registerTab(view1, &owner, false, QStringLiteral("Tab 1"));
-    const auto id2 = manager.registerTab(view2, &owner, false, QStringLiteral("Tab 2"));
+    const auto id1 = registerTestTab(manager, view1, &owner, false, QStringLiteral("Tab 1"));
+    const auto id2 = registerTestTab(manager, view2, &owner, false, QStringLiteral("Tab 2"));
 
     // Activate tab 1
     manager.activate(id1);
@@ -122,9 +181,9 @@ int main(int argc, char *argv[]) {
     TabManager manager;
     auto *perf = manager.performanceManager();
     QObject owner;
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/audio")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Audio Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Audio Tab"));
 
     int audibleSignalCount = 0;
     bool recordedAudible = false;
@@ -160,9 +219,9 @@ int main(int argc, char *argv[]) {
     TabManager manager;
     auto *perf = manager.performanceManager();
     QObject owner;
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/rec")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Rec State Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Rec State Tab"));
 
     int recSignalCount = 0;
     dalinira::TabLifecycleState recordedState = dalinira::TabLifecycleState::Active;
@@ -174,11 +233,11 @@ int main(int argc, char *argv[]) {
                        }
                      });
 
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Active);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Active);
     assert(perf->metadata(id).recommendedState == dalinira::TabLifecycleState::Active);
     assert(perf->protectedReasons(id).testFlag(ProtectedReason::RecommendedActive));
 
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
     assert(perf->metadata(id).recommendedState == dalinira::TabLifecycleState::Frozen);
     assert(!perf->protectedReasons(id).testFlag(ProtectedReason::RecommendedActive));
 
@@ -190,25 +249,25 @@ int main(int argc, char *argv[]) {
     TabManager manager;
     auto *perf = manager.performanceManager();
     QObject owner;
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/gate")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Gate Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Gate Tab"));
 
     // If recommendedState is Active: Frozen & Discarded are NOT permitted
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Active);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Active);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Active) == true);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Frozen) == false);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Discarded) == false);
 
     // Make tab non-visible and recommendedState Frozen
     perf->setTabVisible(id, false);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Active) == true);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Frozen) == true);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Discarded) == false);
 
     // If recommendedState is Discarded
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Active) == true);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Frozen) == true);
     assert(perf->isAggressiveStatePermitted(id, dalinira::TabLifecycleState::Discarded) == true);
@@ -221,12 +280,12 @@ int main(int argc, char *argv[]) {
     TabManager manager;
     auto *perf = manager.performanceManager();
     QObject owner;
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/bitmask")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Bitmask Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Bitmask Tab"));
 
     perf->setTabVisible(id, false);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     // When all supported active signals are false, tab has no protected reasons
     assert(perf->protectedReasons(id) == ProtectedReason::None);
@@ -269,9 +328,9 @@ int main(int argc, char *argv[]) {
     QObject window1;
     QObject window2;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/moving")));
-    const auto id = manager.registerTab(view, &window1, false, QStringLiteral("Moving Tab"));
+    const auto id = registerTestTab(manager, view, &window1, false, QStringLiteral("Moving Tab"));
     manager.activate(id);
 
     const auto metaBefore = perf->metadata(id);
@@ -300,9 +359,9 @@ int main(int argc, char *argv[]) {
     TabManager manager;
     auto *perf = manager.performanceManager();
     QObject owner;
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/close")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Close Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Close Tab"));
 
     assert(perf->hasMetadata(id));
     manager.remove(id);
@@ -320,13 +379,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *mediaView = new QWebEngineView();
-    auto *otherView = new QWebEngineView();
+    auto *mediaView = new TestEngineView();
+    auto *otherView = new TestEngineView();
     mediaView->setUrl(QUrl(QStringLiteral("https://music.youtube.com/watch?v=123")));
     otherView->setUrl(QUrl(QStringLiteral("https://example.com/other")));
 
-    const auto mediaId = manager.registerTab(mediaView, &owner, false, QStringLiteral("YouTube / Media Tab"));
-    const auto otherId = manager.registerTab(otherView, &owner, false, QStringLiteral("Other Tab"));
+    const auto mediaId = registerTestTab(manager, mediaView, &owner, false, QStringLiteral("YouTube / Media Tab"));
+    const auto otherId = registerTestTab(manager, otherView, &owner, false, QStringLiteral("Other Tab"));
 
     manager.activate(mediaId);
     emit mediaView->page()->recentlyAudibleChanged(true);
@@ -355,13 +414,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/page-a")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/page-b")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     // A loading page must never be discarded. Settle this fixture before
     // exercising the remaining eligibility gates.
@@ -369,7 +428,7 @@ int main(int argc, char *argv[]) {
     QTimer loadTimeout;
     loadTimeout.setSingleShot(true);
     QObject::connect(&loadTimeout, &QTimer::timeout, &loadLoop, &QEventLoop::quit);
-    QObject::connect(viewB->page(), &QWebEnginePage::loadFinished, &loadLoop, &QEventLoop::quit);
+    QObject::connect(viewB->page(), &TestEngineView::loadFinished, &loadLoop, &QEventLoop::quit);
     viewB->setHtml(QStringLiteral("<title>Tab B</title>"), QUrl(QStringLiteral("https://example.com/page-b")));
     loadTimeout.start(3000);
     loadLoop.exec();
@@ -384,7 +443,7 @@ int main(int argc, char *argv[]) {
     assert(perf->metadata(idB).visible == false);
 
     // Permit freeze on Tab B by setting recommendedState to Frozen
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     assert(perf->canFreeze(idB) == true);
     assert(perf->canFreeze(idA) == false); // Visible tab cannot be frozen
@@ -398,7 +457,7 @@ int main(int argc, char *argv[]) {
     assert(frozenSuccess == true);
     assert(frozenSignalEmitted == true);
     assert(perf->isTabFrozen(idB) == true);
-    assert(viewB->page()->lifecycleState() == QWebEnginePage::LifecycleState::Frozen);
+    assert(viewB->page()->lifecycleState() == TestEngineView::LifecycleState::Frozen);
 
     const auto metaB = perf->metadata(idB);
     assert(metaB.frozenByDaliNira == true);
@@ -415,18 +474,18 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     const QUrl urlB(QStringLiteral("https://example.com/page-b-state"));
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/page-a-state")));
     viewB->setUrl(urlB);
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(idA);
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     perf->freezeTab(idB);
     assert(perf->isTabFrozen(idB) == true);
@@ -441,7 +500,7 @@ int main(int argc, char *argv[]) {
 
     assert(resumedSignalEmitted == true);
     assert(perf->isTabFrozen(idB) == false);
-    assert(viewB->page()->lifecycleState() == QWebEnginePage::LifecycleState::Active);
+    assert(viewB->page()->lifecycleState() == TestEngineView::LifecycleState::Active);
 
     const auto metaB = perf->metadata(idB);
     assert(metaB.visible == true);
@@ -460,20 +519,20 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewMedia = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewMedia = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewMedia->setUrl(QUrl(QStringLiteral("https://example.com/media")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idMedia = manager.registerTab(viewMedia, &owner, false, QStringLiteral("Media Tab"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idMedia = registerTestTab(manager, viewMedia, &owner, false, QStringLiteral("Media Tab"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(idA);
 
     // 1. If recentlyAudible is true, canFreeze must be false
     emit viewMedia->page()->recentlyAudibleChanged(true);
-    emit viewMedia->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewMedia->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     assert(perf->canFreeze(idMedia) == false);
     assert(perf->freezeTab(idMedia) == false);
@@ -487,7 +546,7 @@ int main(int argc, char *argv[]) {
     // Audio starts playing in background
     emit viewMedia->page()->recentlyAudibleChanged(true);
     assert(perf->isTabFrozen(idMedia) == false);
-    assert(viewMedia->page()->lifecycleState() == QWebEnginePage::LifecycleState::Active);
+    assert(viewMedia->page()->lifecycleState() == TestEngineView::LifecycleState::Active);
     assert(perf->metadata(idMedia).recentlyAudible == true);
 
     delete viewA;
@@ -500,32 +559,32 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(idA);
 
     // Recommended state is Active -> FREEZE FORBIDDEN
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Active);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Active);
     assert(perf->canFreeze(idB) == false);
     assert(perf->freezeTab(idB) == false);
 
     // If recommendedState becomes Frozen -> freeze becomes possible
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
     assert(perf->canFreeze(idB) == true);
     perf->freezeTab(idB);
     assert(perf->isTabFrozen(idB) == true);
 
     // If Qt changes recommendedState back to Active -> auto-resumes
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Active);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Active);
     assert(perf->isTabFrozen(idB) == false);
-    assert(viewB->page()->lifecycleState() == QWebEnginePage::LifecycleState::Active);
+    assert(viewB->page()->lifecycleState() == TestEngineView::LifecycleState::Active);
 
     delete viewA;
     delete viewB;
@@ -537,19 +596,19 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/visible")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Visible Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Visible Tab"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(id);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     // Visible tab CANNOT be frozen under any circumstances
     assert(perf->metadata(id).visible == true);
     assert(perf->canFreeze(id) == false);
     assert(perf->freezeTab(id) == false);
-    assert(view->page()->lifecycleState() == QWebEnginePage::LifecycleState::Active);
+    assert(view->page()->lifecycleState() == TestEngineView::LifecycleState::Active);
 
     delete view;
   }
@@ -579,17 +638,17 @@ int main(int argc, char *argv[]) {
     QObject window1;
     QObject window2;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
 
-    const auto idA = manager.registerTab(viewA, &window1, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &window1, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &window1, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &window1, false, QStringLiteral("Tab B"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(idA);
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     perf->freezeTab(idB);
     assert(perf->isTabFrozen(idB) == true);
@@ -600,7 +659,7 @@ int main(int argc, char *argv[]) {
 
     // Transferred active tab must resume to Active immediately
     assert(perf->isTabFrozen(idB) == false);
-    assert(viewB->page()->lifecycleState() == QWebEnginePage::LifecycleState::Active);
+    assert(viewB->page()->lifecycleState() == TestEngineView::LifecycleState::Active);
     assert(perf->metadata(idB).visible == true);
 
     delete viewA;
@@ -613,17 +672,17 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(idA);
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     perf->freezeTab(idB);
     assert(perf->isTabFrozen(idB) == true);
@@ -644,17 +703,17 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     perf->setBackgroundFreezeDelayMs(0);
     manager.activate(idA);
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     // User pins tab B -> cannot be frozen
     perf->setTabPinned(idB, true);
@@ -678,18 +737,18 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     // Set 5 minute delay (300,000 ms)
     perf->setBackgroundFreezeDelayMs(300000);
     manager.activate(idA);
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Frozen);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Frozen);
 
     // Since Tab B was just deactivated, elapsed time < 300,000 ms -> cannot freeze yet
     assert(perf->canFreeze(idB) == false);
@@ -705,9 +764,9 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/tab")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     perf->setSiteAllowlist({QStringLiteral("https://youtube.com/"), QStringLiteral("*.github.com")});
     assert(perf->siteAllowlist().contains(QStringLiteral("youtube.com")));
@@ -732,9 +791,9 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/tab")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     assert(!perf->isTabFormDirty(id));
     assert(!perf->protectedReasons(id).testFlag(ProtectedReason::FormOrEditState));
@@ -775,19 +834,19 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
 
     QEventLoop loadLoop;
     QTimer loadTimeout;
     loadTimeout.setSingleShot(true);
     QObject::connect(&loadTimeout, &QTimer::timeout, &loadLoop, &QEventLoop::quit);
-    QObject::connect(viewB->page(), &QWebEnginePage::loadFinished, &loadLoop, &QEventLoop::quit);
+    QObject::connect(viewB->page(), &TestEngineView::loadFinished, &loadLoop, &QEventLoop::quit);
     viewB->setHtml(QStringLiteral("<title>Tab B</title>"), QUrl(QStringLiteral("https://example.com/viewb")));
     loadTimeout.start(3000);
     loadLoop.exec();
@@ -797,7 +856,7 @@ int main(int argc, char *argv[]) {
     // A newly created invisible view may already be discarded by Qt. Make this
     // fixture active once, then place it in the background like a real tab.
     manager.activate(idB);
-    viewB->page()->setLifecycleState(QWebEnginePage::LifecycleState::Active);
+    viewB->page()->setLifecycleState(TestEngineView::LifecycleState::Active);
     QApplication::processEvents();
     manager.activate(idA);
 
@@ -810,7 +869,7 @@ int main(int argc, char *argv[]) {
     }
 
     // Set recommendedState to Discarded
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     // If memory pressure is Normal and policy requires Moderate/Critical -> cannot discard
     perf->memoryPressureMonitor()->setSimulatedPressureLevel(MemoryPressureLevel::Normal);
@@ -848,13 +907,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/tab")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     bool discardedEmitted = false;
     bool restoredEmitted = false;
@@ -888,25 +947,25 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *viewA = new QWebEngineView();
-    auto *viewB = new QWebEngineView();
-    auto *viewC = new QWebEngineView();
+    auto *viewA = new TestEngineView();
+    auto *viewB = new TestEngineView();
+    auto *viewC = new TestEngineView();
     viewA->setUrl(QUrl(QStringLiteral("https://example.com/viewa")));
     viewB->setUrl(QUrl(QStringLiteral("https://example.com/viewb")));
     viewC->setUrl(QUrl(QStringLiteral("https://example.com/viewc")));
 
-    const auto idA = manager.registerTab(viewA, &owner, false, QStringLiteral("Tab A"));
-    const auto idB = manager.registerTab(viewB, &owner, false, QStringLiteral("Tab B"));
-    const auto idC = manager.registerTab(viewC, &owner, false, QStringLiteral("Tab C"));
+    const auto idA = registerTestTab(manager, viewA, &owner, false, QStringLiteral("Tab A"));
+    const auto idB = registerTestTab(manager, viewB, &owner, false, QStringLiteral("Tab B"));
+    const auto idC = registerTestTab(manager, viewC, &owner, false, QStringLiteral("Tab C"));
     assert(!idA.isNull() && !idB.isNull() && !idC.isNull());
 
     perf->setBackgroundFreezeDelayMs(0);
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
 
-    emit viewA->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
-    emit viewB->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
-    emit viewC->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit viewA->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
+    emit viewB->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
+    emit viewC->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     // Freeze Tab B only
     perf->freezeTab(idB);
@@ -927,25 +986,25 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view1 = new QWebEngineView();
-    auto *view2 = new QWebEngineView();
-    auto *view3 = new QWebEngineView();
+    auto *view1 = new TestEngineView();
+    auto *view2 = new TestEngineView();
+    auto *view3 = new TestEngineView();
     view1->setUrl(QUrl(QStringLiteral("https://example.com/view1")));
     view2->setUrl(QUrl(QStringLiteral("https://example.com/view2")));
     view3->setUrl(QUrl(QStringLiteral("https://example.com/view3")));
 
-    const auto id1 = manager.registerTab(view1, &owner, false, QStringLiteral("Tab 1"));
-    const auto id2 = manager.registerTab(view2, &owner, false, QStringLiteral("Tab 2"));
-    const auto id3 = manager.registerTab(view3, &owner, false, QStringLiteral("Tab 3"));
+    const auto id1 = registerTestTab(manager, view1, &owner, false, QStringLiteral("Tab 1"));
+    const auto id2 = registerTestTab(manager, view2, &owner, false, QStringLiteral("Tab 2"));
+    const auto id3 = registerTestTab(manager, view3, &owner, false, QStringLiteral("Tab 3"));
     assert(!id1.isNull() && !id2.isNull() && !id3.isNull());
 
     perf->setBackgroundFreezeDelayMs(0);
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
 
-    emit view1->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
-    emit view2->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
-    emit view3->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view1->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
+    emit view2->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
+    emit view3->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     assert(TabPerformanceManager::kMaxDiscardPerEvaluation == 2);
 
@@ -960,13 +1019,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/view")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     assert(perf->isDiscardEnabled());
     assert(perf->canDiscard(id));
@@ -1022,18 +1081,18 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view1 = new QWebEngineView();
-    auto *view2 = new QWebEngineView();
+    auto *view1 = new TestEngineView();
+    auto *view2 = new TestEngineView();
     view1->setUrl(QUrl(QStringLiteral("https://example.com/view1")));
     view2->setUrl(QUrl(QStringLiteral("https://example.com/view2")));
 
-    const auto id1 = manager.registerTab(view1, &owner, false, QStringLiteral("Tab 1"));
-    const auto id2 = manager.registerTab(view2, &owner, false, QStringLiteral("Tab 2"));
+    const auto id1 = registerTestTab(manager, view1, &owner, false, QStringLiteral("Tab 1"));
+    const auto id2 = registerTestTab(manager, view2, &owner, false, QStringLiteral("Tab 2"));
     assert(!id1.isNull() && !id2.isNull());
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view1->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view1->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     perf->discardTab(id1);
     assert(perf->isTabDiscarded(id1));
@@ -1054,13 +1113,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/view")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     // Close/remove tab
     manager.remove(id);
@@ -1078,13 +1137,13 @@ int main(int argc, char *argv[]) {
     QObject ownerA;
     QObject ownerB;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/view")));
-    const auto id = manager.registerTab(view, &ownerA, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &ownerA, false, QStringLiteral("Tab"));
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     perf->discardTab(id);
     assert(perf->isTabDiscarded(id));
@@ -1103,13 +1162,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/view")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     assert(perf->canDiscard(id));
 
@@ -1127,13 +1186,13 @@ int main(int argc, char *argv[]) {
     auto *perf = manager.performanceManager();
     QObject owner;
 
-    auto *view = new QWebEngineView();
+    auto *view = new TestEngineView();
     view->setUrl(QUrl(QStringLiteral("https://example.com/view")));
-    const auto id = manager.registerTab(view, &owner, false, QStringLiteral("Tab"));
+    const auto id = registerTestTab(manager, view, &owner, false, QStringLiteral("Tab"));
 
     perf->setBackgroundDiscardDelayMs(0);
     perf->setDiscardPolicyRequirement(DiscardPolicyRequirement::IdleOnly);
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Discarded);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Discarded);
 
     assert(perf->canDiscard(id));
 
@@ -1145,7 +1204,7 @@ int main(int argc, char *argv[]) {
     emit view->page()->recentlyAudibleChanged(false);
 
     // Recommended state changes back to Active -> discard immediately forbidden
-    emit view->page()->recommendedStateChanged(QWebEnginePage::LifecycleState::Active);
+    emit view->page()->recommendedStateChanged(TestEngineView::LifecycleState::Active);
     assert(!perf->canDiscard(id));
     assert(!perf->discardTab(id));
 

@@ -16,10 +16,6 @@ EngineBackend *EngineBackend::instance() {
   if (s_instance) {
     return s_instance.get();
   }
-  auto fallbackIt = s_registeredBackends.find(EngineType::Chromium);
-  if (fallbackIt != s_registeredBackends.end()) {
-    return fallbackIt->second.get();
-  }
   return nullptr;
 }
 

@@ -164,6 +164,7 @@ class MediaDownloadService final : public QObject {
   void processDownloadLine(const QString &line);
   void finishCurrent(MediaDownloadState state, const QString &error = {});
   QString resolveCompletedFilePath(const MediaDownloadJob &job) const;
+  bool recoverCompletedMediaOutput(MediaDownloadJob &job) const;
   static QString extractMediaId(const QUrl &url);
   void persistHistory() const;
   void loadHistory();
@@ -176,6 +177,7 @@ class MediaDownloadService final : public QObject {
   YtDlpUpdateManager *updateManager_ = nullptr;
   QUrl pendingAnalysisUrl_;
   QUrl runtimePendingAnalysisUrl_;
+  QUrl proxyPendingAnalysisUrl_;  // waiting for the proxy policy (a PAC being validated)
   bool updateCheckTriggered_ = false;
   bool jsRuntimeResolved_ = false;
   QVector<QPair<QString, QString>> jsRuntimeCandidates_;

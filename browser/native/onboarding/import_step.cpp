@@ -329,22 +329,24 @@ void ImportStep::populateBrowsers() {
 
 void ImportStep::setupUi() {
   auto *outerLayout = new QVBoxLayout(this);
-  outerLayout->setContentsMargins(24, 24, 24, 24);
+  outerLayout->setContentsMargins(24, 8, 24, 4);
   outerLayout->setAlignment(Qt::AlignCenter);
 
   auto *mainCard = new QFrame(this);
   mainCard->setObjectName(QStringLiteral("import-card-container"));
-  mainCard->setMaximumWidth(800);
+  mainCard->setMinimumWidth(520);
+  mainCard->setMaximumWidth(720);
+  mainCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
   mainCard->setStyleSheet(QStringLiteral(
       "#import-card-container {"
-      "  background: rgba(15, 23, 42, 0.82);"
+      "  background: rgba(15, 23, 42, 0.86);"
       "  border: 1px solid rgba(255, 255, 255, 0.18);"
-      "  border-radius: 24px;"
+      "  border-radius: 22px;"
       "}"));
 
   auto *cardLayout = new QVBoxLayout(mainCard);
-  cardLayout->setContentsMargins(36, 16, 36, 16);
-  cardLayout->setSpacing(8);
+  cardLayout->setContentsMargins(32, 22, 32, 22);
+  cardLayout->setSpacing(10);
 
   // Icon emblem
   auto *iconContainer = new QFrame(mainCard);
