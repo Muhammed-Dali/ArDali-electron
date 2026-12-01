@@ -2286,13 +2286,13 @@ QList<BrowserProfileService::BookmarkItem> BrowserProfileService::bookmarkItems(
     BookmarkItem item;
     item.url = url; item.title = obj.value("title").toString(url.host()); item.folder = obj.value("folder").toString();
     item.dateAdded = QDateTime::fromString(obj.value("dateAdded").toString(), Qt::ISODate);
-    if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::fromSecsSinceEpoch(0, QTimeZone::UTC);
+    if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::fromSecsSinceEpoch(0, QTimeZone::utc());
     for (const auto &tag : obj.value("tags").toArray()) item.tags.append(tag.toString());
     result.append(item); seen.insert(url.toString(QUrl::FullyEncoded));
   }
   for (const auto &url : bookmarks()) {
     if (seen.contains(url.toString(QUrl::FullyEncoded))) continue;
-    BookmarkItem item{url.host(), url, QString{}, QDateTime::fromSecsSinceEpoch(0, QTimeZone::UTC), {}};
+    BookmarkItem item{url.host(), url, QString{}, QDateTime::fromSecsSinceEpoch(0, QTimeZone::utc()), {}};
     if (preferences_.value(QStringLiteral("bookmarks/schema")).toInt() >= 2) item.folder = QStringLiteral("toolbar");
     result.append(item); seen.insert(url.toString(QUrl::FullyEncoded));
   }
@@ -2474,7 +2474,7 @@ int BrowserProfileService::importBookmarksFromHtml(const QString &htmlContent) {
     if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https") || seen.contains(bookmarkKey(url))) continue;
     BookmarkItem item; item.url = url; item.title = title.isEmpty() ? url.host() : title; item.folder = current;
     bool validDate = false; const auto seconds = attrs.value(QStringLiteral("add_date")).toLongLong(&validDate);
-    item.dateAdded = validDate ? QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::UTC) : QDateTime::currentDateTimeUtc();
+    item.dateAdded = validDate ? QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::utc()) : QDateTime::currentDateTimeUtc();
     if (!item.dateAdded.isValid()) item.dateAdded = QDateTime::currentDateTimeUtc();
     for (const auto &tag : attrs.value(QStringLiteral("tags")).split(',')) if (!tag.trimmed().isEmpty() && !item.tags.contains(tag.trimmed())) item.tags.append(tag.trimmed());
     items.append(item); seen.insert(bookmarkKey(url)); ++count;
