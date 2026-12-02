@@ -4877,6 +4877,46 @@ class TestGeckoWaylandCompositor : public QObject {
     QVERIFY(!s.page->focusEmbedded());
     finish(s);
   }
+
+  void documentFenceTracksPageResizeAndReconfiguresAfterHide() {
+    Session s;
+    QVERIFY(mapRaw(s));
+    QVERIFY(presentAgain(s.page));
+    bool ok = false;
+
+    // 1. Arm a document fence at the current viewport size (e.g. closing New Tab
+    //    while the bookmark bar is visible), hide the container (tab-close
+    //    reparenting), and grow the page to the returning website's height
+    //    without an explicit adapter re-arm.
+    s.page->armDocumentFence(QStringLiteral("77"));
+    s.page->setDocumentSettled(true);
+    QVERIFY(s.page->isAwaitingContentReady());
+
+    const int configuresBeforeHide = s.page->inspect().value("configuresSent").toInt();
+    s.container->hide();
+    QTRY_VERIFY(s.page->presentedFrame().isNull());
+    QVERIFY(s.page->isAwaitingContentReady());
+
+    // Re-showing at the same size must send a fresh configure so a static or
+    // paused page repaints after QEvent::Hide dropped the prior content.
+    s.container->show();
+    QTRY_VERIFY_WITH_TIMEOUT(s.page->inspect().value("configuresSent").toInt() > configuresBeforeHide, 2000);
+    QVERIFY(s.page->isAwaitingContentReady());
+
+    // Growing the page (bookmark bar hiding on return to YouTube) must update
+    // the fence target size so the returning document's sealed frame lifts it.
+    const QSize taller(400, 340);
+    s.top->resize(taller);
+    s.container->resize(taller);
+    s.page->resize(taller);
+    QVERIFY(runStep(s.client, QStringLiteral("seal-auto on 77"), &ok));
+    QVERIFY(ok);
+    QVERIFY(runStep(s.client, QStringLiteral("color green"), &ok));
+    QVERIFY(ok);
+    QTRY_VERIFY_WITH_TIMEOUT(!s.page->isAwaitingContentReady(), 3000);
+    QCOMPARE(certified(s.page), 1);
+    finish(s);
+  }
 };
 
 int main(int argc, char **argv) {

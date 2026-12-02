@@ -117,13 +117,15 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
       page->armDocumentFence(document);
       // Another tab is presented: never keep showing the previous tab's frame.
       if (tab != observedTab_)
-        page->switchRetainedTab(observedTab_, tab, isNewTab(session_->view(observedTab_)), isNewTab(view));
+        page->switchRetainedTab(observedTab_, tab, observedTabIsNewTab_ || isNewTab(session_->view(observedTab_)),
+                                isNewTab(view));
     }
     // A New Tab page without its own retained frame shows the last New Tab
     // (same background) until its first certified paint (Brave-like).
     if (page->hasSurface() && isNewTab(view)) page->retainNewTabTemplate();
     observedTab_ = tab;
     observedDocument_ = document;
+    if (view) observedTabIsNewTab_ = isNewTab(view);
     // The new document exists: its renderer seal (bound to this document id)
     // may lift the fence on its first paint, as browsers show a page while it
     // loads. Waiting for the load to finish kept slow pages (YouTube) black.
@@ -202,6 +204,7 @@ void GeckoWaylandPresentationAdapter::forget() {
   generation_ = 0;
   windowId_.clear();
   lastPresentedSize_ = QSize();
+  observedTabIsNewTab_ = false;
 
   if (connection_) disconnect(connection_, nullptr, this, nullptr);
   if (session) disconnect(session, nullptr, this, nullptr);
@@ -339,8 +342,10 @@ bool GeckoWaylandPresentationAdapter::eventFilter(QObject *object, QEvent *event
   if (object == container_ && event->type() == QEvent::Resize) {
     auto *re = static_cast<QResizeEvent *>(event);
     if (!re->size().isEmpty()) {
-      if (re->oldSize().isValid() && re->oldSize() != re->size() &&
-          page_ && page_->hasSurface() && page_->size() != re->size()) {
+      const bool sizeChanged = re->oldSize().isValid()
+          ? re->oldSize() != re->size()
+          : (lastPresentedSize_.isValid() && lastPresentedSize_ != re->size());
+      if (sizeChanged && page_ && page_->hasSurface() && page_->size() != re->size()) {
         QString docId;
         if (session_) {
           const QString tabId = !windowId_.isEmpty() ? session_->activeTabId(windowId_) : session_->activeTabId();

@@ -450,6 +450,7 @@ class GeckoWaylandPageWindow : public QWindow {
   bool documentSettled_ = true;
   bool fenceRequiresDocument_ = false;  // a navigation fence: certify only for a known document
   bool refocusAfterFence_ = false;
+  bool reconfigureOnExpose_ = false;
   int fencesCertified_ = 0;
   int fenceDeadlinesExpired_ = 0;  // fences past their deadline (pictures dropped, still waiting)
   int resizeScaledFrames_ = 0;

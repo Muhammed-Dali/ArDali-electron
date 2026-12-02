@@ -46,6 +46,7 @@ class GeckoWaylandPresentationAdapter final : public GeckoPresentationBackend {
   GeckoWaylandPageWindow::KeyFilter keyFilter_;
   QSize lastPresentedSize_;
   QString observedTab_, observedDocument_;
+  bool observedTabIsNewTab_ = false;
   bool forgetting_ = false;
   bool outerDisplayLost_ = false;
   // keepBelowOverlay(): the overlay placed last in the current restacking

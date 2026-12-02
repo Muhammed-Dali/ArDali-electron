@@ -2365,6 +2365,10 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
     services_.tabManager->remove(info.uuid);
   }
 
+  const int previousIndex = activePlatformId ? findIndexByTabId(activePlatformId) : -1;
+  const int newIndex = !tabs_.isEmpty()
+      ? (previousIndex >= 0 ? previousIndex : std::min(index, static_cast<int>(tabs_.size()) - 1))
+      : -1;
   if (info.content) {
     if (info.engineView) {
       if (services_.profileService && services_.profileService->siteProtection()) {
@@ -2380,6 +2384,12 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
         && services_.songRecognition && services_.songRecognition->isListening()) {
       services_.songRecognition->stopListening();
     }
+    // Move the shared native surface off the closing active page before Qt
+    // hides it, matching switchTab(). Otherwise QStackedWidget::removeWidget()
+    // hides the container while it is still parented to the closing tab.
+    if (pageStack_->currentWidget() == info.content && newIndex >= 0 && tabs_[newIndex].engineView) {
+      tabs_[newIndex].engineView->setEngineActive(true);
+    }
     pageStack_->removeWidget(info.content);
     info.content->deleteLater();
   }
@@ -2388,8 +2398,6 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
   if (tabs_.isEmpty()) {
     if (!keepWindowOpen) close();
   } else {
-    const int previousIndex = activePlatformId ? findIndexByTabId(activePlatformId) : -1;
-    const int newIndex = previousIndex >= 0 ? previousIndex : std::min(index, static_cast<int>(tabs_.size()) - 1);
     switchTab(newIndex);
   }
 }

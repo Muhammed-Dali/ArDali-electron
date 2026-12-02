@@ -1467,6 +1467,7 @@ void GeckoWaylandPageWindow::liftFence() {
   fenceRequiresDocument_ = false;
   fenceDocumentId_.clear();
   fenceTargetSize_ = QSize();
+  reconfigureOnExpose_ = false;
   for (const auto &node : nodes_) {
     if (compositor_ && node->coherentBytes)
       compositor_->releaseCopyBytes(node->client, node->clientSerial, node->coherentBytes);
@@ -1561,6 +1562,7 @@ void GeckoWaylandPageWindow::detachSurface(const QString &why) {
   fenceRequiresDocument_ = false;
   fenceDocumentId_.clear();
   fenceTargetSize_ = QSize();
+  reconfigureOnExpose_ = false;
   clearParked();
   clearPresentationStorage();
   if (nodes_.empty() && !toplevel_)
@@ -2046,6 +2048,7 @@ bool GeckoWaylandPageWindow::event(QEvent *event) {
       fenceTimeoutTimer_.stop();
       for (const auto &n : nodes_) setContent(n.get(), QImage());
       frame_ = QImage();
+      reconfigureOnExpose_ = true;
     }
     break;
   case QEvent::Leave:
@@ -2072,17 +2075,37 @@ void GeckoWaylandPageWindow::exposeEvent(QExposeEvent *) {
     sendConfigure(true);
   }
   if (isExposed()) {
-    if (awaitingContentReady_ && !fenceTimeoutTimer_.isActive()) {
-      fenceTimeoutTimer_.setSingleShot(true);
-      fenceTimeoutTimer_.start(15000);
+    if (awaitingContentReady_) {
+      if (!fenceTimeoutTimer_.isActive()) {
+        fenceTimeoutTimer_.setSingleShot(true);
+        fenceTimeoutTimer_.start(15000);
+      }
+      if (reconfigureOnExpose_) {
+        reconfigureOnExpose_ = false;
+        sendConfigure(true);
+      }
+    } else {
+      reconfigureOnExpose_ = false;
     }
     startAckWait();
     render();
   }
 }
 
-void GeckoWaylandPageWindow::resizeEvent(QResizeEvent *) {
+void GeckoWaylandPageWindow::resizeEvent(QResizeEvent *event) {
   if (outerDisplayLost_) return;
+  const QSize current = size();
+  if (awaitingContentReady_ && !current.isEmpty() && fenceTargetSize_ != current &&
+      (!event || event->oldSize() != current)) {
+    fenceTargetSize_ = current;
+    for (const auto &node : nodes_) {
+      if (certifyFenceFrom(node.get())) {
+        liftFence();
+        sendConfigure();
+        return;
+      }
+    }
+  }
   sendConfigure();
   scheduleRender();
 }
