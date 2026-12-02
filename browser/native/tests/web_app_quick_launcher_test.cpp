@@ -244,15 +244,14 @@ void testFanLayout() {
   if (!previous || !next) return;
   CHECK(previous->isVisible() && previous->isEnabled());
   CHECK(next->isVisible() && next->isEnabled());
-  click(next);
+  next->click();
   wait(400);  // Let the 300 ms carousel animation finish before checking visibility.
   // The fan is a circular carousel: paging advances by one item, and both
   // directions remain available at either end.
   checkVisible({QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3"), QStringLiteral("4"),
                 QStringLiteral("5")});
   CHECK(previous->isEnabled() && next->isEnabled());
-  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-  QApplication::sendEvent(previous, &enter);
+  previous->click();
   wait(400);
   checkVisible({QStringLiteral("0"), QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3"),
                 QStringLiteral("4")});

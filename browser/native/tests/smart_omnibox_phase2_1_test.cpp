@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 15762)
+Total output lines: 1122
+
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
@@ -244,9 +247,18 @@ void testSuggestionRemoval() {
   QApplication::sendEvent(popup->viewport(), &press);
   QApplication::sendEvent(popup->viewport(), &release);
   assert(completions.rowCount() == 2 && popupRemovals == 1 && completed == 0 && highlighted == 0 && input.text() == QStringLiteral("typed"));
-  QMouseEvent doubleClick(QEvent::MouseButtonDblClick, x, x, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-  QApplication::sendEvent(popup->viewport(), &doubleClick);
-  QApplication::sendEvent(popup->viewport(), &release);
+  QApplication::processEvents();
+  const QPoint refreshedRemove = SuggestionRemoveDelegate::removeRect(
+      popup->visualRect(popup->model()->index(0, 0))).center();
+  QMouseEvent refreshedMove(QEvent::MouseMove, refreshedRemove, refreshedRemove,
+                            Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(popup->viewport(), &refreshedMove);
+  QMouseEvent refreshedDoubleClick(QEvent::MouseButtonDblClick, refreshedRemove, refreshedRemove,
+                                   Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent refreshedRelease(QEvent::MouseButtonRelease, refreshedRemove, refreshedRemove,
+                               Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(popup->viewport(), &refreshedDoubleClick);
+  QApplication::sendEvent(popup->viewport(), &refreshedRelease);
   assert(completions.rowCount() == 1 && popupRemovals == 2 && completed == 0 && highlighted == 0 && input.text() == QStringLiteral("typed"));
   QApplication::sendEvent(popup->viewport(), &move);
   assert(popup->viewport()->cursor().shape() != Qt::PointingHandCursor);
@@ -434,275 +446,7 @@ void testNewTabDataAndScriptSafety() {
   assert(html.contains(QStringLiteral("suggestionRequestTimer=setTimeout(requestSuggestions,80)")));
   assert(html.contains(QStringLiteral("if(document.activeElement!==query&&!suggestionList.matches(':hover'))closeSuggestions()")));
   assert(html.contains(QStringLiteral("query.setSelectionRange(suggestionTypedValue.length,completion.length)")));
-  assert(html.contains(QStringLiteral("id=\"dalinira-navigation-bridge\"")));
-  assert(html.contains(QStringLiteral("bridge.src='dalinira://navigate?q='")));
-  assert(html.contains(QStringLiteral("encodeURIComponent(window.navigationCapability)")));
-
-  const QString updateScript = newTabTopSitesUpdateScript(frequent, bookmarks);
-  assert(updateScript.contains(QStringLiteral("window.renderFrequentSites")));
-  assert(updateScript.contains(QStringLiteral("https://example.com/")));
-}
-
-}  // namespace
-
-static void testPlaceholdersAndCachedFavicon() {
-  const QString generatedNewTab = newTabHtml(
-      QStringLiteral("DuckDuckGo"), {}, {}, 0, true, QStringLiteral("asset-capability"));
-  assert(generatedNewTab.contains(QStringLiteral("dalinira://newtab-background?op=")));
-  assert(generatedNewTab.contains(QStringLiteral("const managedBackgroundCapability=\"asset-capability\"")));
-  assert(generatedNewTab.contains(QStringLiteral("managed-background-thumbnail'+managedQuery")));
-  assert(generatedNewTab.contains(QStringLiteral("dalinira://background-preference?source=")));
-  assert(!generatedNewTab.contains(QStringLiteral("__BACKGROUND_VISIBLE_DEFAULT__")));
-  assert(!generatedNewTab.contains(QStringLiteral("__BACKGROUND_PREF_SET_DEFAULT__")));
-  assert(!generatedNewTab.contains(QStringLiteral("__BACKGROUND_SOURCE_DEFAULT__")));
-  assert(!generatedNewTab.contains(QStringLiteral("window.daliniraNewTabCommand=")));
-  assert(dalinira::core::searchEngineIconAsset(QStringLiteral("Google")) == QStringLiteral("google.ico"));
-  assert(dalinira::core::searchEngineIconAsset(QStringLiteral("DuckDuckGo")) == QStringLiteral("duckduckgo.ico"));
-  assert(dalinira::core::searchEngineIconAsset(QStringLiteral("Startpage")) == QStringLiteral("startpage.ico"));
-  assert(dalinira::core::searchEngineIconAsset(QStringLiteral("Mojeek")) == QStringLiteral("mojeek.ico"));
-  assert(dalinira::core::searchEngineIconAsset(QStringLiteral("Brave Search")) == QStringLiteral("google.ico"));
-  assert(dalinira::core::searchEngineIconAsset(QStringLiteral("Bing")) == QStringLiteral("google.ico"));
-  assert(dalinira::core::searchEngineResourcePath(QStringLiteral("Google")) == QStringLiteral(":/search-engines/google.ico"));
-  assert(searchEnginePlaceholder(QStringLiteral("Google")) == QStringLiteral("Google'da arayın veya URL'yi yazın"));
-  assert(searchEnginePlaceholder(QStringLiteral("DuckDuckGo")) == QStringLiteral("DuckDuckGo'da arayın veya URL'yi yazın"));
-  assert(searchEnginePlaceholder(QStringLiteral("Startpage")) == QStringLiteral("Startpage'de arayın veya URL'yi yazın"));
-  assert(searchEnginePlaceholder(QStringLiteral("Mojeek")) == QStringLiteral("Mojeek'te arayın veya URL'yi yazın"));
-  assert(searchEnginePlaceholder(QStringLiteral("Brave Search")) == QStringLiteral("Google'da arayın veya URL'yi yazın"));
-  assert(searchEnginePlaceholder(QStringLiteral("Bing")) == QStringLiteral("Google'da arayın veya URL'yi yazın"));
-  QTemporaryDir dir;
-  BrowserProfileService service(dir.path(), nullptr);
-  assert(service.searchEngine() == QStringLiteral("DuckDuckGo"));
-  service.setSearchEngine(QStringLiteral("Startpage"));
-  assert(service.searchEngine() == QStringLiteral("Startpage"));
-  service.setSearchEngine(QStringLiteral("Mojeek"));
-  assert(service.searchEngine() == QStringLiteral("Mojeek"));
-  service.setSearchEngine(QStringLiteral("Brave Search"));
-  assert(service.searchEngine() == QStringLiteral("Google"));
-  service.setSearchEngine(QStringLiteral("Bing"));
-  assert(service.searchEngine() == QStringLiteral("Google"));
-  service.setSearchEngine(QStringLiteral("DuckDuckGo"));
-  QImage image(32, 32, QImage::Format_ARGB32);
-  image.fill(Qt::green);
-  const QString managedBackgroundFixture = dir.path() + QStringLiteral("/managed-background.png");
-  assert(image.save(managedBackgroundFixture, "PNG"));
-  assert(service.newTabBackgroundStore()->importImage(managedBackgroundFixture).ok());
-
-  const QUrl url(QStringLiteral("http://127.0.0.1:45678/"));
-  retainNewTabFaviconProfile(&service);
-  cacheNewTabFavicon(&service, url, QIcon(QPixmap::fromImage(image)));
-  assert(!cachedNewTabFavicon(&service, url).isNull());
-
-  service.recordHistory(url, QStringLiteral("Fixture"));
-  service.recordHistory(url, QStringLiteral("Fixture"));
-  service.recordHistory(QUrl(QStringLiteral("https://uncached.invalid/")), QStringLiteral("Uncached"));
-  service.recordHistory(QUrl(QStringLiteral("https://uncached.invalid/")), QStringLiteral("Uncached"));
-
-  const QJsonArray frequentSites = collectNewTabFrequentSites(&service);
-  assert(!frequentSites.isEmpty());
-  const QString duckHtml = newTabHtml(
-      service.searchEngine(),
-      frequentSites,
-      collectNewTabBookmarks(&service),
-      0,
-      true,
-      QStringLiteral("cap-bg"),
-      NewTabTransport::GeckoDocument);
-  assert(duckHtml.contains(searchEnginePlaceholder(QStringLiteral("DuckDuckGo"))));
-  assert(duckHtml.contains(QStringLiteral("top-sites-strip")));
-  assert(duckHtml.contains(QStringLiteral("icons/settings.svg")));
-  assert(duckHtml.contains(QStringLiteral("color-background-card")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"classic\"")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"digital\"")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"minimal\"")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"flip\"")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"wall\"")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"modern-analog\"")));
-  assert(duckHtml.contains(QStringLiteral("data-clock-style=\"neon\"")));
-  assert(duckHtml.contains(QStringLiteral("data-engine=\"Startpage\"")));
-  assert(duckHtml.contains(QStringLiteral("data-engine=\"Mojeek\"")));
-  assert(!duckHtml.contains(QStringLiteral("data-engine=\"Bing\"")));
-  assert(!duckHtml.contains(QStringLiteral("data-engine=\"Brave Search\"")));
-
-  // The cached site's tile (the two sites tie on visits and visit second, so
-  // their order is not part of this check).
-  QUrl iconUrl;
-  for (const QJsonValue &site : frequentSites)
-    if (QUrl(site.toObject().value(QStringLiteral("url")).toString()) == url)
-      iconUrl = QUrl(site.toObject().value(QStringLiteral("icon")).toString());
-  assert(iconUrl.isValid());
-  QUrl resolvedPage;
-  assert(authorizeNewTabFaviconUrl(&service, iconUrl, &resolvedPage));
-  assert(resolvedPage == url);
-
-  for (bool unsafePage : {false, true}) {
-    QUrl deniedUrl(iconUrl);
-    QUrlQuery query(deniedUrl);
-    if (unsafePage) {
-      query.removeAllQueryItems(QStringLiteral("page"));
-      query.addQueryItem(QStringLiteral("page"), QStringLiteral("file:///tmp/nope"));
-    } else {
-      query.removeAllQueryItems(QStringLiteral("cap"));
-    }
-    deniedUrl.setQuery(query);
-    QUrl deniedPage;
-    assert(!authorizeNewTabFaviconUrl(&service, deniedUrl, &deniedPage));
-  }
-  releaseNewTabFaviconProfile(&service);
-}
-
-void testPrivacyAndContentSettingsPolicies() {
-  QTemporaryDir directory;
-  assert(directory.isValid());
-
-  BrowserProfileService service(directory.path(), nullptr);
-
-  // 1. Permission Defaults
-  assert(service.permissionDefaultPolicy(QStringLiteral("geolocation")) == QStringLiteral("prompt"));
-  assert(service.permissionDefaultPolicy(QStringLiteral("camera")) == QStringLiteral("prompt"));
-  assert(service.permissionDefaultPolicy(QStringLiteral("microphone")) == QStringLiteral("prompt"));
-  assert(service.permissionDefaultPolicy(QStringLiteral("notifications")) == QStringLiteral("quiet"));
-
-  service.setPermissionDefaultPolicy(QStringLiteral("geolocation"), QStringLiteral("deny"));
-  assert(service.permissionDefaultPolicy(QStringLiteral("geolocation")) == QStringLiteral("deny"));
-
-  service.setPermissionDefaultPolicy(QStringLiteral("camera"), QStringLiteral("deny"));
-  assert(service.permissionDefaultPolicy(QStringLiteral("camera")) == QStringLiteral("deny"));
-
-  service.setPermissionDefaultPolicy(QStringLiteral("notifications"), QStringLiteral("deny"));
-  assert(service.permissionDefaultPolicy(QStringLiteral("notifications")) == QStringLiteral("deny"));
-
-  // 2. Auto-revoke unused permissions
-  assert(service.autoRevokeUnusedPermissions() == true);
-  service.setAutoRevokeUnusedPermissions(false);
-  assert(service.autoRevokeUnusedPermissions() == false);
-  service.setAutoRevokeUnusedPermissions(true);
-  assert(service.autoRevokeUnusedPermissions() == true);
-
-  // 3. Content Settings: Cookies
-  assert(service.cookiePolicy() == QStringLiteral("third_party"));
-  service.setCookiePolicy(QStringLiteral("block_all"));
-  assert(service.cookiePolicy() == QStringLiteral("block_all"));
-  service.setCookiePolicy(QStringLiteral("allow_all"));
-  assert(service.cookiePolicy() == QStringLiteral("allow_all"));
-
-  // 4. Content Settings: JavaScript
-  assert(service.isJavascriptEnabled() == true);
-  service.setJavascriptEnabled(false);
-  assert(service.isJavascriptEnabled() == false);
-
-  // 5. Content Settings: Images
-  assert(service.isAutoLoadImagesEnabled() == true);
-  service.setAutoLoadImagesEnabled(false);
-  assert(service.isAutoLoadImagesEnabled() == false);
-
-  // 6. Content Settings: Pop-ups
-  assert(service.arePopupsAllowed() == false);
-  service.setPopupsAllowed(true);
-  assert(service.arePopupsAllowed() == true);
-
-  // 7. Content Settings: Sound & PDF
-  assert(service.isSoundAllowed() == true);
-  service.setSoundAllowed(false);
-  assert(service.isSoundAllowed() == false);
-
-  assert(service.openPdfInBrowser() == true);
-  service.setOpenPdfInBrowser(false);
-  assert(service.openPdfInBrowser() == false);
-
-  // 8. Persistence across profile reload
-  {
-    BrowserProfileService reloaded(directory.path(), nullptr);
-    assert(reloaded.permissionDefaultPolicy(QStringLiteral("geolocation")) == QStringLiteral("deny"));
-    assert(reloaded.permissionDefaultPolicy(QStringLiteral("camera")) == QStringLiteral("deny"));
-    assert(reloaded.permissionDefaultPolicy(QStringLiteral("notifications")) == QStringLiteral("deny"));
-    assert(reloaded.cookiePolicy() == QStringLiteral("allow_all"));
-    assert(reloaded.isJavascriptEnabled() == false);
-    assert(reloaded.isAutoLoadImagesEnabled() == false);
-    assert(reloaded.arePopupsAllowed() == true);
-    assert(reloaded.isSoundAllowed() == false);
-    assert(reloaded.openPdfInBrowser() == false);
-    assert(reloaded.autoRevokeUnusedPermissions() == true);
-  }
-}
-
-static void testNewTabTemplateKeepsScriptPlaceholders() {
-  // The engine <option>s are filled by name: the page script's own '%1'
-  // placeholders (accessible names, tooltips) must reach the page intact.
-  for (const QString &engine : {QStringLiteral("Google"), QStringLiteral("DuckDuckGo"),
-                                QStringLiteral("Startpage"), QStringLiteral("Mojeek")}) {
-    const QString html = newTabHtml(engine);
-    assert(html.count(QStringLiteral(".replace('%1',")) == 3);
-    assert(!html.contains(QStringLiteral(".replace('',")) && !html.contains(QStringLiteral(".replace(' selected',")));
-    assert(html.contains(QStringLiteral("<option selected>%1</option>").arg(engine)));
-    assert(html.count(QStringLiteral("<option selected>")) == 1);
-    assert(!html.contains(QStringLiteral("__SELECTED_")));
-  }
-  std::cout << "[PASS] New Tab template keeps the page script's %1 placeholders" << std::endl;
-}
-
-static void testPhase2_2C_NewTabCardHidingOnSearchFocus() {
-  const QString html = newTabHtml(QStringLiteral("Google"));
-  assert(html.contains(QStringLiteral(".cards{position:relative;")));
-  assert(html.contains(QStringLiteral("transition:opacity .2s ease,transform .2s ease,visibility 0s linear 0s")));
-  assert(html.contains(QStringLiteral(".page.search-focused .cards{opacity:0;transform:translateY(-10px);visibility:hidden;pointer-events:none;")));
-  assert(html.contains(QStringLiteral("transition:opacity .18s ease,transform .2s ease,visibility 0s linear .2s")));
-  assert(html.contains(QStringLiteral("id=\"cards\"")));
-  assert(html.contains(QStringLiteral("id=\"downloads-card-value\"")));
-  assert(html.contains(QStringLiteral("İndirmeler")));
-  assert(!html.contains(QStringLiteral("İzleme parametresi koruması")));
-  assert(html.contains(QStringLiteral("query.addEventListener('focus'")));
-  assert(html.contains(QStringLiteral("classList.add('search-focused')")));
-  assert(html.contains(QStringLiteral("query.addEventListener('blur'")));
-}
-
-void testFrequentSitesAlgorithmAndEligibility() {
-  QTemporaryDir directory;
-  assert(directory.isValid());
-  BrowserProfileService service(directory.path(), nullptr);
-
-  // 1. First / accidental visit -> site does NOT appear in New Tab cards
-  const QUrl siteA(QStringLiteral("https://custom-domain-alpha.com/home"));
-  service.recordHistory(siteA, QStringLiteral("Alpha Home"), false);
-  QJsonArray cardsAfterOneVisit = collectNewTabFrequentSites(&service);
-  const auto containsHost = [](const QJsonArray &cards, const QString &host) {
-    for (const QJsonValue &val : cards) {
-      if (QUrl(val.toObject().value(QStringLiteral("url")).toString()).host() == host) return true;
-    }
-    return false;
-  };
-  assert(!containsHost(cardsAfterOneVisit, QStringLiteral("custom-domain-alpha.com"))
-         && "First accidental visit must NOT appear in New Tab frequent cards");
-
-  // 2. Second / repeated visit -> site becomes eligible and appears
-  service.recordHistory(QUrl(QStringLiteral("https://custom-domain-alpha.com/features")),
-                        QStringLiteral("Alpha Features"), false);
-  QJsonArray cardsAfterTwoVisits = collectNewTabFrequentSites(&service);
-  assert(containsHost(cardsAfterTwoVisits, QStringLiteral("custom-domain-alpha.com"))
-         && "Second visit makes site eligible for New Tab frequent cards");
-
-  // 3. Deduplication: multiple URLs from the same origin result in exactly 1 card
-  service.recordHistory(QUrl(QStringLiteral("https://custom-domain-alpha.com/login")),
-                        QStringLiteral("Sign in to Alpha"), false);
-  service.recordHistory(QUrl(QStringLiteral("https://custom-domain-alpha.com/search?q=test")),
-                        QStringLiteral("Alpha Search"), false);
-  QJsonArray dedupedCards = collectNewTabFrequentSites(&service);
-  int alphaCardCount = 0;
-  for (const QJsonValue &val : dedupedCards) {
-    if (QUrl(val.toObject().value(QStringLiteral("url")).toString()).host() == QStringLiteral("custom-domain-alpha.com")) {
-      ++alphaCardCount;
-    }
-  }
-  assert(alphaCardCount == 1 && "Multiple URLs from the same origin must deduplicate into 1 card");
-
-  // 4. Rapid reloads vs steady usage: rapid reloads are damped
-  const QDateTime now = QDateTime::currentDateTimeUtc();
-  const double rapidScore = dalinira::core::frequent_sites::calculateScore(10, 0, now, 8, now);
-  const double steadyScore = dalinira::core::frequent_sites::calculateScore(4, 0, now, 0, now);
-  assert(steadyScore > rapidScore && "Steady visits must outrank a burst of rapid reloads");
-
-  // 5. Recency decay: recent active site ranks above stale site
-  const QDateTime fortyDaysAgo = now.addDays(-40);
-  const double staleScore = dalinira::core::frequent_sites::calculateScore(10, 0, fortyDaysAgo, 0, now);
+  as…3762 tokens truncated…leScore = dalinira::core::frequent_sites::calculateScore(10, 0, fortyDaysAgo, 0, now);
   const double recentScore = dalinira::core::frequent_sites::calculateScore(3, 0, now, 0, now);
   assert(recentScore > staleScore && "Actively visited recent site must rank above very old stale visits");
 

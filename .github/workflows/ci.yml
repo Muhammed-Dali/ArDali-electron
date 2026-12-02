@@ -34,6 +34,37 @@ jobs:
       - name: Versions, PKGBUILD/.SRCINFO and file names agree
         run: scripts/check-release-metadata.sh
 
+  sealed-security-tests:
+    name: Sealed security tests (host namespaces)
+    runs-on: ubuntu-24.04
+    env:
+      DALINIRA_BUILD_DIR: ${{ runner.temp }}/dalinira-sealed-${{ github.run_id }}
+      DALINIRA_REQUIRE_SEALED_TESTS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build and sandbox dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
+            libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+            qt6-declarative-dev libglib2.0-dev dbus
+      - name: Configure
+        run: >-
+          cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DDALINIRA_TEST_ISOLATION_ROOT="${GITHUB_WORKSPACE}/.ci-test-isolation/test-isolation"
+      - name: Build sealed Gecko test binary
+        run: cmake --build "$DALINIRA_BUILD_DIR" --target dalinira-browser-gecko-window-test --parallel 2
+      - name: Run required sealed security tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >-
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure
+          -R 'browser-gecko-(focus-handoff|startup-cancellation-sealed)' --timeout 300
+
   linux-compatibility:
     name: Linux compatibility (${{ matrix.distribution }})
     runs-on: ubuntu-latest

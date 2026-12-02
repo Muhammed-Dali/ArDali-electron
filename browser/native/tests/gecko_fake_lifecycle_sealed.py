@@ -35,7 +35,7 @@ def main():
         binary_in_sandbox = str(binary)
     if not shutil.which("bwrap"):
         print("SKIP: bubblewrap is required for fake-host test isolation")
-        return 77
+        return 1 if os.environ.get("DALINIRA_REQUIRE_SEALED_TESTS") == "1" else 77
     evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--tmpfs", "/"]
@@ -80,6 +80,9 @@ def main():
         or "does not allow non-privileged user namespaces" in output
     )
     if result.returncode != 0 and namespace_unavailable:
+        if os.environ.get("DALINIRA_REQUIRE_SEALED_TESTS") == "1":
+            print("FAIL: required sealed test could not create its Linux namespaces")
+            return 1
         print("SKIP: CI kernel does not permit bubblewrap user namespaces")
         return 77
     return result.returncode
