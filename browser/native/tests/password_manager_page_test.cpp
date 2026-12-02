@@ -21,6 +21,7 @@
 #include <QTemporaryDir>
 
 #include <cassert>
+#include <cstdio>
 
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -44,13 +45,14 @@ int main(int argc, char **argv) {
   assert(!page.canImportBackup());
 
   auto *card = page.findChild<QFrame *>(QStringLiteral("vault-consent-card"));
+  auto *viewport = page.findChild<QScrollArea *>(QStringLiteral("vault-consent-viewport"));
   auto *checkboxSection = page.findChild<QWidget *>(QStringLiteral("vault-consent-checkbox-section"));
   auto *row1 = page.findChild<QWidget *>(QStringLiteral("vault-consent-row-notice"));
   auto *row2 = page.findChild<QWidget *>(QStringLiteral("vault-consent-row-activation"));
   auto *notice = page.findChild<QCheckBox *>(QStringLiteral("vault-notice-acknowledgement"));
   auto *activation = page.findChild<QCheckBox *>(QStringLiteral("vault-activation-acknowledgement"));
   auto *enable = page.findChild<QPushButton *>(QStringLiteral("vault-enable-experimental"));
-  assert(card && checkboxSection && row1 && row2);
+  assert(card && viewport && checkboxSection && row1 && row2);
   assert(notice && activation && enable && !enable->isEnabled());
   assert(!notice->isEnabled() && !activation->isEnabled());
 
@@ -70,6 +72,10 @@ int main(int argc, char **argv) {
   for (const QSize &size : testSizes) {
     page.resize(size);
     QApplication::processEvents();
+    if (size.height() == 480) {
+      assert(page.size() == size);
+      assert(viewport->verticalScrollBar()->maximum() > 0);
+    }
 
     auto *noticeScroll = page.findChild<QScrollArea *>(QStringLiteral("vault-notice-scroll"));
     assert(noticeScroll);
@@ -78,6 +84,13 @@ int main(int argc, char **argv) {
     const int scrollBottom = noticeScroll->mapTo(card, QPoint(0, noticeScroll->height())).y();
     const int row1Top = row1->mapTo(card, QPoint(0, 0)).y();
     const int scrollGap = row1Top - scrollBottom;
+    if (scrollGap < 12) {
+      std::fprintf(stderr, "Consent policy gap %d px, page %dx%d, card %dx%d, Qt %s\n",
+                   scrollGap, page.width(), page.height(), card->width(), card->height(), qVersion());
+      std::fprintf(stderr, "policy y=%d h=%d, section y=%d h=%d, first row y=%d h=%d, card hint/minimum=%d/%d\n",
+                   noticeScroll->y(), noticeScroll->height(), checkboxSection->y(), checkboxSection->height(),
+                   row1->y(), row1->height(), card->minimumSizeHint().height(), card->minimumHeight());
+    }
     assert(scrollGap >= 12);
 
     // Rule 6: İki checkbox satırı arasında >= 8 px dikey boşluk

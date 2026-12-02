@@ -26,6 +26,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QDebug>
 #include <QHostAddress>
 #include <QImage>
 #include <QJsonArray>
@@ -184,14 +185,30 @@ QString makeFakeRuntime(const QString &dir) {
   const auto write = [](const QString &path, const QByteArray &content,
                         QFile::Permissions permissions) {
     QFile out(path);
-    CHECK(out.open(QIODevice::WriteOnly) &&
-          out.write(content) == content.size() &&
-          out.setPermissions(permissions));
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+        out.write(content) != content.size() || !out.flush() ||
+        !out.setPermissions(permissions)) {
+      qCritical().noquote() << "Failed to write fake Gecko fixture" << path
+                            << out.errorString();
+      CHECK(false);
+    }
   };
   CHECK(QDir().mkpath(dir + QStringLiteral("/modules")));
-  CHECK(QFile::copy(QStringLiteral(DALINIRA_GECKO_FAKE_HOST),
-                    dir + QStringLiteral("/firefox")));
-  CHECK(QFile(dir + QStringLiteral("/firefox")).setPermissions(exec));
+  QFile source(QStringLiteral(DALINIRA_GECKO_FAKE_HOST));
+  if (!source.open(QIODevice::ReadOnly)) {
+    qCritical().noquote() << "Failed to open fake Gecko host" << source.fileName()
+                          << source.errorString();
+    CHECK(false);
+  }
+  const QByteArray hostBytes = source.readAll();
+  if (hostBytes.isEmpty() || source.error() != QFileDevice::NoError) {
+    qCritical().noquote() << "Failed to read fake Gecko host" << source.fileName()
+                          << source.errorString();
+    CHECK(false);
+  }
+  // The runtime directory is private. Write a new named file directly so
+  // this fixture does not depend on publishing Qt's unnamed temporary file.
+  write(dir + QStringLiteral("/firefox"), hostBytes, exec);
   write(dir + QStringLiteral("/libxul.so"), {}, file);
   write(dir + QStringLiteral("/plugin-container"), {}, exec);
   write(dir + QStringLiteral("/platform.ini"), "[Build]\nMilestone=160.0a1\n",

@@ -64,7 +64,7 @@ class ConsentCard final : public QFrame {
 
   QSize minimumSizeHint() const override {
     if (layout()) {
-      return layout()->sizeHint();
+      return layout()->minimumSize();
     }
     return QFrame::minimumSizeHint();
   }
@@ -449,11 +449,21 @@ void PasswordManagerPage::requestCachedFavicon(QLabel *label, const QString &ori
 }
 void PasswordManagerPage::showConsent() {
   status_->setText(I18n::text(QStringLiteral("passwords.secure_vault_kicker")));
-  auto *card = new ConsentCard(this);
+  auto *viewport = new QScrollArea(this);
+  viewport->setObjectName(QStringLiteral("vault-consent-viewport"));
+  viewport->setWidgetResizable(true);
+  viewport->setFrameShape(QFrame::NoFrame);
+  viewport->setStyleSheet(QStringLiteral("QScrollArea#vault-consent-viewport { background: transparent; }"));
+  auto *panel = new QWidget(viewport);
+  auto *panelLayout = new QVBoxLayout(panel);
+  panelLayout->setContentsMargins(0, 0, 0, 0);
+  // Preserve the card's natural minimum geometry when embedded in a short tab.
+  panelLayout->setSizeConstraint(QLayout::SetMinimumSize);
+
+  auto *card = new ConsentCard(panel);
   card->setObjectName(QStringLiteral("vault-consent-card"));
   card->setMinimumWidth(660);
   card->setMaximumWidth(720);
-  card->setMinimumHeight(560);
   card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
   card->setStyleSheet(QStringLiteral("QFrame#vault-consent-card{background:#241b0d;border:1px solid #a16207;border-radius:18px;}"));
 
@@ -488,6 +498,7 @@ void PasswordManagerPage::showConsent() {
 
   auto *noticeScroll = new QScrollArea(card);
   noticeScroll->setObjectName(QStringLiteral("vault-notice-scroll"));
+  noticeScroll->setAttribute(Qt::WA_LayoutUsesWidgetRect);
   noticeScroll->setWidgetResizable(true);
   noticeScroll->setFixedHeight(200);
   noticeScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -601,8 +612,14 @@ void PasswordManagerPage::showConsent() {
   connect(later, &QPushButton::clicked, this, [this] {
     status_->setText(I18n::text(QStringLiteral("passwords.not_enabled")));
   });
-  static_cast<QVBoxLayout *>(layout())->addWidget(card, 0, Qt::AlignHCenter);
-  layout()->addItem(new QSpacerItem(1, 1, QSizePolicy::Minimum, QSizePolicy::Expanding));
+  // Reserve the wrapped contents' height at the narrowest card width.
+  card->setMinimumHeight(std::max({560, content->minimumSize().height(),
+                                   content->heightForWidth(card->minimumWidth())}));
+  panelLayout->addWidget(card, 0, Qt::AlignHCenter);
+  panelLayout->addStretch();
+  viewport->setWidget(panel);
+  panel->setAutoFillBackground(false);
+  static_cast<QVBoxLayout *>(layout())->addWidget(viewport, 1);
 }
 void PasswordManagerPage::showSetup() {
   status_->setText(statusMessage_.isEmpty() ? I18n::text(QStringLiteral("passwords.experimental_enabled")) : statusMessage_);
