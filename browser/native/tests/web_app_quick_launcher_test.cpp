@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QSettings>
@@ -225,6 +226,11 @@ void testFanLayout() {
       for (const QRect &rect : occupied) CHECK(!rect.intersects(button->geometry()));
       occupied.push_back(button->geometry());
     }
+    if (visible != expected) {
+      std::cerr << "Fan at " << page->width() << "x" << page->height()
+                << " shows [" << visible.join(QStringLiteral(", ")).toStdString()
+                << "], expected [" << expected.join(QStringLiteral(", ")).toStdString() << "]\n";
+    }
     CHECK(visible == expected);
   };
 
@@ -244,19 +250,20 @@ void testFanLayout() {
   if (!previous || !next) return;
   CHECK(previous->isVisible() && previous->isEnabled());
   CHECK(next->isVisible() && next->isEnabled());
-  next->click();
+  click(next);
   wait(400);  // Let the 300 ms carousel animation finish before checking visibility.
   // The fan is a circular carousel: paging advances by one item, and both
   // directions remain available at either end.
   checkVisible({QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3"), QStringLiteral("4"),
                 QStringLiteral("5")});
   CHECK(previous->isEnabled() && next->isEnabled());
-  previous->click();
+  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(previous, &enter);
   wait(400);
   checkVisible({QStringLiteral("0"), QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3"),
                 QStringLiteral("4")});
 
-  host.resize(150, 135);
+  host.resize(150, 180);
   launcher.setVerticalFraction(1.0);
   wait(250);
   checkVisible({QStringLiteral("0"), QStringLiteral("1")});
@@ -264,6 +271,12 @@ void testFanLayout() {
     CHECK(button->isVisible() && page->rect().contains(button->geometry()));
     CHECK(!button->geometry().intersects(launcher.orb()->geometry()));
   }
+
+  // The shorter viewport has room for one item plus the arc and pager.
+  host.resize(150, 135);
+  wait(250);
+  checkVisible({QStringLiteral("0")});
+  CHECK(previous->isVisible() && next->isVisible());
 }
 
 void testSettings() {

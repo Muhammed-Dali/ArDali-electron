@@ -505,15 +505,13 @@ void PasswordManagerPage::showConsent() {
     noticeScroll->setVisible(shown);
   });
 
-  // Leave a little extra for platform layout rounding while keeping a clear
-  // visual separation between the policy text and consent controls.
-  content->addSpacing(16);
-
   // Checkbox container
   auto *checkboxSection = new QWidget(card);
   checkboxSection->setObjectName(QStringLiteral("vault-consent-checkbox-section"));
   auto *checkboxLayout = new QVBoxLayout(checkboxSection);
-  checkboxLayout->setContentsMargins(0, 0, 0, 0);
+  // Include this gap in the section's minimum geometry. Qt can shrink an
+  // empty spacer when the viewport cannot fit the layout.
+  checkboxLayout->setContentsMargins(0, 14, 0, 0);
   checkboxLayout->setSpacing(10); // Rule 6: İki checkbox satırı arasında 10 px dikey boşluk
 
   // Satır 1: Rule 2: Ayrı horizontal container

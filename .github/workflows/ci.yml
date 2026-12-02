@@ -43,15 +43,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set private build directory
-        run: echo "DALINIRA_BUILD_DIR=$RUNNER_TEMP/dalinira-sealed-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
+        run: echo "DALINIRA_BUILD_DIR=$RUNNER_TEMP/dalinira-sealed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Install build and sandbox dependencies
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
+            apparmor apparmor-profiles build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
             libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
             qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
             qt6-declarative-dev libglib2.0-dev dbus
+      - name: Verify required sandbox namespaces
+        shell: bash
+        run: |
+          # Use Ubuntu's Bubblewrap profile on the disposable runner.
+          # It grants sandbox setup access and confines the child process.
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          if ! sudo apparmor_parser -r "$profile"; then
+            echo "::error::Could not load Ubuntu's Bubblewrap AppArmor profile. The required sealed tests cannot run."
+            exit 1
+          fi
+          if ! bwrap --unshare-all --die-with-parent --new-session --tmpfs / \
+            --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+            --symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /bin/true; then
+            echo "::error::Bubblewrap could not start with private namespaces. The required sealed tests cannot run on this runner."
+            exit 1
+          fi
       - name: Configure
         run: >-
           cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja
@@ -63,8 +79,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: >-
-          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure
-          -R 'browser-gecko-(focus-handoff|startup-cancellation-sealed)' --timeout 300
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure --no-tests=error
+          -R '^browser-gecko-(focus-handoff|startup-cancellation-sealed)$' --timeout 300
 
   linux-compatibility:
     name: Linux compatibility (${{ matrix.distribution }})
@@ -180,8 +196,9 @@ jobs:
         run: |
           # Verify D-Bus one more time
           ls -la /run/dbus/system_bus_socket || echo "Warning: D-Bus socket not found"
+          # The sealed lifecycle tests run in the required host namespace job.
           ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -LE 'gui|live' \
-            -E 'real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|newtab-security' \
+            -E 'real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|startup-cancellation-sealed|newtab-security' \
             --timeout ${{ matrix.package_family == 'pacman' && '180' || '120' }}
 
       - name: Install Xvfb for the GUI tier
@@ -209,7 +226,7 @@ jobs:
           # fixture is covered by the local and clean-package gates; nested CI
           # containers do not reliably start its third renderer.
           xvfb-run -a --error-file=/tmp/xvfb-error.log \
-            ctest --test-dir build --output-on-failure -L gui -j1 \
+            ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -L gui -j1 \
             -E '^browser-tab-attach-stress$' \
             --timeout ${{ matrix.package_family == 'pacman' && '180' || '120' }}
 

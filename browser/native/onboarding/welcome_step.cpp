@@ -13,11 +13,13 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPair>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSvgRenderer>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVector>
 
 namespace dalinira::onboarding {
 
@@ -301,9 +303,15 @@ void WelcomeStep::fitFeatureCards() {
       &cardEngine_, &cardPrivacy_, &cardTor_, &cardUblock_,
       &cardAudio_, &cardPulse_, &cardDownload_
   };
-  int needed = kWelcomeCardMinHeight;
+  QVector<int> rowHeights(featuresGrid_->rowCount(), kWelcomeCardMinHeight);
+  QList<QPair<QFrame *, int>> cardsByRow;
   for (const FeatureCardWidgets *card : cards) {
     if (!card->card || !card->titleLabel || !card->descLabel || !card->card->layout()) continue;
+    const int index = featuresGrid_->indexOf(card->card);
+    if (index < 0) continue;
+    int row, column, rowSpan, columnSpan;
+    featuresGrid_->getItemPosition(index, &row, &column, &rowSpan, &columnSpan);
+    cardsByRow.append({card->card, row});
     const QMargins margins = card->card->layout()->contentsMargins();
     const int textWidth = card->card->width() - margins.left() - margins.right();
     if (textWidth <= 0) continue;
@@ -311,12 +319,10 @@ void WelcomeStep::fitFeatureCards() {
     const int height = margins.top() + margins.bottom() + 32 + 2 * spacing +
                        card->titleLabel->heightForWidth(textWidth) +
                        card->descLabel->heightForWidth(textWidth);
-    needed = std::max(needed, height);
+    rowHeights[row] = std::max(rowHeights[row], height);
   }
-  for (const FeatureCardWidgets *card : cards) {
-    if (card->card && card->card->minimumHeight() != needed) {
-      card->card->setMinimumHeight(needed);
-    }
+  for (const auto &[card, row] : cardsByRow) {
+    if (card->minimumHeight() != rowHeights[row]) card->setMinimumHeight(rowHeights[row]);
   }
 }
 

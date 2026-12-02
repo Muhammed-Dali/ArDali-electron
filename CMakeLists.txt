@@ -2081,7 +2081,11 @@ set_tests_properties(browser-engine-settings-scope PROPERTIES TIMEOUT 30)
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_fake_lifecycle_sealed.py
       $<TARGET_FILE:dalinira-browser-gecko-window-test> --startup-cancellation ${CMAKE_BINARY_DIR}/test-logs/startup-cancellation-sealed)
   set_tests_properties(browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed
-    PROPERTIES LABELS "gecko;startup;engine-free" SKIP_RETURN_CODE 77 TIMEOUT 300)
+    PROPERTIES LABELS "gecko;startup;engine-free" TIMEOUT 300)
+  if(NOT "$ENV{DALINIRA_REQUIRE_SEALED_TESTS}" STREQUAL "1")
+    set_tests_properties(browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed
+      PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
   set_tests_properties(browser-gecko-focus-handoff PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
   add_test(NAME browser-gecko-newtab-headless COMMAND dalinira-browser-gecko-window-test --real-newtab)
