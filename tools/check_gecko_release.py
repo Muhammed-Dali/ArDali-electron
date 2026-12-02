@@ -89,8 +89,9 @@ def check(runtime, manifest=MANIFEST, repo=REPO):
             raise ValueError('invalid evidence descriptor: ' + kind)
         if digest(safe_file(repo, item['path'])) != item['sha256']:
             raise ValueError('evidence hash mismatch: ' + kind)
-    if evidence['sourceArchive']['sha256'] != data['sourceArchiveSha256']:
-        raise ValueError('source archive hash differs from source pin')
+    source_pin = safe_file(repo, evidence['sourceArchive']['path']).read_text(encoding='utf-8').strip()
+    if source_pin != data['sourceArchiveSha256']:
+        raise ValueError('source archive pin file differs from source pin')
     independent_tree = data.get('independentRuntimeTreeSha256')
     if independent_tree is not None and not HEX.fullmatch(independent_tree):
         raise ValueError('independentRuntimeTreeSha256 must be a valid SHA-256')

@@ -32,14 +32,19 @@ class ReleaseGateTest(unittest.TestCase):
             path.chmod(0o755)
             files[name] = {'sha256': sha(data), 'size': len(data), 'mode': 0o755}
         tree = sha(json.dumps(files, sort_keys=True, separators=(',', ':')).encode())
+        source_archive_sha = sha(b'sourceArchive')
         self.data = {'schema': 1, 'productionEligible': True, 'sourceRevision': 'a' * 40,
-                     'sourceArchiveSha256': sha(b'sourceArchive'), 'runtimeFiles': files, 'evidence': {}}
+                     'sourceArchiveSha256': source_archive_sha, 'runtimeFiles': files, 'evidence': {}}
         for key in ('sourceArchive', 'recipe', 'toolchain', 'build1', 'build2', 'licenses', 'dependencies', 'securityUpdates', 'review'):
-            content = (json.dumps({'sourceRevision': 'a' * 40, 'runtimeTreeSha256': tree,
-                                    'sourceArchiveSha256': sha(b'sourceArchive'), 'recipeSha256': sha(b'recipe'),
-                                    'toolchainSha256': sha(b'toolchain'), 'buildId': key, 'builderId': key,
-                                    'environmentId': key, 'buildTimeUtc': '2026-11-10T00:00:00Z'}).encode()
-                       if key.startswith('build') else key.encode())
+            if key.startswith('build'):
+                content = json.dumps({'sourceRevision': 'a' * 40, 'runtimeTreeSha256': tree,
+                                      'sourceArchiveSha256': source_archive_sha, 'recipeSha256': sha(b'recipe'),
+                                      'toolchainSha256': sha(b'toolchain'), 'buildId': key, 'builderId': key,
+                                      'environmentId': key, 'buildTimeUtc': '2026-11-10T00:00:00Z'}).encode()
+            elif key == 'sourceArchive':
+                content = (source_archive_sha + '\n').encode()
+            else:
+                content = key.encode()
             (self.root / key).write_bytes(content)
             self.data['evidence'][key] = {'path': key, 'sha256': sha(content)}
         self.manifest = self.root / 'manifest.json'
@@ -154,6 +159,16 @@ class ReleaseGateTest(unittest.TestCase):
         self.data['evidence']['build2']['sha256'] = sha(b2_bytes)
 
         self.check()
+
+
+    def test_source_archive_pin_mismatch_rejected(self):
+        wrong_pin = ('0' * 64 + '\n').encode()
+        (self.root / 'sourceArchive').write_bytes(wrong_pin)
+        with self.assertRaisesRegex(ValueError, 'evidence hash mismatch'):
+            self.check()
+        self.data['evidence']['sourceArchive']['sha256'] = sha(wrong_pin)
+        with self.assertRaisesRegex(ValueError, 'source archive pin file differs'):
+            self.check()
 
 
 if __name__ == '__main__':

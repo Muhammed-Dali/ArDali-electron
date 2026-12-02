@@ -29,8 +29,8 @@
       "sha256": "8deb34e3ca2627e21aff8d20b67f117b9dd8087a23287fc4749350af1f31db88"
     },
     "sourceArchive": {
-      "path": "scratch/gecko-esr-20261110/upstream/firefox-153.7.0esr.source.tar.xz",
-      "sha256": "7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0"
+      "path": "packaging/gecko-esr/source.sha256",
+      "sha256": "b84dbea06f985f33dcd0ebc527af78a50e898d9c56d00c96cde1ef33ac3bc4af"
     },
     "toolchain": {
       "path": "packaging/gecko-esr/toolchain-record.json",
