@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 19265)
-Total output lines: 1149
-
 #include "password_manager_page.h"
 #include "credential_vault_manager.h"
 
@@ -524,7 +521,338 @@ void PasswordManagerPage::showConsent() {
   row1->setObjectName(QStringLiteral("vault-consent-row-notice"));
   auto *rowLayout1 = new QHBoxLayout(row1);
   rowLayout1->setContentsMargins(0, 0, 0, 0);
-  …7265 tokens truncated…er, &QPushButton::click);
+  rowLayout1->setSpacing(10); // Rule 3: Checkbox ile label arasında 10 px spacing
+
+  auto *noticeCheck = new ConsentCheckBox(I18n::text(QStringLiteral("passwords.notice_ack")), row1);
+  noticeCheck->setObjectName(QStringLiteral("vault-notice-acknowledgement"));
+  noticeCheck->setEnabled(false);
+  noticeCheck->setToolTip(I18n::text(QStringLiteral("passwords.notice_scroll_first")));
+
+  auto *noticeLabel = new ConsentLabel(
+      I18n::text(QStringLiteral("passwords.notice_ack")),
+      [noticeCheck] { if (noticeCheck->isEnabled()) noticeCheck->toggle(); },
+      row1);
+  noticeCheck->setCompanionLabel(noticeLabel);
+
+  rowLayout1->addWidget(noticeCheck, 0, Qt::AlignTop); // Rule 4: İlk satıra hizalı
+  rowLayout1->addWidget(noticeLabel, 1, Qt::AlignTop); // Rule 5: Word wrap aktif, genişleyen layout
+  checkboxLayout->addWidget(row1);
+
+  // Satır 2: Rule 2: Ayrı horizontal container
+  auto *row2 = new QWidget(checkboxSection);
+  row2->setObjectName(QStringLiteral("vault-consent-row-activation"));
+  auto *rowLayout2 = new QHBoxLayout(row2);
+  rowLayout2->setContentsMargins(0, 0, 0, 0);
+  rowLayout2->setSpacing(10); // Rule 3: Checkbox ile label arasında 10 px spacing
+
+  auto *activationCheck = new ConsentCheckBox(
+      I18n::text(QStringLiteral("passwords.consent")),
+      row2);
+  activationCheck->setObjectName(QStringLiteral("vault-activation-acknowledgement"));
+  activationCheck->setEnabled(false);
+  activationCheck->setToolTip(I18n::text(QStringLiteral("passwords.notice_scroll_first")));
+
+  auto *activationLabel = new ConsentLabel(
+      I18n::text(QStringLiteral("passwords.consent")),
+      [activationCheck] { if (activationCheck->isEnabled()) activationCheck->toggle(); },
+      row2);
+  activationCheck->setCompanionLabel(activationLabel);
+
+  rowLayout2->addWidget(activationCheck, 0, Qt::AlignTop); // Rule 4: İlk satıra hizalı
+  rowLayout2->addWidget(activationLabel, 1, Qt::AlignTop); // Rule 5: Word wrap aktif, genişleyen layout
+  checkboxLayout->addWidget(row2);
+
+  content->addWidget(checkboxSection);
+
+  // Rule 7: Checkbox bölümü ile buton grubu arasında 16 px boşluk
+  content->addSpacing(16);
+
+  auto *buttons = new QHBoxLayout;
+  buttons->setContentsMargins(0, 0, 0, 0);
+  buttons->setSpacing(12);
+  auto *enable = new QPushButton(I18n::text(QStringLiteral("passwords.enable_experimental")), card);
+  enable->setObjectName(QStringLiteral("vault-enable-experimental"));
+  enable->setEnabled(false);
+  auto *later = new QPushButton(I18n::text(QStringLiteral("passwords.not_now")), card);
+  later->setProperty("ghost", true);
+  buttons->addWidget(enable);
+  buttons->addWidget(later);
+  buttons->addStretch();
+  content->addLayout(buttons);
+
+  const auto updateEnable = [noticeCheck, activationCheck, noticeScroll, enable] {
+    enable->setEnabled(noticeCheck->isChecked() && activationCheck->isChecked() && noticeScroll->property("readToEnd").toBool());
+  };
+  connect(noticeCheck, &QCheckBox::toggled, card, updateEnable);
+  connect(activationCheck, &QCheckBox::toggled, card, updateEnable);
+  connect(noticeScroll->verticalScrollBar(), &QScrollBar::valueChanged, card, [noticeScroll, noticeCheck, activationCheck, updateEnable](int position) {
+    if (position >= noticeScroll->verticalScrollBar()->maximum() && !noticeScroll->property("readToEnd").toBool()) {
+      noticeScroll->setProperty("readToEnd", true);
+      noticeCheck->setEnabled(true);
+      activationCheck->setEnabled(true);
+      noticeCheck->setToolTip({});
+      activationCheck->setToolTip({});
+      updateEnable();
+    }
+  });
+  connect(enable, &QPushButton::clicked, this, [this] {
+    QSettings().setValue(QStringLiteral("browser/passwords/experimentalConsentAccepted"), true);
+    statusMessage_ = I18n::text(QStringLiteral("passwords.experimental_enabled"));
+    refresh();
+  });
+  connect(later, &QPushButton::clicked, this, [this] {
+    status_->setText(I18n::text(QStringLiteral("passwords.not_enabled")));
+  });
+  static_cast<QVBoxLayout *>(layout())->addWidget(card, 0, Qt::AlignHCenter);
+  layout()->addItem(new QSpacerItem(1, 1, QSizePolicy::Minimum, QSizePolicy::Expanding));
+}
+void PasswordManagerPage::showSetup() {
+  status_->setText(statusMessage_.isEmpty() ? I18n::text(QStringLiteral("passwords.experimental_enabled")) : statusMessage_);
+  auto *card = new QFrame(this); card->setObjectName(QStringLiteral("vault-setup-card")); card->setStyleSheet(QStringLiteral("QFrame#vault-setup-card{background:#101722;border:1px solid #29364a;border-radius:18px;}")); card->setMaximumWidth(520); auto *form = new QVBoxLayout(card); form->setContentsMargins(22, 22, 22, 22); form->setSpacing(10);
+  auto *heading = new QLabel(I18n::text(QStringLiteral("passwords.create_vault_title")), card); heading->setStyleSheet(QStringLiteral("font-size:21px;font-weight:700;color:#eef4fb;")); form->addWidget(heading); form->addWidget(new QLabel(I18n::text(QStringLiteral("passwords.create_vault_intro")), card));
+  form->addWidget(new QLabel(I18n::text(QStringLiteral("passwords.vault_name")), card)); auto *vaultName = new QLineEdit(card); vaultName->setObjectName(QStringLiteral("vault-name")); vaultName->setMaxLength(64); vaultName->setText(I18n::text(QStringLiteral("passwords.default_vault_name"))); form->addWidget(vaultName);
+  form->addWidget(new QLabel(I18n::text(QStringLiteral("passwords.master_password_label")), card)); master_ = passwordField(card); master_->setObjectName(QStringLiteral("vault-master-password")); master_->setPlaceholderText(I18n::text(QStringLiteral("passwords.master_password_label"))); form->addWidget(master_);
+  auto *rules = new QGridLayout; rules->setHorizontalSpacing(24); rules->setVerticalSpacing(7); const QStringList ruleTexts{I18n::text(QStringLiteral("passwords.rule_min_length")), I18n::text(QStringLiteral("passwords.rule_lowercase")), I18n::text(QStringLiteral("passwords.rule_uppercase")), I18n::text(QStringLiteral("passwords.rule_digit")), I18n::text(QStringLiteral("passwords.rule_symbol"))}; const QStringList ruleNames{QStringLiteral("length"), QStringLiteral("lower"), QStringLiteral("upper"), QStringLiteral("number"), QStringLiteral("symbol")}; QVector<QLabel *> ruleLabels; for (int i = 0; i < ruleTexts.size(); ++i) { auto *label = new QLabel(QStringLiteral("●  %1").arg(ruleTexts.at(i)), card); label->setObjectName(QStringLiteral("vault-rule-%1").arg(ruleNames.at(i))); label->setStyleSheet(QStringLiteral("color:#f87171;font-size:12px;")); ruleLabels.append(label); rules->addWidget(label, i / 2, i % 2); } form->addLayout(rules);
+  form->addWidget(new QLabel(I18n::text(QStringLiteral("passwords.confirm_password")), card)); confirm_ = passwordField(card); confirm_->setObjectName(QStringLiteral("vault-confirm-password")); confirm_->setPlaceholderText(I18n::text(QStringLiteral("passwords.confirm_password"))); form->addWidget(confirm_); auto *match = new QLabel(I18n::text(QStringLiteral("passwords.passwords_mismatch")), card); match->setObjectName(QStringLiteral("vault-password-match")); match->setStyleSheet(QStringLiteral("color:#ff7676;")); form->addWidget(match);
+  auto *create = new QPushButton(I18n::text(QStringLiteral("passwords.create_vault")), card); create->setObjectName(QStringLiteral("vault-create")); create->setEnabled(false); form->addWidget(create, 0, Qt::AlignLeft);
+  const auto validate = [this, ruleLabels, match, create] { const QString value = master_->text(); const QVector<bool> checks{value.size() >= 12, value.contains(QRegularExpression(QStringLiteral("[a-z]"))), value.contains(QRegularExpression(QStringLiteral("[A-Z]"))), value.contains(QRegularExpression(QStringLiteral("[0-9]"))), value.contains(QRegularExpression(QStringLiteral("[^A-Za-z0-9\\s]")))}; for (int i = 0; i < checks.size(); ++i) ruleLabels.at(i)->setStyleSheet(checks.at(i) ? QStringLiteral("color:#55e69a;") : QStringLiteral("color:#ff7676;")); const bool same = !value.isEmpty() && value == confirm_->text(); match->setText(same ? I18n::text(QStringLiteral("passwords.passwords_match")) : I18n::text(QStringLiteral("passwords.passwords_mismatch"))); match->setStyleSheet(same ? QStringLiteral("color:#55e69a;") : QStringLiteral("color:#ff7676;")); create->setEnabled(std::all_of(checks.cbegin(), checks.cend(), [](bool ok) { return ok; }) && same); };
+  connect(master_, &QLineEdit::textChanged, card, validate); connect(confirm_, &QLineEdit::textChanged, card, validate);
+  auto *restore = new QPushButton(I18n::text(QStringLiteral("passwords.import_backup")), card);
+  restore->setObjectName(QStringLiteral("vault-setup-import-backup"));
+  restore->setEnabled(canImportBackup());
+  form->addWidget(restore, 0, Qt::AlignLeft);
+  connect(restore, &QPushButton::clicked, this, &PasswordManagerPage::importBackup);
+  connect(this, &PasswordManagerPage::backupAvailabilityChanged, restore, [this, restore] {
+    restore->setEnabled(canImportBackup());
+  });
+  connect(create, &QPushButton::clicked, this, [this, create, vaultName] {
+    const QString password = master_->text();
+    const QString name = vaultName->text();
+    master_->clear();
+    confirm_->clear();
+    create->setEnabled(false);
+    creatingVault_ = true;
+    emit backupAvailabilityChanged();
+    status_->setText(I18n::text(QStringLiteral("passwords.creating_vault")));
+    auto *watcher = new QFutureWatcher<bool>(this);
+    const QPointer<QPushButton> createButton(create);
+    auto recoveryKey = std::make_shared<QString>();
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, createButton, watcher, recoveryKey, name] {
+      const bool ok = watcher->result();
+      watcher->deleteLater();
+      creatingVault_ = false;
+      if (ok) {
+        statusMessage_ = I18n::text(QStringLiteral("passwords.vault_created"));
+        refresh();
+        if (!recoveryKey->isEmpty()) showRecoveryKey(name, *recoveryKey);
+        recoveryKey->fill(QChar());
+      } else {
+        if (createButton) createButton->setEnabled(true);
+        status_->setText(I18n::text(QStringLiteral("passwords.vault_create_failed")).arg(vault_->lastError()));
+        emit backupAvailabilityChanged();
+      }
+    });
+    watcher->setFuture(QtConcurrent::run([vault = vault_, name, password, recoveryKey] {
+      QString id;
+      if (!vault->createVault(name, password, &id)) return false;
+      // Every new vault gets a recovery key (shown once). A failure here
+      // leaves a working vault; the menu offers to create the key later.
+      vault->createRecoveryKey(id, recoveryKey.get());
+      return true;
+    }));
+  });
+  static_cast<QVBoxLayout *>(layout())->addWidget(card, 0, Qt::AlignHCenter); layout()->addItem(new QSpacerItem(1, 1, QSizePolicy::Minimum, QSizePolicy::Expanding));
+}
+void PasswordManagerPage::showUnlock() {
+  status_->clear();
+  auto *card = new UnlockCard(this);
+  card->setObjectName(QStringLiteral("vault-unlock-card"));
+  card->setMaximumWidth(500);
+  card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  auto *form = new QVBoxLayout(card);
+  form->setContentsMargins(28, 26, 28, 28);
+  form->setSpacing(9);
+
+  auto *heading = new QLabel(I18n::text(QStringLiteral("passwords.vault_locked_title")), card);
+  heading->setStyleSheet(QStringLiteral("font-size:20px;font-weight:700;color:#f1f6fc;"));
+  auto *description = new QLabel(I18n::text(QStringLiteral("passwords.vault_locked_desc")), card);
+  description->setStyleSheet(QStringLiteral("color:#8fa1b5;font-size:13px;"));
+  form->addWidget(heading);
+  form->addWidget(description);
+  form->addSpacing(8);
+
+  auto *vaultLabel = new QLabel(I18n::text(QStringLiteral("passwords.vault")), card);
+  vaultLabel->setStyleSheet(QStringLiteral("color:#b9c6d5;font-size:12px;font-weight:600;"));
+  auto *vaultPicker = new QComboBox(card);
+  vaultPicker->setObjectName(QStringLiteral("vault-picker"));
+  for (const VaultMetadata &item : vault_->vaults()) vaultPicker->addItem(item.name, item.id);
+  vaultPicker->setCurrentIndex(vaultPicker->findData(vault_->activeVaultId()));
+  vaultPicker->hide();
+  auto *vaultSwitcher = new QToolButton(card);
+  vaultSwitcher->setObjectName(QStringLiteral("vault-switcher"));
+  vaultSwitcher->setProperty("vaultSwitcher", true);
+  vaultSwitcher->setText(vaultPicker->currentText());
+  vaultSwitcher->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  vaultSwitcher->setPopupMode(QToolButton::InstantPopup);
+  vaultSwitcher->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  auto *vaultMenu = new QMenu(vaultSwitcher);
+  for (int index = 0; index < vaultPicker->count(); ++index) {
+    auto *vaultAction = vaultMenu->addAction(vaultPicker->itemText(index));
+    vaultAction->setCheckable(true);
+    vaultAction->setChecked(index == vaultPicker->currentIndex());
+    connect(vaultAction, &QAction::triggered, vaultPicker, [vaultPicker, vaultSwitcher, index] {
+      vaultPicker->setCurrentIndex(index);
+      vaultSwitcher->setText(vaultPicker->itemText(index));
+    });
+  }
+  vaultSwitcher->setMenu(vaultMenu);
+  form->addWidget(vaultLabel);
+  form->addWidget(vaultSwitcher);
+  form->addSpacing(5);
+
+  auto *passwordLabel = new QLabel(I18n::text(QStringLiteral("passwords.master_password")), card);
+  passwordLabel->setStyleSheet(QStringLiteral("color:#b9c6d5;font-size:12px;font-weight:600;"));
+  master_ = passwordField(card);
+  master_->setObjectName(QStringLiteral("vault-master-password"));
+  master_->setPlaceholderText(I18n::text(QStringLiteral("passwords.your_master_password")));
+  auto *unlock = new QPushButton(I18n::text(QStringLiteral("passwords.open_vault")), card);
+  unlock->setObjectName(QStringLiteral("vault-unlock"));
+  form->addWidget(passwordLabel);
+  form->addWidget(master_);
+  form->addSpacing(9);
+  form->addWidget(unlock);
+  auto *forgot = new QPushButton(I18n::text(QStringLiteral("passwords.forgot_link")), card);
+  forgot->setObjectName(QStringLiteral("vault-forgot-master"));
+  forgot->setFlat(true);
+  forgot->setStyleSheet(QStringLiteral("QPushButton#vault-forgot-master{border:none;background:transparent;color:#7fb3ff;"
+                                       "font-size:12px;text-align:left;padding:4px 0;}"
+                                       "QPushButton#vault-forgot-master:hover{text-decoration:underline;}"));
+  form->addWidget(forgot, 0, Qt::AlignLeft);
+  connect(forgot, &QPushButton::clicked, this, [this, vaultPicker] { forgotMasterPassword(vaultPicker->currentData().toString()); });
+
+  layout()->addItem(new QSpacerItem(1, 8, QSizePolicy::Minimum, QSizePolicy::Expanding));
+  static_cast<QVBoxLayout *>(layout())->addWidget(card, 0, Qt::AlignHCenter);
+  layout()->addItem(new QSpacerItem(1, 8, QSizePolicy::Minimum, QSizePolicy::Expanding));
+  connect(vaultPicker, &QComboBox::currentIndexChanged, this, [this, vaultPicker](int) { vault_->setActiveVault(vaultPicker->currentData().toString()); });
+  connect(unlock, &QPushButton::clicked, this, [this, unlock] { const QString p = master_->text(); master_->clear(); unlock->setEnabled(false); status_->setText(I18n::text(QStringLiteral("passwords.verifying_master"))); auto *watcher = new QFutureWatcher<bool>(this); connect(watcher, &QFutureWatcher<bool>::finished, this, [this, unlock, watcher] { const bool ok = watcher->result(); watcher->deleteLater(); unlock->setEnabled(true); if (!ok) status_->setText(I18n::text(QStringLiteral("passwords.vault_open_failed")).arg(vault_->lastError())); }); watcher->setFuture(QtConcurrent::run([vault = vault_, p] { return vault->unlock(p); })); }); connect(master_, &QLineEdit::returnPressed, unlock, &QPushButton::click);
+}
+void PasswordManagerPage::showRecords() {
+  status_->setText(!statusMessage_.isEmpty() ? statusMessage_
+                   : vault_->hasRecoveryKey(vault_->activeVaultId()) ? I18n::text(QStringLiteral("passwords.vault_open_masked"))
+                   : I18n::text(QStringLiteral("passwords.recovery_key_missing_hint")));
+  // Keep every manager control in one owned widget.  A vault-created signal can
+  // refresh this page while creation completes; a single subtree prevents a
+  // partially laid out toolbar or footer during that first paint.
+  auto *manager = new QWidget(this);
+  manager->setObjectName(QStringLiteral("vault-manager"));
+  auto *managerLayout = new QVBoxLayout(manager);
+  managerLayout->setContentsMargins(0, 0, 0, 0);
+  managerLayout->setSpacing(12);
+  auto *protectionStatus = new QLabel(
+      I18n::text(vault_->isActiveVaultDeviceBound()
+                     ? QStringLiteral("passwords.protection_os_store")
+                     : QStringLiteral("passwords.protection_master_only")),
+      manager);
+  protectionStatus->setObjectName(QStringLiteral("vault-protection-status"));
+  protectionStatus->setWordWrap(true);
+  protectionStatus->setStyleSheet(QStringLiteral("color:#9fb0c3;font-size:12px;"));
+  managerLayout->addWidget(protectionStatus);
+  auto *toolbar = new PasswordToolbar(manager);
+  toolbar->setObjectName(QStringLiteral("vault-toolbar"));
+  auto *vaultPicker = new QComboBox(manager); vaultPicker->setObjectName(QStringLiteral("vault-picker"));
+  for (const VaultMetadata &item : vault_->vaults()) vaultPicker->addItem((item.locked ? I18n::text(QStringLiteral("passwords.vault_label_locked")) : I18n::text(QStringLiteral("passwords.vault_label_open"))).arg(item.name), item.id);
+  vaultPicker->setCurrentIndex(vaultPicker->findData(vault_->activeVaultId()));
+  vaultPicker->setMinimumWidth(110);
+  vaultPicker->setMaximumWidth(180);
+  search_ = new QLineEdit(manager); search_->setObjectName(QStringLiteral("vault-search")); search_->setPlaceholderText(I18n::text(QStringLiteral("passwords.search_placeholder")));
+  search_->setMinimumWidth(60);
+  search_->addAction(themedIcon({QStringLiteral("edit-find-symbolic"), QStringLiteral("edit-find")}, style()->standardIcon(QStyle::SP_FileDialogContentsView)), QLineEdit::LeadingPosition);
+  auto *add = new QPushButton(themedIcon({QStringLiteral("list-add-symbolic"), QStringLiteral("list-add")}, style()->standardIcon(QStyle::SP_FileDialogNewFolder)), I18n::text(QStringLiteral("common.add")), manager); add->setObjectName(QStringLiteral("vault-add-credential"));
+  add->setToolTip(I18n::text(QStringLiteral("passwords.add_credential")));
+  auto *lock = new QPushButton(themedIcon({QStringLiteral("system-lock-screen-symbolic"), QStringLiteral("changes-prevent-symbolic"), QStringLiteral("system-lock-screen")}, style()->standardIcon(QStyle::SP_DialogCloseButton)), I18n::text(QStringLiteral("passwords.lock")), manager); lock->setObjectName(QStringLiteral("vault-lock")); lock->setProperty("ghost", true); lock->setToolTip(I18n::text(QStringLiteral("passwords.lock_vault")));
+  auto *options = new QToolButton(manager);
+  options->setObjectName(QStringLiteral("vault-options"));
+  options->setProperty("toolbarButton", true);
+  options->setIcon(themedIcon({QStringLiteral("view-more-symbolic"), QStringLiteral("open-menu-symbolic"), QStringLiteral("open-menu")}, style()->standardIcon(QStyle::SP_TitleBarMenuButton)));
+  options->setToolTip(I18n::text(QStringLiteral("passwords.vault_options")));
+  options->setPopupMode(QToolButton::InstantPopup);
+
+  // These controls retain the existing object names and signal wiring while
+  // their visible entry points live in the compact options menu.
+  auto *toggleUsernames = new QPushButton(passwordVisibilityIcon(usernamesVisible_), {}, manager); toggleUsernames->setObjectName(QStringLiteral("vault-toggle-usernames")); toggleUsernames->hide();
+  auto *newVault = new QPushButton(I18n::text(QStringLiteral("passwords.new_vault")), manager); newVault->setObjectName(QStringLiteral("vault-create-new")); newVault->setProperty("ghost", true);
+  auto *changeMaster = new QPushButton(I18n::text(QStringLiteral("passwords.change_master")), manager);
+  auto *autoLock = new QComboBox(manager); autoLock->setObjectName(QStringLiteral("vault-auto-lock")); autoLock->setToolTip(I18n::text(QStringLiteral("passwords.auto_lock_timeout")));
+  autoLock->addItem(I18n::text(QStringLiteral("time.minutes_short")).arg(1), 60000); autoLock->addItem(I18n::text(QStringLiteral("time.minutes_short")).arg(5), 5 * 60000); autoLock->addItem(I18n::text(QStringLiteral("time.minutes_short")).arg(15), 15 * 60000); autoLock->addItem(I18n::text(QStringLiteral("time.minutes_short")).arg(30), 30 * 60000); autoLock->setCurrentIndex(autoLock->findData(vault_->autoLockTimeoutMs()));
+  toolbar->setControls(vaultPicker, search_, add, lock, options);
+  managerLayout->addWidget(toolbar);
+  records_ = new QListWidget(manager); records_->setMinimumHeight(64); records_->setMaximumHeight(520); records_->setSelectionMode(QAbstractItemView::NoSelection); records_->setFocusPolicy(Qt::NoFocus); records_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); managerLayout->addWidget(records_);
+  const auto populate = [this] {
+    if (!records_) return;
+    const QString q = search_->text().trimmed(); records_->clear();
+    for (const CredentialMetadata &meta : vault_->list()) {
+      if (!q.isEmpty() && !meta.origin.contains(q, Qt::CaseInsensitive) && !meta.username.contains(q, Qt::CaseInsensitive)) continue;
+      auto *item = new QListWidgetItem(records_); item->setData(Qt::UserRole, meta.id); item->setToolTip(I18n::text(QStringLiteral("passwords.record_updated")).arg(meta.origin, meta.updatedAt.toLocalTime().toString(Qt::ISODate)));
+      auto *card = new QWidget(records_); auto *cardLayout = new QHBoxLayout(card); cardLayout->setContentsMargins(12, 8, 8, 8); cardLayout->setSpacing(12);
+      auto *platform = new QLabel(card); platform->setObjectName(QStringLiteral("credential-site-icon")); platform->setFixedSize(32, 32); requestCachedFavicon(platform, meta.origin); cardLayout->addWidget(platform);
+      auto *details = new QWidget(card); auto *detailsLayout = new QVBoxLayout(details); detailsLayout->setContentsMargins(0, 0, 0, 0); detailsLayout->setSpacing(2);
+      QString host = QUrl(meta.origin).host();
+      if (host.startsWith(QLatin1String("www."), Qt::CaseInsensitive)) host.remove(0, 4);
+      auto *origin = new QLabel(host.isEmpty() ? meta.origin : host, details); origin->setStyleSheet(QStringLiteral("font-weight:600;color:#eef5fb;"));
+      const QString displayedUsername = usernamesVisible_ ? meta.username : QString(std::max(8, int(meta.username.size())), QChar(0x2022));
+      auto *username = new QLabel(displayedUsername, details); username->setStyleSheet(QStringLiteral("color:#9fb0c3;font-size:12px;")); detailsLayout->addWidget(origin); detailsLayout->addWidget(username); cardLayout->addWidget(details, 1);
+      auto *edit = new QToolButton(card); edit->setIcon(themedIcon({QStringLiteral("document-edit-symbolic"), QStringLiteral("document-edit")}, recordActionIcon(QStringLiteral("edit")))); edit->setToolTip(I18n::text(QStringLiteral("passwords.edit_credential"))); edit->setProperty("iconButton", true);
+      auto *copy = new QToolButton(card); copy->setIcon(themedIcon({QStringLiteral("edit-copy-symbolic"), QStringLiteral("edit-copy")}, recordActionIcon(QStringLiteral("copy")))); copy->setToolTip(I18n::text(QStringLiteral("passwords.copy_password"))); copy->setProperty("iconButton", true);
+      auto *remove = new QToolButton(card); remove->setIcon(themedIcon({QStringLiteral("edit-delete-symbolic"), QStringLiteral("user-trash-symbolic"), QStringLiteral("edit-delete")}, recordActionIcon(QStringLiteral("delete")))); remove->setToolTip(I18n::text(QStringLiteral("passwords.delete_credential"))); remove->setProperty("iconButton", true); remove->setProperty("danger", true);
+      cardLayout->addWidget(edit); cardLayout->addWidget(copy); cardLayout->addWidget(remove);
+      item->setSizeHint(QSize(0, 58)); records_->setItemWidget(item, card);
+      connect(edit, &QToolButton::clicked, this, [this, id = meta.id] { addCredential(id); });
+      connect(copy, &QToolButton::clicked, this, [this, id = meta.id] { copyPassword(id); });
+      connect(remove, &QToolButton::clicked, this, [this, id = meta.id] { if (QMessageBox::question(this, I18n::text(QStringLiteral("toolbar.passwords")), I18n::text(QStringLiteral("passwords.delete_credential_confirm")), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes && !vault_->remove(id)) QMessageBox::warning(this, I18n::text(QStringLiteral("toolbar.passwords")), vault_->lastError()); });
+    }
+    if (!records_->count()) { auto *empty = new QListWidgetItem(I18n::text(QStringLiteral("passwords.no_credentials")), records_); empty->setFlags(Qt::NoItemFlags); }
+    records_->setFixedHeight(std::min(520, std::max(64, records_->count() * 58 + 10)));
+  };
+  auto *backup = new QPushButton(I18n::text(QStringLiteral("passwords.backup")), manager); backup->setObjectName(QStringLiteral("vault-export-backup")); backup->setProperty("ghost", true); auto *restore = new QPushButton(I18n::text(QStringLiteral("passwords.import_backup")), manager); restore->setObjectName(QStringLiteral("vault-import-backup")); restore->setProperty("ghost", true); auto *disable = new QPushButton(I18n::text(QStringLiteral("passwords.disable_feature")), manager); disable->setObjectName(QStringLiteral("vault-disable")); disable->setProperty("ghost", true); auto *reset = new QPushButton(I18n::text(QStringLiteral("passwords.reset_vault")), manager); reset->setObjectName(QStringLiteral("vault-reset")); reset->setProperty("danger", true); auto *deleteVault = new QPushButton(I18n::text(QStringLiteral("passwords.delete_vault")), manager); deleteVault->setObjectName(QStringLiteral("vault-delete")); deleteVault->setProperty("danger", true); changeMaster->setObjectName(QStringLiteral("vault-change-master")); changeMaster->setProperty("ghost", true);
+  const QList<QWidget *> hiddenControls{toggleUsernames, newVault, changeMaster, autoLock, backup, restore, disable, reset, deleteVault};
+  for (QWidget *control : hiddenControls) control->hide();
+
+  auto *menu = new QMenu(options);
+  auto *newVaultAction = menu->addAction(themedIcon({QStringLiteral("folder-new-symbolic"), QStringLiteral("folder-new")}), I18n::text(QStringLiteral("passwords.new_vault")));
+  auto *toggleUsernamesAction = menu->addAction(passwordVisibilityIcon(usernamesVisible_), usernamesVisible_ ? I18n::text(QStringLiteral("passwords.mask_usernames")) : I18n::text(QStringLiteral("passwords.show_usernames")));
+  menu->addSeparator();
+  auto *backupAction = menu->addAction(themedIcon({QStringLiteral("document-save-symbolic"), QStringLiteral("document-save")}), I18n::text(QStringLiteral("passwords.backup")));
+  auto *restoreAction = menu->addAction(themedIcon({QStringLiteral("document-open-symbolic"), QStringLiteral("document-open")}), I18n::text(QStringLiteral("passwords.import_backup")));
+  auto *changeMasterAction = menu->addAction(themedIcon({QStringLiteral("dialog-password-symbolic"), QStringLiteral("dialog-password")}), I18n::text(QStringLiteral("passwords.change_master")));
+  const bool hasRecovery = vault_->hasRecoveryKey(vault_->activeVaultId());
+  auto *recoveryAction = menu->addAction(themedIcon({QStringLiteral("dialog-password-symbolic"), QStringLiteral("dialog-password")}),
+                                         I18n::text(hasRecovery ? QStringLiteral("passwords.recovery_key_replace") : QStringLiteral("passwords.recovery_key_create")));
+  recoveryAction->setObjectName(QStringLiteral("vault-recovery-key-action"));
+  connect(recoveryAction, &QAction::triggered, this, &PasswordManagerPage::createRecoveryKeyForActiveVault);
+  auto *autoLockMenu = menu->addMenu(themedIcon({QStringLiteral("preferences-system-time-symbolic"), QStringLiteral("preferences-system-time")}), I18n::text(QStringLiteral("passwords.auto_lock")));
+  for (int index = 0; index < autoLock->count(); ++index) {
+    auto *duration = autoLockMenu->addAction(autoLock->itemText(index));
+    duration->setCheckable(true);
+    duration->setChecked(index == autoLock->currentIndex());
+    connect(duration, &QAction::triggered, autoLock, [autoLock, autoLockMenu, index] {
+      for (QAction *entry : autoLockMenu->actions()) entry->setChecked(false);
+      autoLock->setCurrentIndex(index);
+      if (QAction *entry = autoLockMenu->actions().value(index)) entry->setChecked(true);
+    });
+  }
+  auto *disableAction = menu->addAction(I18n::text(QStringLiteral("passwords.disable_feature")));
+  menu->addSeparator();
+  auto *resetAction = menu->addAction(themedIcon({QStringLiteral("edit-clear-all-symbolic"), QStringLiteral("edit-clear-all")}), I18n::text(QStringLiteral("passwords.reset_vault")));
+  auto *deleteAction = menu->addAction(themedIcon({QStringLiteral("edit-delete-symbolic"), QStringLiteral("user-trash-symbolic"), QStringLiteral("edit-delete")}), I18n::text(QStringLiteral("passwords.delete_vault")));
+  resetAction->setProperty("danger", true);
+  deleteAction->setProperty("danger", true);
+  options->setMenu(menu);
+
+  connect(newVaultAction, &QAction::triggered, newVault, &QPushButton::click);
+  connect(toggleUsernamesAction, &QAction::triggered, toggleUsernames, &QPushButton::click);
+  connect(backupAction, &QAction::triggered, backup, &QPushButton::click);
+  connect(restoreAction, &QAction::triggered, restore, &QPushButton::click);
+  connect(changeMasterAction, &QAction::triggered, changeMaster, &QPushButton::click);
   connect(disableAction, &QAction::triggered, disable, &QPushButton::click);
   connect(resetAction, &QAction::triggered, reset, &QPushButton::click);
   connect(deleteAction, &QAction::triggered, deleteVault, &QPushButton::click);

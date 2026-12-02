@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 17438)
-Total output lines: 1604
-
 #include "onboarding/onboarding_manager.h"
 #include "onboarding/onboarding_step.h"
 #include "onboarding/onboarding_view.h"
@@ -642,7 +639,468 @@ static void testDataReceiverImportExecution() {
   MockDataReceiver mergedReceiver;
   const int mergedCount = BrowserDataImporter::importBookmarks(
       QStringList{tempBookmarkPath, secondBookmarkPath}, &mergedReceiver);
-  assert(mergedCount == 3);…5438 tokens truncated…Privacy.
+  assert(mergedCount == 3);
+  assert(mergedReceiver.addedBookmarks.size() == 3);
+
+  // Import history via mock receiver
+  QList<QPair<QUrl, QString>> historyEntries = {
+    {QUrl(QStringLiteral("https://doc.qt.io")), QStringLiteral("Qt Docs")},
+    {QUrl(QStringLiteral("https://cppreference.com")), QStringLiteral("cppreference")}
+  };
+  const int histCount = BrowserDataImporter::importHistory(historyEntries, &receiver);
+  assert(histCount == 2);
+  assert(receiver.recordedHistory.size() == 2);
+  assert(receiver.recordedHistory[0].first == QUrl(QStringLiteral("https://doc.qt.io")));
+  assert(receiver.recordedHistory[1].first == QUrl(QStringLiteral("https://cppreference.com")));
+
+  std::cout << "  -> testDataReceiverImportExecution PASSED\n";
+}
+
+// Keyboard navigation and assistive technologies (AT-SPI "Toggle") check a
+// radio without a click; every onboarding choice must still be saved.
+static QRadioButton *radioInside(QWidget *root, const QString &ancestorName) {
+  for (QRadioButton *radio : root->findChildren<QRadioButton *>()) {
+    for (QWidget *w = radio->parentWidget(); w && w != root; w = w->parentWidget())
+      if (w->objectName() == ancestorName) return radio;
+  }
+  return nullptr;
+}
+
+static void testRadiosSelectWithoutClick() {
+  std::cout << "[TEST] Running testRadiosSelectWithoutClick...\n";
+  QTemporaryDir tempDir;
+  assert(tempDir.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
+  OnboardingManager::instance().reset();
+
+  ImportStep import;
+  import.findChild<QRadioButton *>(QStringLiteral("import-radio"))->setChecked(true);
+  assert(OnboardingManager::instance().importChoice() == OnboardingManager::ImportChoice::Import);
+  import.findChild<QRadioButton *>(QStringLiteral("fresh-radio"))->setChecked(true);
+  assert(OnboardingManager::instance().importChoice() == OnboardingManager::ImportChoice::Fresh);
+
+  LayoutStep layout;
+  QRadioButton *left = radioInside(&layout, QStringLiteral("leftLayoutCard"));
+  assert(left);
+  left->setChecked(true);
+  assert(layout.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::LeftPanel);
+  assert(OnboardingManager::instance().selectedLayout() ==
+         dalinira::layout::layoutModeToString(dalinira::layout::BrowserLayoutMode::LeftPanel));
+  QList<QRadioButton *> themeRadios;
+  for (QRadioButton *radio : layout.findChildren<QRadioButton *>()) {
+    bool inCard = false;
+    for (QWidget *w = radio->parentWidget(); w && w != &layout; w = w->parentWidget())
+      inCard = inCard || w->objectName().endsWith(QLatin1String("LayoutCard"));
+    if (!inCard) themeRadios.append(radio);
+  }
+  assert(themeRadios.size() == 3);  // System, Light, Dark
+  themeRadios[2]->setChecked(true);
+  assert(layout.selectedTheme() == dalinira::layout::AppearanceTheme::Dark);
+  assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("dark"));
+
+  MockSearchPrivacyPreferences preferences;
+  SearchPrivacyStep search(&preferences);
+  const QList<QRadioButton *> searchRadios = search.findChildren<QRadioButton *>();
+  assert(searchRadios.size() == 6);  // Google, DuckDuckGo, Startpage, Mojeek; blocker on, off
+  searchRadios[2]->setChecked(true);
+  assert(preferences.engine == QStringLiteral("Startpage") && preferences.searchWrites == 1);
+  searchRadios[5]->setChecked(true);
+  assert(!preferences.blocker && preferences.blockerWrites == 1);
+  searchRadios[2]->setChecked(true);  // already selected: no second write
+  assert(preferences.searchWrites == 1);
+
+  OnboardingManager::instance().reset();
+  std::cout << "  -> testRadiosSelectWithoutClick PASSED\n";
+}
+
+// First-run state belongs to the profile's settings, not to the machine.
+static void testFirstRunStateIsPerProfile() {
+  std::cout << "[TEST] Running testFirstRunStateIsPerProfile...\n";
+  QTemporaryDir tempDir;
+  assert(tempDir.isValid());
+  QSettings first(tempDir.path() + QStringLiteral("/a.ini"), QSettings::IniFormat);
+  QSettings second(tempDir.path() + QStringLiteral("/b.ini"), QSettings::IniFormat);
+  OnboardingManager a(&first);
+  OnboardingManager b(&second);
+  assert(a.shouldShowOnboarding() && b.shouldShowOnboarding());
+  a.completeOnboarding();
+  assert(!a.shouldShowOnboarding() && b.shouldShowOnboarding());
+  b.skipOnboarding();
+  assert(!b.shouldShowOnboarding());
+  QSettings reopened(tempDir.path() + QStringLiteral("/a.ini"), QSettings::IniFormat);
+  assert(reopened.value(QStringLiteral("onboarding/completed")).toBool());
+  std::cout << "  -> testFirstRunStateIsPerProfile PASSED\n";
+}
+
+// Word-wrapped card text must not be clipped, in any language, and the cards
+// must not grow far past their text either.
+static void testWelcomeCardsFitTheirText() {
+  std::cout << "[TEST] Running testWelcomeCardsFitTheirText...\n";
+  QWidget host;
+  auto *layout = new QHBoxLayout(&host);
+  auto *step = new WelcomeStep(&host);
+  layout->addWidget(step);
+  host.resize(1280, 800);
+  host.show();
+  for (int i = 0; i < 5; ++i) QCoreApplication::processEvents();
+  const auto cards = step->findChildren<QFrame *>(QStringLiteral("onboarding-feature-card"));
+  assert(cards.size() == 7);
+  struct CardMeasure { QFrame *card; int rowTop; int needed; };
+  std::vector<CardMeasure> measures;
+  for (QFrame *card : cards) {
+    const QList<QLabel *> labels = card->findChildren<QLabel *>();
+    QLabel *title = nullptr;
+    QLabel *description = nullptr;
+    for (QLabel *label : labels) {
+      if (!label->wordWrap()) continue;
+      if (!title) title = label;
+      else if (!description) description = label;
+    }
+    assert(title && description);
+    const QMargins m = card->layout()->contentsMargins();
+    const int width = card->width() - m.left() - m.right();
+    const int needed = m.top() + m.bottom() + 32 + 2 * card->layout()->spacing() +
+                       title->heightForWidth(width) + description->heightForWidth(width);
+    measures.push_back({card, card->geometry().top(), needed});
+  }
+  // Cards share a grid row, so each card must accommodate the tallest text in
+  // that row; comparing it with its own shorter text falsely fails on fonts
+  // whose metrics differ more across the two cards.
+  for (const auto &measure : measures) {
+    int rowNeeded = 0;
+    for (const auto &sibling : measures)
+      if (sibling.rowTop == measure.rowTop) rowNeeded = std::max(rowNeeded, sibling.needed);
+    if (measure.card->height() < rowNeeded || measure.card->height() > std::max(rowNeeded, 136) + 40) {
+      std::cerr << "card height " << measure.card->height() << " for row text need " << rowNeeded << "\n";
+      assert(false && "welcome card does not fit its text");
+    }
+  }
+  std::cout << "  -> testWelcomeCardsFitTheirText PASSED\n";
+}
+
+static void testLayoutModePersistence() {
+  std::cout << "[TEST] Running testLayoutModePersistence...\n";
+  QTemporaryDir tempDir;
+  assert(tempDir.isValid());
+
+  const QString settingsPath = tempDir.path() + QStringLiteral("/test_settings.ini");
+  {
+    QSettings settings(settingsPath, QSettings::IniFormat);
+    OnboardingManager manager(&settings);
+
+    // Initial default layout must be classic
+    assert(manager.selectedLayout() == QStringLiteral("classic"));
+
+    // Set layout to left_panel
+    manager.setSelectedLayout(QStringLiteral("left_panel"));
+    assert(manager.selectedLayout() == QStringLiteral("left_panel"));
+
+    // Set layout to right_panel
+    manager.setSelectedLayout(QStringLiteral("right_panel"));
+    assert(manager.selectedLayout() == QStringLiteral("right_panel"));
+
+    manager.setSelectedTheme(QStringLiteral("dark"));
+    assert(manager.selectedTheme() == QStringLiteral("dark"));
+
+    // Reset reverts to classic
+    manager.reset();
+    assert(manager.selectedLayout() == QStringLiteral("classic"));
+    assert(manager.selectedTheme() == QStringLiteral("system"));
+  }
+
+  // Layout mode string conversions
+  using namespace dalinira::layout;
+  assert(layoutModeToString(BrowserLayoutMode::Classic) == QStringLiteral("classic"));
+  assert(layoutModeToString(BrowserLayoutMode::LeftPanel) == QStringLiteral("left_panel"));
+  assert(layoutModeToString(BrowserLayoutMode::RightPanel) == QStringLiteral("right_panel"));
+  assert(layoutModeToString(BrowserLayoutMode::FloatingSidebar) == QStringLiteral("floating_panel"));
+
+  assert(layoutModeFromString(QStringLiteral("classic")) == BrowserLayoutMode::Classic);
+  assert(layoutModeFromString(QStringLiteral("left_panel")) == BrowserLayoutMode::LeftPanel);
+  assert(layoutModeFromString(QStringLiteral("left")) == BrowserLayoutMode::LeftPanel);
+  assert(layoutModeFromString(QStringLiteral("right_panel")) == BrowserLayoutMode::RightPanel);
+  assert(layoutModeFromString(QStringLiteral("right")) == BrowserLayoutMode::RightPanel);
+  assert(layoutModeFromString(QStringLiteral("floating")) == BrowserLayoutMode::FloatingSidebar);
+  assert(layoutModeFromString(QStringLiteral("unknown")) == BrowserLayoutMode::Classic);
+  assert(appearanceThemeFromString(QStringLiteral("system")) == AppearanceTheme::System);
+  assert(appearanceThemeFromString(QStringLiteral("light")) == AppearanceTheme::Light);
+  assert(appearanceThemeFromString(QStringLiteral("dark")) == AppearanceTheme::Dark);
+
+  std::cout << "  -> testLayoutModePersistence PASSED\n";
+}
+
+static void testLayoutStepSelectionAndPreview() {
+  std::cout << "[TEST] Running testLayoutStepSelectionAndPreview...\n";
+  QTemporaryDir tempDir;
+  assert(tempDir.isValid());
+
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
+
+  OnboardingManager::instance().reset();
+
+  LayoutStep step;
+  assert(step.stepId() == QStringLiteral("layout"));
+  assert(!step.stepTitle().isEmpty());
+  assert(!step.stepSubtitle().isEmpty());
+  assert(step.canGoBack());
+  assert(step.canGoNext());
+  assert(!step.nextButtonText().isEmpty());
+
+  // Default is classic
+  assert(step.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::Classic);
+
+  // Select Left Panel
+  step.setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::LeftPanel);
+  assert(step.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::LeftPanel);
+  assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("left_panel"));
+  assert(dalinira::layout::currentLayoutMode() == dalinira::layout::BrowserLayoutMode::LeftPanel);
+
+  // Select Right Panel
+  step.setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::RightPanel);
+  assert(step.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::RightPanel);
+  assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("right_panel"));
+  assert(dalinira::layout::currentLayoutMode() == dalinira::layout::BrowserLayoutMode::RightPanel);
+
+  // Select Classic again
+  step.setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::Classic);
+  assert(step.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::Classic);
+  assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("classic"));
+
+  step.setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::FloatingSidebar);
+  assert(step.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::FloatingSidebar);
+  assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("floating_panel"));
+
+  step.setSelectedTheme(dalinira::layout::AppearanceTheme::Light);
+  assert(step.selectedTheme() == dalinira::layout::AppearanceTheme::Light);
+  assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("light"));
+
+  // onStepEntering / onStepLeaving
+  OnboardingManager::instance().setSelectedLayout(QStringLiteral("left_panel"));
+  step.onStepEntering();
+  assert(step.selectedLayoutMode() == dalinira::layout::BrowserLayoutMode::LeftPanel);
+
+  step.setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::RightPanel);
+  step.onStepLeaving();
+  assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("right_panel"));
+
+  // Test Arabic translation of layout preview indicators
+  dalinira::i18n::LanguageManager::instance().setLanguagePreference(QStringLiteral("ar"));
+  step.retranslateUi();
+
+  auto *liveBadge = step.findChild<QLabel *>(QStringLiteral("miniLiveBadge"));
+  assert(liveBadge != nullptr);
+  assert(liveBadge->text().contains(QString::fromUtf8("معاينة")));
+
+  auto *heroText = step.findChild<QLabel *>(QStringLiteral("miniHeroText"));
+  assert(heroText != nullptr);
+  assert(heroText->text().contains(QString::fromUtf8("تجربة ويب")));
+
+  auto *searchText = step.findChild<QLabel *>(QStringLiteral("miniSearchText"));
+  assert(searchText != nullptr);
+  assert(searchText->text().contains(QString::fromUtf8("ابحث")));
+
+  // Restore Turkish
+  dalinira::i18n::LanguageManager::instance().setLanguagePreference(QStringLiteral("tr"));
+  step.retranslateUi();
+
+  std::cout << "  -> testLayoutStepSelectionAndPreview PASSED\n";
+}
+
+static void testBrowserLayoutControllerRuntimeSwitching() {
+  std::cout << "[TEST] Running testBrowserLayoutControllerRuntimeSwitching...\n";
+  auto *window = new QWidget();
+  auto *bodyContainer = new QWidget(window);
+  auto *bodyLayout = new QHBoxLayout(bodyContainer);
+  auto *sidePanel = new dalinira::layout::BrowserSidePanel(bodyContainer);
+  auto *pageStack = new QWidget(bodyContainer);
+  auto *livePage = new QWidget(pageStack);
+  bodyLayout->addWidget(pageStack, 1);
+
+  dalinira::layout::BrowserLayoutController controller(window, bodyContainer, bodyLayout, sidePanel, pageStack);
+
+  // Initially classic: side panel is hidden
+  controller.setLayoutMode(dalinira::layout::BrowserLayoutMode::Classic, false);
+  assert(controller.currentMode() == dalinira::layout::BrowserLayoutMode::Classic);
+  assert(!controller.isSidePanelVisible());
+
+  // Switch to LeftPanel: side panel is visible on left
+  bool signalEmitted = false;
+  QObject::connect(&controller, &dalinira::layout::BrowserLayoutController::layoutModeChanged, [&](dalinira::layout::BrowserLayoutMode m) {
+    if (m == dalinira::layout::BrowserLayoutMode::LeftPanel) signalEmitted = true;
+  });
+  controller.setLayoutMode(dalinira::layout::BrowserLayoutMode::LeftPanel, false);
+  assert(signalEmitted);
+  assert(controller.currentMode() == dalinira::layout::BrowserLayoutMode::LeftPanel);
+  assert(controller.isSidePanelVisible());
+  assert(controller.isSidePanelOnLeft());
+  assert(!controller.isSidePanelOnRight());
+  // Verify sidePanel is first child in bodyLayout
+  assert(bodyLayout->indexOf(sidePanel) == 0);
+  assert(bodyLayout->indexOf(pageStack) == 1);
+
+  // Switch to RightPanel: side panel is visible on right
+  controller.setLayoutMode(dalinira::layout::BrowserLayoutMode::RightPanel, false);
+  assert(controller.currentMode() == dalinira::layout::BrowserLayoutMode::RightPanel);
+  assert(controller.isSidePanelVisible());
+  assert(controller.isSidePanelOnRight());
+  assert(!controller.isSidePanelOnLeft());
+  // Verify pageStack is before sidePanel
+  assert(bodyLayout->indexOf(pageStack) == 0);
+  assert(bodyLayout->indexOf(sidePanel) == 1);
+
+  // Switch back to Classic: side panel is hidden, pageStack remains intact
+  controller.setLayoutMode(dalinira::layout::BrowserLayoutMode::Classic, false);
+  assert(controller.currentMode() == dalinira::layout::BrowserLayoutMode::Classic);
+  assert(!controller.isSidePanelVisible());
+  assert(bodyLayout->indexOf(pageStack) >= 0);
+  assert(controller.preservesPageWidget(livePage));
+
+  controller.setLayoutMode(dalinira::layout::BrowserLayoutMode::FloatingSidebar, false);
+  assert(controller.isFloatingPanelEnabled());
+  assert(!controller.isHorizontalTabsVisible());
+  assert(controller.preservesPageWidget(livePage));
+
+  QVector<dalinira::layout::SidePanelTabInfo> tabs{
+      {11, QStringLiteral("One"), QApplication::style()->standardIcon(QStyle::SP_FileIcon), false},
+      {12, QStringLiteral("Two"), QApplication::style()->standardIcon(QStyle::SP_DirIcon), false}};
+  sidePanel->setTabs(tabs, 1);
+  assert(sidePanel->tabCount() == 2);
+  assert(sidePanel->tabTitle(0) == QStringLiteral("One"));
+  auto *sideList = sidePanel->findChild<QListWidget *>(QStringLiteral("sidePanelTabList"));
+  assert(sideList != nullptr);
+  // Native QDrag enters a nested X11 loop and is unsafe while WebKitGTK is
+  // hosted through XEmbed. Vertical tabs use the manual, release-deferred
+  // drag path instead.
+  assert(!sideList->dragEnabled());
+  assert(!sideList->acceptDrops());
+  assert(sideList->dragDropMode() == QAbstractItemView::NoDragDrop);
+  assert(sideList->item(0)->text().isEmpty());
+  assert(sideList->itemWidget(sideList->item(0)) != nullptr);
+
+  bool reordered = false;
+  bool detached = false;
+  QObject::connect(sidePanel, &dalinira::layout::BrowserSidePanel::tabMoved,
+                   [&](int from, int to) { reordered = from == 0 && to == 1; });
+  QObject::connect(sidePanel, &dalinira::layout::BrowserSidePanel::tabDetachRequested,
+                   [&](int index, const QPoint &) { detached = index == 1; });
+  sidePanel->requestTabMove(0, 1);
+  sidePanel->requestTabDetach(1, QPoint(100, 100));
+  assert(reordered);
+  assert(detached);
+
+  auto *destinationPanel = new dalinira::layout::BrowserSidePanel(bodyContainer);
+  destinationPanel->setTabs(QStringList{QStringLiteral("Existing")}, 0);
+  bool reattached = false;
+  QObject::connect(destinationPanel, &dalinira::layout::BrowserSidePanel::tabTransferRequested,
+                   [&](dalinira::layout::BrowserSidePanel *source, int sourceIndex, int targetIndex) {
+    reattached = source == sidePanel && sourceIndex == 0 && targetIndex == 1;
+  });
+  destinationPanel->requestTabTransfer(sidePanel, 0, 1);
+  assert(reattached);
+
+  delete window;
+  std::cout << "  -> testBrowserLayoutControllerRuntimeSwitching PASSED\n";
+}
+
+static void testSearchPrivacySelectionAndPersistence() {
+  std::cout << "[TEST] Running testSearchPrivacySelectionAndPersistence...\n";
+  MockSearchPrivacyPreferences preferences;
+  SearchPrivacyStep step(&preferences);
+
+  assert(step.stepId() == QStringLiteral("search_privacy"));
+  assert(step.selectedSearchEngine() == QStringLiteral("DuckDuckGo"));
+  assert(step.blockerEnabled());
+
+  step.selectSearchEngine(QStringLiteral("Startpage"), false);
+  step.setBlockerEnabled(false, false);
+  assert(preferences.engine == QStringLiteral("Startpage"));
+  assert(!preferences.blocker);
+  assert(preferences.searchWrites == 1);
+  assert(preferences.blockerWrites == 1);
+
+  // Recreating the step reads the authoritative services, not onboarding keys.
+  SearchPrivacyStep resumed(&preferences);
+  assert(resumed.selectedSearchEngine() == QStringLiteral("Startpage"));
+  assert(!resumed.blockerEnabled());
+
+  // Invalid providers cannot enter the existing search service.
+  resumed.selectSearchEngine(QStringLiteral("Unsupported"), false);
+  assert(preferences.engine == QStringLiteral("Startpage"));
+  std::cout << "  -> testSearchPrivacySelectionAndPersistence PASSED\n";
+}
+
+static void testSixStepNavigationAndResume() {
+  std::cout << "[TEST] Running testSixStepNavigationAndResume...\n";
+  QTemporaryDir tempDir;
+  assert(tempDir.isValid());
+
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tempDir.path());
+
+  OnboardingManager::instance().reset();
+
+  MockDataReceiver receiver;
+  MockSearchPrivacyPreferences searchPrivacy;
+  {
+    OnboardingView view(&receiver, &searchPrivacy);
+    assert(view.stepCount() == 5);
+    assert(view.currentStepIndex() == 0);
+    assert(view.currentStep()->stepId() == QStringLiteral("welcome"));
+
+    // Step 0: Welcome
+    assert(!view.currentStep()->canGoBack());
+    assert(view.currentStep()->canGoNext());
+
+    // Step 0 -> Step 1: Import Data
+    view.goToNextStep();
+    assert(view.currentStepIndex() == 1);
+    assert(view.currentStep()->stepId() == QStringLiteral("import"));
+    assert(OnboardingManager::instance().currentStepIndex() == 1);
+
+    // Step 1 -> Step 2: Choose Layout & Panels (no engine step)
+    view.goToNextStep();
+    assert(view.currentStepIndex() == 2);
+    assert(view.currentStep()->stepId() == QStringLiteral("layout"));
+    assert(OnboardingManager::instance().currentStepIndex() == 2);
+
+    // Step 2 allows Back and Next
+    assert(view.currentStep()->canGoBack());
+    assert(view.currentStep()->canGoNext());
+
+    // Back to Step 1: Import
+    view.goToPreviousStep();
+    assert(view.currentStepIndex() == 1);
+    assert(view.currentStep()->stepId() == QStringLiteral("import"));
+
+    // Forward back to Step 2: Layout
+    view.goToNextStep();
+    assert(view.currentStepIndex() == 2);
+    assert(view.currentStep()->stepId() == QStringLiteral("layout"));
+
+    // User chooses Left Panel on Step 2
+    auto *layoutStep = qobject_cast<LayoutStep *>(view.currentStep());
+    assert(layoutStep != nullptr);
+    layoutStep->setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::LeftPanel);
+    assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("left_panel"));
+    layoutStep->setSelectedTheme(dalinira::layout::AppearanceTheme::Dark);
+    assert(OnboardingManager::instance().selectedTheme() == QStringLiteral("dark"));
+
+    // Step 2 -> Step 3: Search & Privacy. Selections apply immediately to the
+    // existing profile/blocker preferences and the step index is resumable.
+    view.goToNextStep();
+    assert(view.currentStepIndex() == 3);
+    assert(view.currentStep()->stepId() == QStringLiteral("search_privacy"));
+    auto *searchStep = qobject_cast<SearchPrivacyStep *>(view.currentStep());
+    assert(searchStep != nullptr);
+    searchStep->selectSearchEngine(QStringLiteral("Mojeek"), false);
+    searchStep->setBlockerEnabled(false, false);
+    assert(searchPrivacy.engine == QStringLiteral("Mojeek"));
+    assert(!searchPrivacy.blocker);
+  }
+
+  // Simulate browser restart while user was on Search & Privacy.
   {
     OnboardingView resumedView(&receiver, &searchPrivacy);
     assert(resumedView.currentStepIndex() == 3);
