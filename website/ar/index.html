@@ -8,7 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'self';">
   <meta name="referrer" content="no-referrer">
 
-  <title>DaliNira Browser 9.0 — محرّك واحد. متصفح واحد يحترم خصوصيتك.</title>
+  <title>متصفح DaliNira — تصفّح يراعي الخصوصية على لينكس</title>
   <meta name="description" content="DaliNira Browser متصفح أصلي لسطح المكتب على لينكس مبني على Mozilla Gecko، مع uBlock Origin مدمج وتبويبات Tor معزولة وتطبيقات ويب قابلة للتثبيت والوصول السريع الذكي.">
 
   <link rel="canonical" href="https://muhammed-dali.github.io/DaliNira-Browser/ar/">
@@ -19,16 +19,16 @@
 
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://muhammed-dali.github.io/DaliNira-Browser/ar/">
-  <meta property="og:title" content="DaliNira Browser 9.0 — محرّك واحد. متصفح واحد يحترم خصوصيتك.">
+  <meta property="og:title" content="متصفح DaliNira — تصفّح يراعي الخصوصية على لينكس">
   <meta property="og:description" content="متصفح أصلي لسطح المكتب على لينكس مبني بـ Qt 6 على Mozilla Gecko، مع uBlock Origin مدمج وتبويبات Tor معزولة.">
-  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
+  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
   <meta property="og:site_name" content="DaliNira Browser">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://muhammed-dali.github.io/DaliNira-Browser/ar/">
-  <meta name="twitter:title" content="DaliNira Browser 9.0 — محرّك واحد. متصفح واحد يحترم خصوصيتك.">
+  <meta name="twitter:title" content="متصفح DaliNira — تصفّح يراعي الخصوصية على لينكس">
   <meta name="twitter:description" content="متصفح أصلي لسطح المكتب على لينكس مبني بـ Qt 6 على Mozilla Gecko، مع uBlock Origin مدمج وتبويبات Tor معزولة.">
-  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
+  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
 
   <link rel="icon" type="image/png" sizes="128x128" href="../assets/images/dalinira-logo-128.png">
   <link rel="apple-touch-icon" href="../assets/images/dalinira-logo-128.png">
@@ -44,10 +44,13 @@
       <a href="./" class="brand-link" aria-label="الصفحة الرئيسية لـ DaliNira Browser">
         <img src="../assets/images/dalinira-logo-128.png" alt="شعار DaliNira Browser" class="brand-logo" width="38" height="38">
         <span>DaliNira</span>
-        <span class="brand-badge">v9.0.0</span>
       </a>
 
-      <nav class="site-nav" aria-label="القائمة الرئيسية">
+      <button type="button" class="mobile-nav-toggle" aria-label="فتح القائمة أو إغلاقها" aria-controls="primary-navigation" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+      </button>
+
+      <nav id="primary-navigation" class="site-nav" aria-label="القائمة الرئيسية">
         <ul class="nav-links">
           <li><a href="#features">المزايا</a></li>
           <li><a href="#engines">المحرّك</a></li>
@@ -73,10 +76,6 @@
           </a>
         </div>
       </nav>
-
-      <button type="button" class="mobile-nav-toggle" aria-label="فتح القائمة أو إغلاقها" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
-      </button>
     </div>
   </header>
 
@@ -84,17 +83,14 @@
 
     <section class="hero">
       <div class="container">
-        <div class="hero-pill">
-          <span class="hero-pill-dot"></span>
-          <span>الإصدار 9.0.0 · Mozilla Gecko · GPL-3.0</span>
-        </div>
+        <p class="hero-platform">مصمَّم لنظام لينكس</p>
 
         <h1 class="hero-title">
-          محرّك واحد.<br>
-          <span class="gradient-text">متصفح واحد يحترم خصوصيتك.</span>
+          تصفّح الويب<br>
+          <span class="hero-emphasis">على طريقتك.</span>
         </h1>
 
-        <p class="hero-tagline">DaliNira متصفح أصلي لسطح المكتب على لينكس، مكتوب بلغة C++20 وإطار Qt 6 ومبني على Mozilla Gecko. يضم uBlock Origin مدمجًا وتبويبات Tor معزولة وتطبيقات ويب قابلة للتثبيت مع الوصول السريع الذكي وخزنة كلمات مرور محلية ومؤثرات صوتية مباشرة.</p>
+        <p class="hero-tagline">DaliNira متصفح مفتوح المصدر لنظام لينكس يعمل بمحرك Mozilla Gecko، مع حجب مدمج للمتعقّبات وتبويبات Tor معزولة وتطبيقات ويب قابلة للتثبيت.</p>
 
         <div class="hero-cta">
           <a href="#download" class="btn btn-primary btn-lg">
@@ -123,7 +119,6 @@
     <section id="features" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">مدمجة لا مضافة</span>
           <h2 class="section-title">كل ما تحتاجه في متصفح واحد</h2>
           <p class="section-desc">يضم DaliNira أدوات يثبّتها كثيرون عادةً كإضافات منفصلة، مدمجةً في تطبيق أصلي لسطح المكتب.</p>
         </div>
@@ -135,7 +130,6 @@
             </div>
             <h3 class="feature-title">Mozilla Gecko</h3>
             <p class="feature-text">تعمل الصفحات في عملية Gecko مخصصة ومعزولة. يصل DaliNira إليها فقط عبر وحدات ثابتة ومراجَعة، ويعرضها أصليًا على Wayland مع بديل X11.</p>
-            <div class="feature-tags"><span class="feature-tag">محرّك واحد</span><span class="feature-tag">Wayland أصلي</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -143,7 +137,6 @@
             </div>
             <h3 class="feature-title">حظر الإعلانات والمتتبعات</h3>
             <p class="feature-text">يأتي uBlock Origin مدمجًا مع Gecko، وتعمل الحماية المحسّنة من التتبع في Gecko بالوضع الصارم افتراضيًا. وتُزال معاملات التتبع مثل utm_* وfbclid من الروابط.</p>
-            <div class="feature-tags"><span class="feature-tag">uBlock Origin</span><span class="feature-tag">حماية صارمة من التتبع</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -151,7 +144,6 @@
             </div>
             <h3 class="feature-title">إعدادات خصوصية افتراضية</h3>
             <p class="feature-text">HTTPS افتراضيًا، وGlobal Privacy Control، وتشويش البصمة الرقمية، وحظر ملفات تعريف الارتباط من الأطراف الثالثة.</p>
-            <div class="feature-tags"><span class="feature-tag">GPC</span><span class="feature-tag">HTTPS أولًا</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -159,7 +151,6 @@
             </div>
             <h3 class="feature-title">ترجمة الصفحات</h3>
             <p class="feature-text">ترجم الصفحات في مكانها عبر Google أو Google Cloud أو DeepL أو LibreTranslate، دون أن تحجب النافذة المنبثقة الصفحة.</p>
-            <div class="feature-tags"><span class="feature-tag">4 مزوّدين</span><span class="feature-tag">داخل الصفحة</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -167,7 +158,6 @@
             </div>
             <h3 class="feature-title">تنويم التبويبات</h3>
             <p class="feature-text">تُنوَّم التبويبات غير النشطة على مرحلتين لتحرير الذاكرة، ولا تُفرَّغ تلقائيًا التبويبات التي تحتوي على مدخلات نماذج غير محفوظة.</p>
-            <div class="feature-tags"><span class="feature-tag">مرحلتان</span><span class="feature-tag">إيقاظ عند الطلب</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -175,7 +165,6 @@
             </div>
             <h3 class="feature-title">علامات التبويب الجانبية والتخطيطات</h3>
             <p class="feature-text">علامات تبويب جانبية عمودية على اليسار أو اليمين، أو شريط جانبي عائم. تبقى ظاهرة في صفحة علامة التبويب الجديدة، وتختفي في مواقع الويب، وتعود عند حافة النافذة؛ ثبّتها لإبقائها مفتوحة. بالإنجليزية والتركية والعربية والفرنسية.</p>
-            <div class="feature-tags"><span class="feature-tag">إخفاء تلقائي</span><span class="feature-tag">4 لغات</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -183,7 +172,6 @@
             </div>
             <h3 class="feature-title">التنزيلات وكلمات المرور</h3>
             <p class="feature-text">تنزيلات متوازية مجزأة قابلة للاستئناف، وخزنة كلمات مرور مشفّرة محليًا بخوارزمية AES-256-GCM.</p>
-            <div class="feature-tags"><span class="feature-tag">استئناف</span><span class="feature-tag">خزنة محلية</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -191,7 +179,6 @@
             </div>
             <h3 class="feature-title">المؤثرات الصوتية وPulse</h3>
             <p class="feature-text">معادل صوتي بـ 32 نطاقًا مع 1757 إعدادًا مسبقًا من AutoEQ لسماعات الرأس، وميزة Pulse للتعرّف على الأغاني.</p>
-            <div class="feature-tags"><span class="feature-tag">32 نطاقًا</span><span class="feature-tag">AutoEQ</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -199,7 +186,6 @@
             </div>
             <h3 class="feature-title">اختصارات لوحة المفاتيح</h3>
             <p class="feature-text">غيّر اختصارات المتصفح من الإعدادات. يُكتشف التعارض، ويمكن استعادة الإعدادات الافتراضية واحدًا تلو الآخر أو دفعة واحدة، وتُطبَّق التغييرات فورًا.</p>
-            <div class="feature-tags"><span class="feature-tag">قابلة للتخصيص</span><span class="feature-tag">تطبيق فوري</span></div>
           </article>
         </div>
       </div>
@@ -208,7 +194,6 @@
     <section id="engines" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">المحرّك</span>
           <h2 class="section-title">محرّك واحد مصمَّم للخصوصية.</h2>
           <p class="section-desc">يعمل DaliNira 9.0 بمحرّك Mozilla Gecko فقط، وحلّت محل محرّكي سلسلة 8.0 عمليةُ Gecko واحدة معزولة.</p>
         </div>
@@ -249,9 +234,7 @@
     <section id="screenshots" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">لقطات الشاشة</span>
-          <h2 class="section-title">واجهة DaliNira الحقيقية</h2>
-          <p class="section-desc">لقطات من DaliNira يعمل على لينكس.</p>
+          <h2 class="section-title">شاهد DaliNira أثناء الاستخدام</h2>
         </div>
 
         <div class="spotlight-wrapper">
@@ -363,7 +346,7 @@
       </div>
     </section>
 
-    <section id="privacy" class="section privacy-section">
+    <section id="privacy" class="section">
       <div class="container">
         <div class="privacy-card">
           <div class="section-header">
@@ -475,8 +458,7 @@
     <section id="download" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">ابدأ الآن</span>
-          <h2 class="section-title">ثبّت DaliNira 9.0.0</h2>
+          <h2 class="section-title">ثبّت DaliNira</h2>
           <p class="section-desc">يدعم DaliNira نظام Linux x86_64. تُبنى الإصدارات لـ Debian وUbuntu وFedora وArch Linux، إضافةً إلى أرشيف محمول؛ وقبل نشر أي إصدار تُثبَّت كل حزمة أصلية وتُفحص في حاوية نظيفة.</p>
         </div>
 

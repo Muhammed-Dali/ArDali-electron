@@ -24,12 +24,14 @@ jobs:
       GH_REPO: ${{ github.repository }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
       AUR_PACKAGE: ${{ matrix.package }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - name: Validate release and AUR credentials
         run: |
           set -euo pipefail
           test -n "${AUR_SSH_PRIVATE_KEY}" || { echo 'Set repository secret AUR_SSH_PRIVATE_KEY first' >&2; exit 1; }
-          gh release view "${{ inputs.release_tag }}" >/dev/null
+          [[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "${RELEASE_TAG}" >/dev/null
 
       - name: Checkout release packaging recipe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,26 +41,23 @@ jobs:
       - name: Download archive and prepare AUR metadata
         run: |
           set -euo pipefail
-          version="${{ inputs.release_tag }}"
-          version="${version#v}"
+          version="${RELEASE_TAG#v}"
           recipe_dir="packaging/aur/${AUR_PACKAGE}"
-          test "${{ inputs.release_tag }}" = "v${version}"
           test "$(sed -n 's/^pkgname=//p' "${recipe_dir}/PKGBUILD")" = "${AUR_PACKAGE}"
           test "$(sed -n 's/^pkgver=//p' "${recipe_dir}/PKGBUILD")" = "${version}"
           archive="dalinira-browser-${version}-linux-x86_64.tar.zst"
-          gh release download "${{ inputs.release_tag }}" --pattern "${archive}" --dir "${RUNNER_TEMP}"
-          checksum="$(sha256sum "${RUNNER_TEMP}/${archive}" | cut -d' ' -f1)"
+          gh release download "${RELEASE_TAG}" --pattern "${archive}" --pattern SHA256SUMS --dir "${RUNNER_TEMP}"
+          checksum_line="$(cd "${RUNNER_TEMP}" && sha256sum -- "${archive}")"
+          grep -Fx -- "${checksum_line}" "${RUNNER_TEMP}/SHA256SUMS"
+          checksum="${checksum_line%% *}"
           cp "${recipe_dir}/PKGBUILD" "${RUNNER_TEMP}/PKGBUILD"
           cp "${recipe_dir}/.SRCINFO" "${RUNNER_TEMP}/.SRCINFO"
           # One source: the portable archive (it carries the Gecko runtime).
-          sed -i "s/^sha256sums=('SKIP')$/sha256sums=('${checksum}')/" "${RUNNER_TEMP}/PKGBUILD"
-          sed -i -E "s/^([[:space:]]*pkgver = ).*/\1${version}/" "${RUNNER_TEMP}/.SRCINFO"
-          sed -i -E "s#releases/download/v[0-9]+\.[0-9]+\.[0-9]+/#releases/download/v${version}/#g" "${RUNNER_TEMP}/.SRCINFO"
-          sed -i -E "s#dalinira-browser-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64#dalinira-browser-${version}-linux-x86_64#g" "${RUNNER_TEMP}/.SRCINFO"
-          sed -i "0,/sha256sums = SKIP/s//sha256sums = ${checksum}/" "${RUNNER_TEMP}/.SRCINFO"
+          sed -i "s/^sha256sums=('UNSET-reviewed-portable-archive-sha256')$/sha256sums=('${checksum}')/" "${RUNNER_TEMP}/PKGBUILD"
+          sed -i "s/sha256sums = UNSET-reviewed-portable-archive-sha256$/sha256sums = ${checksum}/" "${RUNNER_TEMP}/.SRCINFO"
           grep -F "pkgver = ${version}" "${RUNNER_TEMP}/.SRCINFO"
-          grep -F "sha256sums=('${checksum}'" "${RUNNER_TEMP}/PKGBUILD"
-          grep -F "sha256sums = ${checksum}" "${RUNNER_TEMP}/.SRCINFO"
+          grep -Fx "sha256sums=('${checksum}')" "${RUNNER_TEMP}/PKGBUILD"
+          test "$(sed -n 's/^[[:space:]]*sha256sums = //p' "${RUNNER_TEMP}/.SRCINFO")" = "${checksum}"
           if grep -q SKIP "${RUNNER_TEMP}/PKGBUILD" "${RUNNER_TEMP}/.SRCINFO"; then exit 1; fi
 
       - name: Push the AUR package
@@ -75,5 +74,5 @@ jobs:
           git -C "${aur_dir}" add PKGBUILD .SRCINFO
           if git -C "${aur_dir}" diff --cached --quiet; then exit 0; fi
           git -C "${aur_dir}" -c user.name='Muhammed Dali' \
-            -c user.email='dali.nira.12.1453kerinyoli@gmail.com' commit -m "Update ${AUR_PACKAGE} to ${{ inputs.release_tag }}"
+            -c user.email='dali.nira.12.1453kerinyoli@gmail.com' commit -m "Update ${AUR_PACKAGE} to ${RELEASE_TAG}"
           git -C "${aur_dir}" push origin HEAD

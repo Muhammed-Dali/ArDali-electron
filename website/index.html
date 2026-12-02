@@ -8,7 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'self';">
   <meta name="referrer" content="no-referrer">
 
-  <title>DaliNira Browser 9.0 — One engine. One private browser.</title>
+  <title>DaliNira Browser — Privacy-first browsing for Linux</title>
   <meta name="description" content="DaliNira Browser is a native Linux desktop browser built on Mozilla Gecko, with bundled uBlock Origin, isolated Tor tabs, installable web apps and Smart Quick Access.">
 
   <link rel="canonical" href="https://muhammed-dali.github.io/DaliNira-Browser/">
@@ -19,16 +19,16 @@
 
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://muhammed-dali.github.io/DaliNira-Browser/">
-  <meta property="og:title" content="DaliNira Browser 9.0 — One engine. One private browser.">
+  <meta property="og:title" content="DaliNira Browser — Privacy-first browsing for Linux">
   <meta property="og:description" content="A native Qt 6 desktop browser for Linux built on Mozilla Gecko, with bundled uBlock Origin and isolated Tor tabs.">
-  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
+  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
   <meta property="og:site_name" content="DaliNira Browser">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://muhammed-dali.github.io/DaliNira-Browser/">
-  <meta name="twitter:title" content="DaliNira Browser 9.0 — One engine. One private browser.">
+  <meta name="twitter:title" content="DaliNira Browser — Privacy-first browsing for Linux">
   <meta name="twitter:description" content="A native Qt 6 desktop browser for Linux built on Mozilla Gecko, with bundled uBlock Origin and isolated Tor tabs.">
-  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
+  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
 
   <link rel="icon" type="image/png" sizes="128x128" href="assets/images/dalinira-logo-128.png">
   <link rel="apple-touch-icon" href="assets/images/dalinira-logo-128.png">
@@ -44,10 +44,13 @@
       <a href="./" class="brand-link" aria-label="DaliNira Browser home">
         <img src="assets/images/dalinira-logo-128.png" alt="DaliNira Browser logo" class="brand-logo" width="38" height="38">
         <span>DaliNira</span>
-        <span class="brand-badge">v9.0.0</span>
       </a>
 
-      <nav class="site-nav" aria-label="Main navigation">
+      <button type="button" class="mobile-nav-toggle" aria-label="Toggle navigation menu" aria-controls="primary-navigation" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+      </button>
+
+      <nav id="primary-navigation" class="site-nav" aria-label="Main navigation">
         <ul class="nav-links">
           <li><a href="#features">Features</a></li>
           <li><a href="#engines">Engine</a></li>
@@ -73,10 +76,6 @@
           </a>
         </div>
       </nav>
-
-      <button type="button" class="mobile-nav-toggle" aria-label="Toggle navigation menu" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
-      </button>
     </div>
   </header>
 
@@ -84,17 +83,14 @@
 
     <section class="hero">
       <div class="container">
-        <div class="hero-pill">
-          <span class="hero-pill-dot"></span>
-          <span>Version 9.0.0 · Mozilla Gecko · GPL-3.0</span>
-        </div>
+        <p class="hero-platform">Built for Linux</p>
 
         <h1 class="hero-title">
-          One engine.<br>
-          <span class="gradient-text">One private browser.</span>
+          Make the web<br>
+          <span class="hero-emphasis">your own.</span>
         </h1>
 
-        <p class="hero-tagline">DaliNira is a native Linux desktop browser written in C++20 and Qt 6 and built on Mozilla Gecko. It adds bundled uBlock Origin, isolated Tor tabs, installable web apps with Smart Quick Access, a local password vault and live audio effects.</p>
+        <p class="hero-tagline">DaliNira is an open-source Linux browser powered by Mozilla Gecko, with built-in tracker blocking, isolated Tor tabs and installable web apps.</p>
 
         <div class="hero-cta">
           <a href="#download" class="btn btn-primary btn-lg">
@@ -123,7 +119,6 @@
     <section id="features" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Built in, not bolted on</span>
           <h2 class="section-title">Everything you need in one browser</h2>
           <p class="section-desc">DaliNira includes the tools many people install as separate extensions, integrated into a native desktop application.</p>
         </div>
@@ -135,7 +130,6 @@
             </div>
             <h3 class="feature-title">Mozilla Gecko</h3>
             <p class="feature-text">Pages run in a dedicated, sandboxed Gecko host. DaliNira reaches them only through fixed, reviewed actors and presents them natively on Wayland, with an X11 fallback.</p>
-            <div class="feature-tags"><span class="feature-tag">Single engine</span><span class="feature-tag">Native Wayland</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -143,7 +137,6 @@
             </div>
             <h3 class="feature-title">Ad and tracker blocking</h3>
             <p class="feature-text">uBlock Origin is bundled with the Gecko host, and Gecko&#x27;s Enhanced Tracking Protection runs in Strict mode by default. Tracking parameters such as utm_* and fbclid are removed from URLs.</p>
-            <div class="feature-tags"><span class="feature-tag">uBlock Origin</span><span class="feature-tag">Strict tracking protection</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -151,7 +144,6 @@
             </div>
             <h3 class="feature-title">Privacy defaults</h3>
             <p class="feature-text">HTTPS by default, Global Privacy Control, fingerprinting noise and third-party cookie blocking.</p>
-            <div class="feature-tags"><span class="feature-tag">GPC</span><span class="feature-tag">HTTPS first</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -159,7 +151,6 @@
             </div>
             <h3 class="feature-title">Page translation</h3>
             <p class="feature-text">Translate pages in place with Google, Google Cloud, DeepL or LibreTranslate. The popup never blocks the page.</p>
-            <div class="feature-tags"><span class="feature-tag">4 providers</span><span class="feature-tag">In-page</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -167,7 +158,6 @@
             </div>
             <h3 class="feature-title">Tab sleeping</h3>
             <p class="feature-text">Inactive tabs sleep in two stages to free memory. Tabs with unsaved form input are not released automatically.</p>
-            <div class="feature-tags"><span class="feature-tag">Two stages</span><span class="feature-tag">Wake on demand</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -175,7 +165,6 @@
             </div>
             <h3 class="feature-title">Side tabs and layouts</h3>
             <p class="feature-text">Vertical side tabs on the left or right, or a floating sidebar. They stay open on New Tab, slide away on websites and return at the window edge; pin them to keep them open. In English, Turkish, Arabic and French.</p>
-            <div class="feature-tags"><span class="feature-tag">Auto-hide</span><span class="feature-tag">4 languages</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -183,7 +172,6 @@
             </div>
             <h3 class="feature-title">Downloads and passwords</h3>
             <p class="feature-text">Segmented parallel downloads with resume, and a password vault encrypted locally with AES-256-GCM.</p>
-            <div class="feature-tags"><span class="feature-tag">Resume</span><span class="feature-tag">Local vault</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -191,7 +179,6 @@
             </div>
             <h3 class="feature-title">Audio effects and Pulse</h3>
             <p class="feature-text">A 32-band equalizer with 1,757 AutoEQ headphone presets for web media, and Pulse song recognition.</p>
-            <div class="feature-tags"><span class="feature-tag">32 bands</span><span class="feature-tag">AutoEQ</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -199,7 +186,6 @@
             </div>
             <h3 class="feature-title">Keyboard shortcuts</h3>
             <p class="feature-text">Change browser shortcuts in Settings. Conflicts are detected, defaults can be restored one at a time or all at once, and changes apply immediately.</p>
-            <div class="feature-tags"><span class="feature-tag">Customizable</span><span class="feature-tag">Live updates</span></div>
           </article>
         </div>
       </div>
@@ -208,7 +194,6 @@
     <section id="engines" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Engine</span>
           <h2 class="section-title">One engine, built for privacy.</h2>
           <p class="section-desc">DaliNira 9.0 runs on Mozilla Gecko only. The two engines of the 8.0 series were replaced by one sandboxed Gecko host.</p>
         </div>
@@ -249,9 +234,7 @@
     <section id="screenshots" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Screenshots</span>
-          <h2 class="section-title">The real DaliNira interface</h2>
-          <p class="section-desc">Screenshots of DaliNira running on Linux.</p>
+          <h2 class="section-title">See DaliNira in action</h2>
         </div>
 
         <div class="spotlight-wrapper">
@@ -363,7 +346,7 @@
       </div>
     </section>
 
-    <section id="privacy" class="section privacy-section">
+    <section id="privacy" class="section">
       <div class="container">
         <div class="privacy-card">
           <div class="section-header">
@@ -475,8 +458,7 @@
     <section id="download" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Get started</span>
-          <h2 class="section-title">Install DaliNira 9.0.0</h2>
+          <h2 class="section-title">Install DaliNira</h2>
           <p class="section-desc">DaliNira supports Linux x86_64. Releases are built for Debian, Ubuntu, Fedora and Arch Linux, plus a portable archive; before a release is published, each native package is installed and checked in a clean container.</p>
         </div>
 

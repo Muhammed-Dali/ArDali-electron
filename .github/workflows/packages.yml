@@ -342,9 +342,17 @@ jobs:
           path: packaging/pacman
 
       - name: Build with makepkg
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
+          set -euo pipefail
           # The recipe's source files are already present, so makepkg uses
           # these builds instead of downloading a published release.
+          archive="packaging/pacman/dalinira-browser-${VERSION}-linux-x86_64.tar.zst"
+          checksum_line="$(sha256sum -- "${archive}")"
+          checksum="${checksum_line%% *}"
+          sed -i "s/^sha256sums=('UNSET-reviewed-portable-archive-sha256')$/sha256sums=('${checksum}')/" packaging/pacman/PKGBUILD
+          grep -Fx "sha256sums=('${checksum}')" packaging/pacman/PKGBUILD
           useradd -m builder
           chown -R builder:builder packaging/pacman
           su builder -c "cd '${GITHUB_WORKSPACE}/packaging/pacman' && makepkg -f --nodeps --noconfirm"

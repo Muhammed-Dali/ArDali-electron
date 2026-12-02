@@ -8,7 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'self';">
   <meta name="referrer" content="no-referrer">
 
-  <title>DaliNira Browser 9.0 — Tek motor. Tek, gizlilik odaklı tarayıcı.</title>
+  <title>DaliNira Browser — Linux için gizlilik odaklı tarayıcı</title>
   <meta name="description" content="DaliNira Browser; Mozilla Gecko tabanlı, uBlock Origin&#x27;i paketli, yalıtılmış Tor sekmeleri, kurulabilir web uygulamaları ve Akıllı Hızlı Erişim sunan yerel bir Linux masaüstü tarayıcısıdır.">
 
   <link rel="canonical" href="https://muhammed-dali.github.io/DaliNira-Browser/tr/">
@@ -19,16 +19,16 @@
 
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://muhammed-dali.github.io/DaliNira-Browser/tr/">
-  <meta property="og:title" content="DaliNira Browser 9.0 — Tek motor. Tek, gizlilik odaklı tarayıcı.">
+  <meta property="og:title" content="DaliNira Browser — Linux için gizlilik odaklı tarayıcı">
   <meta property="og:description" content="Mozilla Gecko tabanlı, uBlock Origin&#x27;i paketli ve yalıtılmış Tor sekmeleri sunan, Qt 6 ile yazılmış yerel Linux tarayıcısı.">
-  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
+  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
   <meta property="og:site_name" content="DaliNira Browser">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://muhammed-dali.github.io/DaliNira-Browser/tr/">
-  <meta name="twitter:title" content="DaliNira Browser 9.0 — Tek motor. Tek, gizlilik odaklı tarayıcı.">
+  <meta name="twitter:title" content="DaliNira Browser — Linux için gizlilik odaklı tarayıcı">
   <meta name="twitter:description" content="Mozilla Gecko tabanlı, uBlock Origin&#x27;i paketli ve yalıtılmış Tor sekmeleri sunan, Qt 6 ile yazılmış yerel Linux tarayıcısı.">
-  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/hero-browser.png">
+  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
 
   <link rel="icon" type="image/png" sizes="128x128" href="../assets/images/dalinira-logo-128.png">
   <link rel="apple-touch-icon" href="../assets/images/dalinira-logo-128.png">
@@ -44,10 +44,13 @@
       <a href="./" class="brand-link" aria-label="DaliNira Browser ana sayfası">
         <img src="../assets/images/dalinira-logo-128.png" alt="DaliNira Browser logosu" class="brand-logo" width="38" height="38">
         <span>DaliNira</span>
-        <span class="brand-badge">v9.0.0</span>
       </a>
 
-      <nav class="site-nav" aria-label="Ana menü">
+      <button type="button" class="mobile-nav-toggle" aria-label="Menüyü aç/kapat" aria-controls="primary-navigation" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+      </button>
+
+      <nav id="primary-navigation" class="site-nav" aria-label="Ana menü">
         <ul class="nav-links">
           <li><a href="#features">Özellikler</a></li>
           <li><a href="#engines">Motor</a></li>
@@ -73,10 +76,6 @@
           </a>
         </div>
       </nav>
-
-      <button type="button" class="mobile-nav-toggle" aria-label="Menüyü aç/kapat" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
-      </button>
     </div>
   </header>
 
@@ -84,17 +83,14 @@
 
     <section class="hero">
       <div class="container">
-        <div class="hero-pill">
-          <span class="hero-pill-dot"></span>
-          <span>Sürüm 9.0.0 · Mozilla Gecko · GPL-3.0</span>
-        </div>
+        <p class="hero-platform">Linux için geliştirildi</p>
 
         <h1 class="hero-title">
-          Tek motor.<br>
-          <span class="gradient-text">Tek, gizlilik odaklı tarayıcı.</span>
+          Web’i kendi<br>
+          <span class="hero-emphasis">tarzınızda kullanın.</span>
         </h1>
 
-        <p class="hero-tagline">DaliNira, C++20 ve Qt 6 ile yazılmış, Mozilla Gecko tabanlı yerel bir Linux masaüstü tarayıcısıdır. Paketli uBlock Origin, yalıtılmış Tor sekmeleri, Akıllı Hızlı Erişim&#x27;li kurulabilir web uygulamaları, yerel parola kasası ve canlı ses efektleri sunar.</p>
+        <p class="hero-tagline">DaliNira, Mozilla Gecko tabanlı açık kaynaklı bir Linux tarayıcısıdır. Yerleşik takipçi engelleme, yalıtılmış Tor sekmeleri ve kurulabilir web uygulamaları sunar.</p>
 
         <div class="hero-cta">
           <a href="#download" class="btn btn-primary btn-lg">
@@ -123,7 +119,6 @@
     <section id="features" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Eklenti değil, yerleşik</span>
           <h2 class="section-title">İhtiyacınız olan her şey tek tarayıcıda</h2>
           <p class="section-desc">DaliNira, çoğu kişinin ayrı eklentilerle kurduğu araçları yerel bir masaüstü uygulamasına entegre eder.</p>
         </div>
@@ -135,7 +130,6 @@
             </div>
             <h3 class="feature-title">Mozilla Gecko</h3>
             <p class="feature-text">Sayfalar ayrı ve korumalı (sandbox) bir Gecko sürecinde çalışır. DaliNira sayfalara yalnızca sabit, incelenmiş aktörler üzerinden erişir ve onları Wayland&#x27;de yerel olarak, gerekirse X11 üzerinden gösterir.</p>
-            <div class="feature-tags"><span class="feature-tag">Tek motor</span><span class="feature-tag">Yerel Wayland</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -143,7 +137,6 @@
             </div>
             <h3 class="feature-title">Reklam ve takipçi engelleme</h3>
             <p class="feature-text">uBlock Origin Gecko ile birlikte gelir ve Gecko&#x27;nun Gelişmiş İzleme Koruması varsayılan olarak Sıkı modda çalışır. utm_*, fbclid gibi izleme parametreleri adreslerden temizlenir.</p>
-            <div class="feature-tags"><span class="feature-tag">uBlock Origin</span><span class="feature-tag">Sıkı izleme koruması</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -151,7 +144,6 @@
             </div>
             <h3 class="feature-title">Gizlilik varsayılanları</h3>
             <p class="feature-text">Varsayılan olarak HTTPS, Global Privacy Control, parmak izi gürültüsü ve üçüncü taraf çerez engelleme.</p>
-            <div class="feature-tags"><span class="feature-tag">GPC</span><span class="feature-tag">Önce HTTPS</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -159,7 +151,6 @@
             </div>
             <h3 class="feature-title">Sayfa çevirisi</h3>
             <p class="feature-text">Sayfaları Google, Google Cloud, DeepL veya LibreTranslate ile yerinde çevirin. Açılır pencere sayfayı hiçbir zaman engellemez.</p>
-            <div class="feature-tags"><span class="feature-tag">4 sağlayıcı</span><span class="feature-tag">Sayfa içi</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -167,7 +158,6 @@
             </div>
             <h3 class="feature-title">Sekme uyutma</h3>
             <p class="feature-text">Etkin olmayan sekmeler belleği boşaltmak için iki aşamada uyutulur. Kaydedilmemiş form verisi olan sekmeler otomatik olarak boşaltılmaz.</p>
-            <div class="feature-tags"><span class="feature-tag">İki aşama</span><span class="feature-tag">İstendiğinde uyandır</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -175,7 +165,6 @@
             </div>
             <h3 class="feature-title">Yan sekmeler ve yerleşimler</h3>
             <p class="feature-text">Solda veya sağda dikey yan sekmeler ya da yüzen kenar çubuğu. Yeni Sekme sayfasında açık kalır, web sitelerinde gizlenir ve pencere kenarında geri gelir; açık tutmak için sabitleyin. İngilizce, Türkçe, Arapça ve Fransızca.</p>
-            <div class="feature-tags"><span class="feature-tag">Otomatik gizle</span><span class="feature-tag">4 dil</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -183,7 +172,6 @@
             </div>
             <h3 class="feature-title">İndirmeler ve parolalar</h3>
             <p class="feature-text">Devam ettirilebilen parçalı paralel indirmeler ve AES-256-GCM ile yerel olarak şifrelenen parola kasası.</p>
-            <div class="feature-tags"><span class="feature-tag">Devam ettirme</span><span class="feature-tag">Yerel kasa</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -191,7 +179,6 @@
             </div>
             <h3 class="feature-title">Ses efektleri ve Pulse</h3>
             <p class="feature-text">Web medyası için 1.757 AutoEQ kulaklık ön ayarına sahip 32 bantlı ekolayzer ve Pulse şarkı tanıma.</p>
-            <div class="feature-tags"><span class="feature-tag">32 bant</span><span class="feature-tag">AutoEQ</span></div>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -199,7 +186,6 @@
             </div>
             <h3 class="feature-title">Klavye kısayolları</h3>
             <p class="feature-text">Tarayıcı kısayollarını Ayarlar&#x27;dan değiştirin. Çakışmalar algılanır, varsayılanlar tek tek veya hepsi birden geri yüklenebilir ve değişiklikler hemen uygulanır.</p>
-            <div class="feature-tags"><span class="feature-tag">Özelleştirilebilir</span><span class="feature-tag">Anında uygulanır</span></div>
           </article>
         </div>
       </div>
@@ -208,7 +194,6 @@
     <section id="engines" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Motor</span>
           <h2 class="section-title">Gizlilik için tek motor.</h2>
           <p class="section-desc">DaliNira 9.0 yalnızca Mozilla Gecko ile çalışır. 8.0 serisindeki iki motorun yerini tek, korumalı bir Gecko süreci aldı.</p>
         </div>
@@ -249,9 +234,7 @@
     <section id="screenshots" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Ekran görüntüleri</span>
-          <h2 class="section-title">Gerçek DaliNira arayüzü</h2>
-          <p class="section-desc">Linux üzerinde çalışan DaliNira&#x27;dan ekran görüntüleri.</p>
+          <h2 class="section-title">DaliNira’yı keşfedin</h2>
         </div>
 
         <div class="spotlight-wrapper">
@@ -363,7 +346,7 @@
       </div>
     </section>
 
-    <section id="privacy" class="section privacy-section">
+    <section id="privacy" class="section">
       <div class="container">
         <div class="privacy-card">
           <div class="section-header">
@@ -475,8 +458,7 @@
     <section id="download" class="section">
       <div class="container">
         <div class="section-header">
-          <span class="section-subtitle">Başlayın</span>
-          <h2 class="section-title">DaliNira 9.0.0&#x27;ı kurun</h2>
+          <h2 class="section-title">DaliNira’yı kurun</h2>
           <p class="section-desc">DaliNira, Linux x86_64&#x27;ü destekler. Sürümler Debian, Ubuntu, Fedora ve Arch Linux için ve taşınabilir bir arşiv olarak derlenir; bir sürüm yayımlanmadan önce her yerel paket temiz bir kapsayıcıda kurulup denetlenir.</p>
         </div>
 

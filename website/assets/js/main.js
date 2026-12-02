@@ -10,21 +10,26 @@ document.addEventListener("DOMContentLoaded", function () {
   var siteNav = document.querySelector(".site-nav");
 
   if (navToggle && siteNav) {
+    function setMenuOpen(isOpen) {
+      navToggle.setAttribute("aria-expanded", String(isOpen));
+      siteNav.classList.toggle("open", isOpen);
+    }
+
     navToggle.addEventListener("click", function () {
-      var isExpanded = navToggle.getAttribute("aria-expanded") === "true";
-      navToggle.setAttribute("aria-expanded", String(!isExpanded));
-      siteNav.classList.toggle("open");
+      setMenuOpen(!siteNav.classList.contains("open"));
     });
 
-    // Close menu when clicking on nav links
-    var navLinks = siteNav.querySelectorAll(".nav-links a");
-    navLinks.forEach(function (link) {
+    siteNav.querySelectorAll('a[href^="#"]').forEach(function (link) {
       link.addEventListener("click", function () {
-        if (siteNav.classList.contains("open")) {
-          siteNav.classList.remove("open");
-          navToggle.setAttribute("aria-expanded", "false");
-        }
+        setMenuOpen(false);
       });
+    });
+
+    navToggle.closest(".site-header").addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && siteNav.classList.contains("open")) {
+        setMenuOpen(false);
+        navToggle.focus();
+      }
     });
   }
 
