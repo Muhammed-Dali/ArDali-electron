@@ -38,11 +38,12 @@ jobs:
     name: Sealed security tests (host namespaces)
     runs-on: ubuntu-24.04
     env:
-      DALINIRA_BUILD_DIR: ${{ runner.temp }}/dalinira-sealed-${{ github.run_id }}
       DALINIRA_REQUIRE_SEALED_TESTS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set private build directory
+        run: echo "DALINIRA_BUILD_DIR=$RUNNER_TEMP/dalinira-sealed-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
       - name: Install build and sandbox dependencies
         run: |
           sudo apt-get update
