@@ -9,7 +9,29 @@ Mercurial SourceStamp: `a9effd9e521653405f0ffd311e8edf90bde92237`
 
 Two local builds (Build A and Build B) are **not** bit-identical: 38 of 43 runtime files match and 5 differ (see below). Both builds ran on the same host with the same toolchain, one after the other, so they are not independent builders. Until the differences are removed, `packaging/gecko-release.json` keeps `"productionEligible": false` and `tools/check_gecko_release.py` compares the runtime tree hashes recorded in the two attestation files with the manifest's runtime file list. It does not itself re-hash Build B's output.
 
-What would prove it: build both in an identical build-root path, or extend path remapping to cover the assembly sources (or use a deterministic linker build-id such as `-Wl,--build-id=none`), then rebuild and obtain 43/43 identical files, ideally on a separate builder.
+## Next independent builds
+
+Provision two independent Linux x86_64 workers with the same pinned toolchain
+and dependencies. On each worker use the same canonical absolute work path.
+Place the verified Mozilla archive under `WORKDIR/upstream/`, the pinned WASI
+trees under `WORKDIR/wasi-toolchain/` and `WORKDIR/wasi-bin/`, and the pinned
+Rust toolchain under
+`WORKDIR/rustup/toolchains/stable-x86_64-unknown-linux-gnu/`. Use the same
+reviewed DaliNira revision on both workers. Keep each worker's actual identity
+and environment record with its output.
+
+Run `tools/build_gecko_esr.sh --release a WORKDIR` on the first worker and
+`tools/build_gecko_esr.sh --release b WORKDIR` on the second under the applicable
+health guard. The labels identify the results and both builds use
+`WORKDIR/build/` for compilation and packaging. A build refuses an existing
+output directory. Preserve the runtime files, logs and build records from both
+workers and compare them with `tools/attest_gecko_build.py compare`.
+For each `tools/attest_gecko_build.py build` invocation, set
+`DALINIRA_GECKO_BUILDER_ID` and `DALINIRA_GECKO_ENVIRONMENT_ID` from the actual
+worker and provisioned environment records. The build labels alone carry no
+evidence of independence.
+The fixed paths address the differences found below. Reproducibility is
+established by matching outputs from the independent builds.
 
 ## Build Architecture & Pinned Inputs
 

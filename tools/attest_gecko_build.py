@@ -131,14 +131,22 @@ def main(argv):
         result = json.loads((root / 'build-result.json').read_text())
         if result.get('status') != 0 or result.get('label') != label:
             raise SystemExit('build %s did not finish successfully' % label)
+        if result.get('release') is True:
+            builder_id = os.environ.get('DALINIRA_GECKO_BUILDER_ID', '').strip()
+            environment_id = os.environ.get('DALINIRA_GECKO_ENVIRONMENT_ID', '').strip()
+            if not builder_id or not environment_id:
+                raise SystemExit('release attestation needs the actual builder and environment identities')
+        else:
+            boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            builder_id = 'local-%s' % label
+            environment_id = hashlib.sha256(('%s|%s|%s' % (label, boot, result['started'])).encode()).hexdigest()
         files = runtime_files(runtime)
-        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         write_json(out, {
             'sourceRevision': revision, 'sourceArchiveSha256': archive,
             'recipeSha256': recipe, 'toolchainSha256': toolchain,
             'buildId': 'build-%s-%s' % (label, sha256_file(root / 'build.log')[:16]),
-            'builderId': 'local-%s' % label,
-            'environmentId': hashlib.sha256(('%s|%s|%s' % (label, boot, result['started'])).encode()).hexdigest(),
+            'builderId': builder_id,
+            'environmentId': environment_id,
             'buildTimeUtc': result['finished'], 'runtimeTreeSha256': tree_hash(files)})
     elif command == 'compare' and len(argv) == 4:
         a, b = runtime_files(argv[2]), runtime_files(argv[3])
