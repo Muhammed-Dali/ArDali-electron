@@ -1,0 +1,242 @@
+name: Gecko ESR Independent Build B
+
+# Manual-only workflow for DaliNira's second independent Linux x86_64 Gecko ESR
+# 153.7.0esr worker (Build B) and its immutable Debian 12 (glibc 2.36) builder
+# rootfs archive.
+#
+# Never runs automatically on push, never sets productionEligible=true, and
+# never publishes a release. Both Build A (local PC) and Build B (this runner)
+# unpack the exact same SHA-256-verified Debian 12 rootfs and run
+# tools/run_gecko_esr_in_rootfs.sh with bubblewrap (--unshare-net) at the
+# identical canonical path /var/tmp/dalinira-gecko-release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Stage: build-rootfs (export pinned Debian 12 rootfs) or build-b (offline Gecko Build B)"
+        required: true
+        type: choice
+        default: build-rootfs
+        options:
+          - build-rootfs
+          - build-b
+      rootfs_run_id:
+        description: "For build-b: workflow run ID of a prior build-rootfs run (or leave empty to use rootfs_url)"
+        required: false
+        type: string
+        default: ""
+      rootfs_url:
+        description: "For build-b: HTTPS URL of gecko-esr-builder-debian12-x86_64.tar.zst (if rootfs_run_id is empty)"
+        required: false
+        type: string
+        default: ""
+      rootfs_sha256:
+        description: "For build-b: exact 64-hex SHA-256 of gecko-esr-builder-debian12-x86_64.tar.zst"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-rootfs:
+    name: Export pinned Debian 12 builder rootfs
+    if: ${{ inputs.mode == 'build-rootfs' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free runner disk space for rootfs build
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install host bubblewrap and zstd
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            apparmor apparmor-profiles bubblewrap zstd
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+
+      - name: Build Debian 12 builder image and export deterministic rootfs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          docker build \
+            --file packaging/gecko-esr/builder/Dockerfile \
+            --tag dalinira-gecko-builder:debian12 \
+            packaging/gecko-esr/builder
+          cid="$(docker create dalinira-gecko-builder:debian12 /bin/true)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          mkdir -p rootfs-stage
+          docker export "$cid" | tar --no-same-owner --delay-directory-restore \
+            --exclude='dev/*' --exclude='./dev/*' \
+            --exclude='.dockerenv' --exclude='./.dockerenv' \
+            -C rootfs-stage -xf -
+          tar --sort=name --mtime=@1793731867 --owner=0 --group=0 --numeric-owner \
+            -C rootfs-stage -cf - . \
+            | zstd -T1 -19 -o out/gecko-esr-builder-debian12-x86_64.tar.zst
+          (cd out && sha256sum gecko-esr-builder-debian12-x86_64.tar.zst > gecko-esr-builder-debian12-x86_64.tar.zst.sha256)
+          cat out/gecko-esr-builder-debian12-x86_64.tar.zst.sha256
+          rm -rf rootfs-stage
+
+      - name: Preflight rootfs inside bwrap (--unshare-net)
+        env:
+          DALINIRA_GECKO_BUILDER_ID: github-actions-rootfs-preflight-${{ github.run_id }}
+          DALINIRA_GECKO_ENVIRONMENT_ID: gha-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          rootfs_sha="$(awk '{print $1}' out/gecko-esr-builder-debian12-x86_64.tar.zst.sha256)"
+          # Download verified upstream archive for preflight hash check only (no build).
+          mkdir -p "${RUNNER_TEMP}/upstream"
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            -o "${RUNNER_TEMP}/upstream/firefox-153.7.0esr.source.tar.xz" \
+            "https://archive.mozilla.org/pub/firefox/releases/153.7.0esr/source/firefox-153.7.0esr.source.tar.xz"
+          DALINIRA_GECKO_MIN_FREE_GIB=5 \
+          tools/run_gecko_esr_in_rootfs.sh \
+            --label b \
+            --rootfs-archive out/gecko-esr-builder-debian12-x86_64.tar.zst \
+            --rootfs-sha256 "$rootfs_sha" \
+            --source-archive "${RUNNER_TEMP}/upstream/firefox-153.7.0esr.source.tar.xz" \
+            --workdir "${RUNNER_TEMP}/preflight-work" \
+            --out-dir "${RUNNER_TEMP}/preflight-out" \
+            --preflight-only
+          cp -p "${RUNNER_TEMP}/preflight-out/toolchain-record.json" out/toolchain-record.json
+          sha256sum out/toolchain-record.json
+
+      - name: Upload pinned Debian 12 rootfs artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gecko-esr-builder-debian12-x86_64
+          path: |
+            out/gecko-esr-builder-debian12-x86_64.tar.zst
+            out/gecko-esr-builder-debian12-x86_64.tar.zst.sha256
+            out/toolchain-record.json
+          if-no-files-found: error
+          retention-days: 30
+
+  build-b:
+    name: Independent Gecko ESR 153.7.0esr Build B (offline bwrap)
+    if: ${{ inputs.mode == 'build-b' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          [[ "${{ inputs.rootfs_sha256 }}" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "rootfs_sha256 must be 64 lowercase hex digits" >&2
+            exit 2
+          }
+          if [[ -z "${{ inputs.rootfs_run_id }}" && -z "${{ inputs.rootfs_url }}" ]]; then
+            echo "Provide either rootfs_run_id or rootfs_url" >&2
+            exit 2
+          fi
+
+      - name: Free runner disk space for Gecko build
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install host bubblewrap and zstd
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            apparmor apparmor-profiles bubblewrap zstd
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+
+      - name: Fetch verified Debian 12 rootfs and Mozilla ESR 153.7.0esr source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROOTFS_RUN_ID: ${{ inputs.rootfs_run_id }}
+          ROOTFS_URL: ${{ inputs.rootfs_url }}
+          ROOTFS_SHA256: ${{ inputs.rootfs_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/inputs"
+          if [[ -n "${ROOTFS_RUN_ID}" ]]; then
+            gh run download "${ROOTFS_RUN_ID}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --name gecko-esr-builder-debian12-x86_64 \
+              --dir "${RUNNER_TEMP}/inputs"
+          else
+            curl --fail --location --proto '=https' --tlsv1.2 \
+              -o "${RUNNER_TEMP}/inputs/gecko-esr-builder-debian12-x86_64.tar.zst" \
+              "${ROOTFS_URL}"
+          fi
+          echo "${ROOTFS_SHA256}  ${RUNNER_TEMP}/inputs/gecko-esr-builder-debian12-x86_64.tar.zst" | sha256sum -c -
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            -o "${RUNNER_TEMP}/inputs/firefox-153.7.0esr.source.tar.xz" \
+            "https://archive.mozilla.org/pub/firefox/releases/153.7.0esr/source/firefox-153.7.0esr.source.tar.xz"
+          expected_src="$(tr -d ' \n' < packaging/gecko-esr/source.sha256)"
+          echo "${expected_src}  ${RUNNER_TEMP}/inputs/firefox-153.7.0esr.source.tar.xz" | sha256sum -c -
+
+      - name: Run offline --release Build B inside bwrap
+        env:
+          DALINIRA_GECKO_BUILDER_ID: github-actions-ubuntu-24.04-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          DALINIRA_GECKO_ENVIRONMENT_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          DALINIRA_GECKO_JOBS: "4"
+          DALINIRA_GECKO_MIN_FREE_GIB: "15"
+        run: |
+          set -euo pipefail
+          tools/run_gecko_esr_in_rootfs.sh \
+            --label b \
+            --rootfs-archive "${RUNNER_TEMP}/inputs/gecko-esr-builder-debian12-x86_64.tar.zst" \
+            --rootfs-sha256 "${{ inputs.rootfs_sha256 }}" \
+            --source-archive "${RUNNER_TEMP}/inputs/firefox-153.7.0esr.source.tar.xz" \
+            --workdir "${RUNNER_TEMP}/gecko-b-work" \
+            --out-dir "${RUNNER_TEMP}/gecko-b-out"
+
+      - name: Verify Debian 12 glibc ABI ceiling (<= GLIBC_2.36)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          from pathlib import Path
+          rt = Path(os.environ['RUNNER_TEMP']) / 'gecko-b-out/runtime'
+          bad = []
+          for p in sorted(rt.rglob('*')):
+              if not p.is_file():
+                  continue
+              with p.open('rb') as f:
+                  if f.read(4) != b'\x7fELF':
+                      continue
+              out = subprocess.check_output(['objdump', '-T', str(p)], text=True, stderr=subprocess.DEVNULL)
+              vers = sorted(set(re.findall(r'GLIBC_(\d+)\.(\d+)', out)), key=lambda v: (int(v[0]), int(v[1])))
+              over = [f'{a}.{b}' for a, b in vers if (int(a), int(b)) > (2, 36)]
+              if over:
+                  bad.append((p.relative_to(rt).as_posix(), over))
+          if bad:
+              print('ABI FAIL: runtime requires GLIBC > 2.36:', bad, file=sys.stderr)
+              sys.exit(1)
+          print('ABI PASS: all Gecko runtime ELF binaries require GLIBC <= 2.36')
+          PY
+
+      - name: Upload Build B runtime and attestations
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gecko-esr-build-b-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/gecko-b-out/dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst
+            ${{ runner.temp }}/gecko-b-out/SHA256SUMS
+            ${{ runner.temp }}/gecko-b-out/toolchain-record.json
+            ${{ runner.temp }}/gecko-b-out/build-b-attestation.json
+            ${{ runner.temp }}/gecko-b-out/worker-b-environment.json
+            ${{ runner.temp }}/gecko-b-out/build-result.json
+            ${{ runner.temp }}/gecko-b-out/build.log
+          if-no-files-found: error
+          retention-days: 30
