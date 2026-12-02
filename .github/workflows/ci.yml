@@ -38,6 +38,10 @@ jobs:
     name: Linux compatibility (${{ matrix.distribution }})
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
+    # Build under /tmp so security checks do not treat the runner's world-writable
+    # /__w checkout mount as a trusted Gecko host installation.
+    env:
+      DALINIRA_BUILD_DIR: /tmp/dalinira-ci-${{ github.run_id }}-${{ github.run_attempt }}
     strategy:
       fail-fast: false
       matrix:
@@ -94,10 +98,10 @@ jobs:
       - name: Configure
         # Gecko only. No Gecko runtime on the runner: the engine-free tests
         # run, and tests that start the real engine are excluded below.
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDALINIRA_PHASE22D_TEST_TIMEOUT=${{ matrix.package_family == 'pacman' && '180' || '120' }}
+        run: cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDALINIRA_PHASE22D_TEST_TIMEOUT=${{ matrix.package_family == 'pacman' && '180' || '120' }}
 
       - name: Build
-        run: cmake --build build --parallel 2
+        run: cmake --build "$DALINIRA_BUILD_DIR" --parallel 2
 
       - name: Setup system for tests
         shell: bash
@@ -140,7 +144,7 @@ jobs:
         run: |
           # Verify D-Bus one more time
           ls -la /run/dbus/system_bus_socket || echo "Warning: D-Bus socket not found"
-          ctest --test-dir build --output-on-failure -LE 'gui|live' \
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -LE 'gui|live' \
             -E 'real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|newtab-security' \
             --timeout ${{ matrix.package_family == 'pacman' && '180' || '120' }}
 
