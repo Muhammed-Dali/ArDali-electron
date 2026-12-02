@@ -1,5 +1,7 @@
 #include "find_bar_widget.h"
 
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QPainterPath>
