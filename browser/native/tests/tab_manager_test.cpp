@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 
 #include "engine/engine_view.h"
+#include "desktop_tabs/tab_lifecycle_adapter.h"
 
 #include <iostream>
 
