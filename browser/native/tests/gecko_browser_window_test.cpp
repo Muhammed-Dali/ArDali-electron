@@ -5255,9 +5255,9 @@ int runWebAppPrompt(BrowserProfileService &profile, GeckoSession *session, const
     return windows;
   };
   const auto hostPid = session->hostPid();
-  browser.saveSessionNow();
-  const auto saved = store.load(QStringLiteral("gecko"));
   const int tabCount = browser.tabCount();
+  const auto sourceTabId = browser.tabInfo(regularTab).id;
+  const auto remainingTabId = browser.tabInfo(secondTab).id;
   popup = prompt();
   CHECK(label(popup, QStringLiteral("webAppTitle")) == I18n::text(QStringLiteral("webapp.open_title")) &&
         !popup->findChild<QPushButton *>(QStringLiteral("webAppLearnMore")));
@@ -5266,20 +5266,38 @@ int runWebAppPrompt(BrowserProfileService &profile, GeckoSession *session, const
         confirm(popup)->text() == QStringLiteral("Open"));
   language.setLanguagePreference(QStringLiteral("tr"));
   confirm(popup)->click();
-  CHECK(waitUntil([&] { return !popup && appWindows().size() == 1 && appWindows().first()->currentTabUrl() == start; }));
+  CHECK(waitUntil([&] {
+    return !popup && appWindows().size() == 1 && appWindows().first()->currentTabUrl() == start &&
+        browser.findIndexByTabId(sourceTabId) < 0;
+  }));
+  CHECK(browser.tabCount() == tabCount - 1 && session->hostPid() == hostPid);
   QPointer<BrowserWindow> appWindow = appWindows().first();
+  const int remainingIndex = browser.findIndexByTabId(remainingTabId);
+  CHECK(remainingIndex >= 0);
+  browser.switchTab(remainingIndex);
+  browser.navigateCurrentTab(start);
+  CHECK(waitUntil([&] { return browser.currentTabUrl() == start && openState(); }));
   appWindow->showMinimized();
   popup = prompt();
   confirm(popup)->click();
   CHECK(waitUntil([&] { return !popup && appWindows() == QList<BrowserWindow *>{appWindow} && !appWindow->isMinimized(); }));
+  CHECK(browser.tabCount() == tabCount - 1 && browser.findIndexByTabId(remainingTabId) >= 0);
+  browser.saveSessionNow();
+  const auto saved = store.load(QStringLiteral("gecko"));
+  CHECK(!saved.isEmpty());
   appWindow->close();
   CHECK(waitUntil([&] { return !appWindow; }));
-  CHECK(session->hostPid() == hostPid && browser.tabCount() == tabCount);
+  CHECK(session->hostPid() == hostPid && browser.tabCount() == tabCount - 1 &&
+        browser.findIndexByTabId(remainingTabId) >= 0);
   const auto after = store.load(QStringLiteral("gecko"));
   CHECK(saved.size() == after.size());
   for (qsizetype i = 0; i < saved.size(); ++i)
     CHECK(saved[i].url == after[i].url && saved[i].active == after[i].active);
 
+  // Keep a second browser tab for the remaining multi-tab reopen scenarios.
+  CHECK(browser.addNewTab(other) >= 0);
+  CHECK(browser.tabCount() == tabCount);
+  browser.switchTab(browser.findIndexByTabId(remainingTabId));
   BrowserWindow removalWindow(services);
   removalWindow.show();
   removalWindow.showSettings(SettingsPage::Category::WebApps);
@@ -6189,7 +6207,11 @@ int main(int argc, char *argv[]) {
       item.active = index == 1;
       saved.append(item);
     }
-    CHECK(startupStore.saveSavedTabs(saved));
+    QString saveError;
+    if (!startupStore.saveSavedTabs(saved, {}, &saveError)) {
+      std::cerr << "Failed to seed the startup session: " << saveError.toStdString() << std::endl;
+      CHECK(false);
+    }
     BrowserServices services;
     services.profileService = &profileService;
     services.tabManager = &startupTabs;

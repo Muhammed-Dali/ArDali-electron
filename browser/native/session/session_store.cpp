@@ -15,6 +15,14 @@
 #include <QSaveFile>
 
 #include <climits>
+#ifdef Q_OS_LINUX
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace {
 // The audio runtime harness serves its disposable fixture on this endpoint.
@@ -200,15 +208,53 @@ bool SessionStore::saveSavedTabs(const QVector<SavedTab> &tabs, const QString &e
 }
 
 bool SessionStore::writeTabs(const QString &targetPath, const QJsonArray &tabs, QString *error) {
-  QDir().mkpath(QFileInfo(targetPath).absolutePath());
-  QSaveFile file(targetPath);
-  if (!file.open(QIODevice::WriteOnly)) {
-    if (error) *error = QStringLiteral("Cannot write session file");
+  const QFileInfo target(targetPath);
+  if (!QDir().mkpath(target.absolutePath())) {
+    if (error) *error = QStringLiteral("Cannot create session directory");
     return false;
   }
-  file.write(QJsonDocument(QJsonObject{{"version", 1}, {"tabs", tabs}}).toJson(QJsonDocument::Compact));
-  if (!file.commit()) {
-    if (error) *error = QStringLiteral("Cannot commit session file");
+  const QByteArray data = QJsonDocument(QJsonObject{{"version", 1}, {"tabs", tabs}})
+                              .toJson(QJsonDocument::Compact);
+#ifdef Q_OS_LINUX
+  // A named, owner-only file can be committed atomically even when a sandbox
+  // disallows publishing an unnamed temporary file through /proc/self/fd.
+  if (!target.isSymLink()) {
+    if (target.exists() && (!target.isFile() || !target.isWritable())) {
+      if (error) *error = QStringLiteral("Session file is not a writable regular file");
+      return false;
+    }
+    const QByteArray path = QFile::encodeName(target.absoluteFilePath());
+    QByteArray temporary = path + ".XXXXXX";
+    const int fd = ::mkostemp(temporary.data(), O_CLOEXEC);
+    if (fd < 0) {
+      if (error) *error = QStringLiteral("Cannot create temporary session file: %1")
+                              .arg(QString::fromLocal8Bit(std::strerror(errno)));
+      return false;
+    }
+    QFile output;
+    const bool written = output.open(fd, QIODevice::WriteOnly)
+        && output.write(data) == data.size() && output.flush();
+    const QString writeError = written ? QString{} : output.errorString();
+    const bool synced = written && ::fsync(fd) == 0;
+    const int syncError = synced ? 0 : errno;
+    output.close();
+    const bool closed = ::close(fd) == 0;
+    if (written && synced && closed && ::rename(temporary.constData(), path.constData()) == 0)
+      return true;
+    const int failure = synced ? errno : syncError;
+    ::unlink(temporary.constData());
+    if (error) *error = QStringLiteral("Cannot commit session file: %1").arg(
+        written ? QString::fromLocal8Bit(std::strerror(failure)) : writeError);
+    return false;
+  }
+#endif
+  QSaveFile file(targetPath);
+  if (!file.open(QIODevice::WriteOnly)) {
+    if (error) *error = QStringLiteral("Cannot write session file: %1").arg(file.errorString());
+    return false;
+  }
+  if (file.write(data) != data.size() || !file.commit()) {
+    if (error) *error = QStringLiteral("Cannot commit session file: %1").arg(file.errorString());
     return false;
   }
   QFile::setPermissions(targetPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
