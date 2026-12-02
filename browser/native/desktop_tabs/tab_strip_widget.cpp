@@ -825,6 +825,12 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
       painter.setBrush(appearance.activeFill);
       painter.drawPath(tabSurfacePath(r, height(), tabStyle_, true));
       painter.restore();
+
+      // Keep the selected tab identifiable on both themes, including when the
+      // active fill matches the surrounding toolbar surface.
+      const QColor activeAccent = tabsUseLightTheme() ? QColor(QStringLiteral("#1873d1"))
+                                                      : QColor(QStringLiteral("#8ab4f8"));
+      painter.fillRect(QRect(r.left() + 2, r.top() + 2, r.width() - 4, 2), activeAccent);
     }
 
     // Clip interior tab contents so text and icons stay strictly within the tab body during motion

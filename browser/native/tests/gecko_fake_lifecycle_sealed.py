@@ -14,6 +14,7 @@ from developer_picker_gui_supervisor import socket_directories
 def main():
     repo = Path(__file__).resolve().parents[3]
     binary, mode, evidence = Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]).resolve()
+    build_root = Path(os.environ.get("DALINIRA_BUILD_DIR", repo)).resolve()
     # These modes select makeFakeRuntime, never developmentPaths/real Gecko.
     allowed = {
         "dalinira-browser-gecko-window-test": {"--focus-handoff", "--startup-cancellation"},
@@ -21,8 +22,17 @@ def main():
         # single extra argument selects none of its special helper branches.
         "dalinira-browser-gecko-adapter-test": {"--fake-host-suite"},
     }
-    if not binary.is_relative_to(repo) or mode not in allowed.get(binary.name, set()):
+    in_checkout = binary.is_relative_to(repo)
+    in_build_root = binary.is_relative_to(build_root)
+    if not (in_checkout or in_build_root) or mode not in allowed.get(binary.name, set()):
         raise SystemExit("REFUSED: only reviewed engine-free fake-host test modes are allowed")
+    if in_build_root and not in_checkout:
+        root_stat = build_root.stat()
+        if root_stat.st_uid != os.geteuid() or root_stat.st_mode & 0o022:
+            raise SystemExit("REFUSED: external test build directory is not private to this user")
+        binary_in_sandbox = "/build/" + binary.relative_to(build_root).as_posix()
+    else:
+        binary_in_sandbox = str(binary)
     if not shutil.which("bwrap"):
         print("SKIP: bubblewrap is required for fake-host test isolation")
         return 77
@@ -35,6 +45,8 @@ def main():
     readonly = ["/usr", "/etc", "/sys", str(repo)]
     for path in readonly:
         args += ["--ro-bind", path, path]
+    if in_build_root and not in_checkout:
+        args += ["--dir", "/build", "--ro-bind", str(build_root), "/build"]
     args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
              "--tmpfs", "/var", "--dir", "/var/tmp", "--symlink", "../run", "/var/run",
              "--bind", str(evidence), "/evidence"]
@@ -45,7 +57,7 @@ def main():
              "--setenv", "QT_QPA_PLATFORM", "offscreen", "--setenv", "NO_AT_BRIDGE", "1",
              "--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:", "--chdir", "/evidence", "--",
              "/bin/sh", "-ec", 'test ! -e /dev/dri; mkdir -m 700 /tmp/home /tmp/runtime; exec "$1" "$2"',
-             "sh", str(binary), mode]
+             "sh", binary_in_sandbox, mode]
     print("SEALED: fake host only; offscreen Qt; private PID/network/mount; no display/GPU/real-Gecko opt-in", flush=True)
     try:
         result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)

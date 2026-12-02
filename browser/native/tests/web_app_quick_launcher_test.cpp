@@ -242,12 +242,15 @@ void testFanLayout() {
   auto *next = host.findChild<QAbstractButton *>(QStringLiteral("webAppQuickLauncherNext"));
   CHECK(previous && next);
   if (!previous || !next) return;
-  CHECK(previous->isVisible() && !previous->isEnabled());
+  CHECK(previous->isVisible() && previous->isEnabled());
   CHECK(next->isVisible() && next->isEnabled());
   click(next);
   wait(250);
-  checkVisible({QStringLiteral("5"), QStringLiteral("6"), QStringLiteral("7")});
-  CHECK(previous->isEnabled() && !next->isEnabled());
+  // The fan is a circular carousel: paging advances by one item, and both
+  // directions remain available at either end.
+  checkVisible({QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3"), QStringLiteral("4"),
+                QStringLiteral("5")});
+  CHECK(previous->isEnabled() && next->isEnabled());
   QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
   QApplication::sendEvent(previous, &enter);
   wait(250);

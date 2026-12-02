@@ -58,10 +58,30 @@ class ThemedIconEngine final : public QIconEngine {
     return {{16, 16}, {18, 18}, {20, 20}, {24, 24}, {32, 32}, {36, 36}, {48, 48}, {64, 64}};
   }
   QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override {
-    return scaledPixmap(size, mode, state, 1.0);
+    return renderPixmap(size, mode, state, 1.0, true);
   }
   QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State, qreal scale) override {
-    const int side = std::max(1, static_cast<int>(std::lround(std::min(size.width(), size.height()) * scale)));
+    // Qt < 6.8 passes a device-pixel-sized QSize here; 6.8+ passes the
+    // device-independent size. Normalize that API difference before rendering.
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
+    constexpr bool sizeIsPhysical = true;
+#else
+    constexpr bool sizeIsPhysical = false;
+#endif
+    return renderPixmap(size, mode, QIcon::Off, scale, sizeIsPhysical);
+  }
+  void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
+    const qreal scale = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
+    const int side = std::min(rect.width(), rect.height());
+    const QPixmap pm = renderPixmap(QSize(side, side), mode, state, scale, false);
+    painter->drawPixmap(QRect(rect.x() + (rect.width() - side) / 2, rect.y() + (rect.height() - side) / 2, side, side), pm);
+  }
+
+ private:
+  QPixmap renderPixmap(const QSize &size, QIcon::Mode mode, QIcon::State, qreal scale,
+                       bool sizeIsPhysical) {
+    const qreal outputScale = sizeIsPhysical ? 1.0 : scale;
+    const int side = std::max(1, static_cast<int>(std::lround(std::min(size.width(), size.height()) * outputScale)));
     const IconColors &colors = lightApplicationTheme() ? light_ : dark_;
     QColor selectedColor = colors.active;
     if (qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
@@ -80,14 +100,6 @@ class ThemedIconEngine final : public QIconEngine {
     result.setDevicePixelRatio(scale);
     return result;
   }
-  void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
-    const qreal scale = painter->device() ? painter->device()->devicePixelRatioF() : 1.0;
-    const int side = std::min(rect.width(), rect.height());
-    const QPixmap pm = scaledPixmap(QSize(side, side), mode, state, scale);
-    painter->drawPixmap(QRect(rect.x() + (rect.width() - side) / 2, rect.y() + (rect.height() - side) / 2, side, side), pm);
-  }
-
- private:
   QString key_;
   Renderer renderer_;
   IconColors dark_, light_;

@@ -122,13 +122,19 @@ void checkManagement() {
 
   // Unlink the valid launcher, then fail on the read-only app directory.
   // The record stays visible so one retry can finish.
-  const auto originalPermissions = QFileInfo(appDir.path()).permissions();
-  CHECK(QFile::setPermissions(appDir.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
-  CHECK(!installer.uninstall(*youtubeApp) && !QFileInfo::exists(launcher) &&
-        QFileInfo::exists(image) && installer.find(youtubeApp->id));
-  CHECK(QFile::setPermissions(appDir.path(), originalPermissions));
-  CHECK(QFile::remove(image));  // a retry also accepts a missing icon
-  CHECK(installer.uninstall(*youtubeApp) && !QFileInfo::exists(record));
+  if (::geteuid() != 0) {
+    const auto originalPermissions = QFileInfo(appDir.path()).permissions();
+    CHECK(QFile::setPermissions(appDir.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    CHECK(!installer.uninstall(*youtubeApp) && !QFileInfo::exists(launcher) &&
+          QFileInfo::exists(image) && installer.find(youtubeApp->id));
+    CHECK(QFile::setPermissions(appDir.path(), originalPermissions));
+    CHECK(QFile::remove(image));  // a retry also accepts a missing icon
+    CHECK(installer.uninstall(*youtubeApp) && !QFileInfo::exists(record));
+  } else {
+    // Root can unlink files despite mode 0500, so the non-root retry scenario
+    // cannot be meaningfully exercised in the CI container.
+    CHECK(installer.uninstall(*youtubeApp));
+  }
   CHECK(read(extra) == QLatin1String("keep") && installer.installedApps().size() == 1);
   CHECK(installer.find(githubApp->id) && QFileInfo::exists(installer.iconPath(githubApp->id)) &&
         QFileInfo::exists(installer.desktopFilePath(githubApp->id)));

@@ -19,6 +19,8 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -53,6 +55,25 @@ ProcStat readStat(qint64 pid) {
   result.valid = true;
   return result;
 }
+
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+// Qt before 6.6 does not expose QProcess::CloseFileDescriptors. Preserve the
+// launcher's internal exec handshake descriptors, but mark every descriptor
+// in the child CLOEXEC so none survive into Gecko after exec.
+void markChildDescriptorsCloseOnExec() {
+  DIR *directory = ::opendir("/proc/self/fd");
+  if (!directory) return;
+  const int directoryFd = ::dirfd(directory);
+  while (const dirent *entry = ::readdir(directory)) {
+    char *end = nullptr;
+    const long descriptor = std::strtol(entry->d_name, &end, 10);
+    if (!end || *end != '\0' || descriptor < 3 || descriptor == directoryFd) continue;
+    const int flags = ::fcntl(static_cast<int>(descriptor), F_GETFD);
+    if (flags >= 0) ::fcntl(static_cast<int>(descriptor), F_SETFD, flags | FD_CLOEXEC);
+  }
+  ::closedir(directory);
+}
+#endif
 
 bool stillSameProcess(const GeckoHostProcess::ProcessId &id) {
   const ProcStat stat = readStat(id.pid);
@@ -782,6 +803,9 @@ bool GeckoHostProcess::start(const Config &requested, QString *error) {
   // before prctl ran. No core files (a Gecko core dump costs gigabytes).
   const pid_t parent = ::getpid();
   process_.setChildProcessModifier([parent] {
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+    markChildDescriptorsCloseOnExec();
+#endif
     ::prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (::getppid() != parent) ::_exit(127);
     const rlimit noCore{0, 0};
