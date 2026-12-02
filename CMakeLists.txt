@@ -3072,7 +3072,8 @@ endif()
 # and removed afterwards. The cleanup fixture also checks that the user's real
 # DaliNira data did not change; a canary and a coverage test keep it that way.
 # This must stay the last block: it applies to every test added above.
-set(DALINIRA_TEST_ISOLATION_ROOT ${CMAKE_BINARY_DIR}/test-isolation)
+set(DALINIRA_TEST_ISOLATION_ROOT "${CMAKE_BINARY_DIR}/test-isolation" CACHE PATH
+  "Private HOME directories used by DaliNira test isolation fixtures")
 set(DALINIRA_TEST_ISOLATION ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_isolation.py)
 add_test(NAME test-isolation-setup
   COMMAND ${DALINIRA_TEST_ISOLATION} setup ${DALINIRA_TEST_ISOLATION_ROOT} ${CMAKE_BINARY_DIR}/test-isolation-tests.txt)

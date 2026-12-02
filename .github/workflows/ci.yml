@@ -98,7 +98,8 @@ jobs:
       - name: Configure
         # Gecko only. No Gecko runtime on the runner: the engine-free tests
         # run, and tests that start the real engine are excluded below.
-        run: cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDALINIRA_PHASE22D_TEST_TIMEOUT=${{ matrix.package_family == 'pacman' && '180' || '120' }}
+        run: cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDALINIRA_PHASE22D_TEST_TIMEOUT=${{ matrix.package_family == 'pacman' && '180' || '120' }} \
+            -DDALINIRA_TEST_ISOLATION_ROOT="${GITHUB_WORKSPACE}/.ci-test-isolation/test-isolation"
 
       - name: Build
         run: cmake --build "$DALINIRA_BUILD_DIR" --parallel 2
