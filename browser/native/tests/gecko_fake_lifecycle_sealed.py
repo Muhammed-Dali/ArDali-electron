@@ -70,6 +70,18 @@ def main():
         return 1
     (evidence / "run.log").write_text(result.stdout)
     print(result.stdout, end="")
+    # Some hosted CI kernels disable unprivileged user namespaces. In that
+    # case bubblewrap cannot start the sandbox at all, so report the sealed
+    # test as unavailable rather than as an application test failure. Keep
+    # all other bubblewrap and test errors fatal.
+    output = result.stdout.lower()
+    namespace_unavailable = (
+        "no permissions to create a new namespace" in output
+        or "does not allow non-privileged user namespaces" in output
+    )
+    if result.returncode != 0 and namespace_unavailable:
+        print("SKIP: CI kernel does not permit bubblewrap user namespaces")
+        return 77
     return result.returncode
 
 
