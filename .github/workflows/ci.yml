@@ -114,7 +114,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
+            build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 zstd \
             libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
             qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
             qt6-declarative-dev libglib2.0-dev dbus
@@ -124,7 +124,7 @@ jobs:
         shell: bash
         run: |
           dnf install -y \
-            bubblewrap cmake ffmpeg-free gcc-c++ git ninja-build nodejs python3 \
+            bubblewrap cmake ffmpeg-free gcc-c++ git ninja-build nodejs python3 zstd \
             sqlite-devel openssl-devel libpsl-devel libxcb-devel pkgconf-pkg-config \
             qt6-qtbase-devel qt6-qtimageformats qt6-qtsvg-devel \
             qt6-qtdeclarative-devel glib2-devel dbus
@@ -134,7 +134,7 @@ jobs:
         shell: bash
         run: |
           pacman -Syu --noconfirm --needed \
-            bubblewrap cmake ffmpeg git ninja nodejs python sqlite openssl libpsl libxcb pkgconf \
+            bubblewrap cmake ffmpeg git ninja nodejs python zstd sqlite openssl libpsl libxcb pkgconf \
             qt6-base qt6-declarative qt6-imageformats qt6-svg qt6-wayland wayland-protocols libxkbcommon \
             glib2 libsecret dbus
 

@@ -517,6 +517,10 @@ def print_desktop_timeline(path):
     """Operator-side: every top-level that became visible in a timeline the
     passive observer wrote on the real desktop (no Gecko is started here)."""
     events = load_jsonl(path)
+    capture = events[0] if events else {}
+    if capture.get("ev") != "start" or capture.get("passive") is not True or capture.get("redacted") is not True:
+        print("desktop timeline requires a passive, redacted capture")
+        return 3
     eps, _info, selfpid = episodes(events)
     start = events[0]["t"] if events else 0
     if not _info or any(e.get("ev") == "warning" and e.get("noOwnWindows") for e in events):
@@ -538,8 +542,9 @@ def print_desktop_timeline(path):
         c, f = ep["content"], ep["frame"]
         if ep["ms"] <= 0 or c["pid"] == selfpid:
             continue
+        title = "DNG-HOST" if c["name"] == "DNG-HOST" else "<redacted>"
         print(f"+{ep['start'] - start:6d} ms visible {ep['ms']:6d} ms: window {c['window']} pid {c['pid']} ({c['comm']}) "
-              f"name={c['name']!r} class={c['class']!r} or={c['or']} geometry={c['geometry']} "
+              f"name={title!r} class={c['class']!r} or={c['or']} geometry={c['geometry']} "
               f"top-level {f['window']} ({f['comm']}) {f['geometry']}{' (still open)' if ep.get('open') else ''}")
     return 0
 
@@ -558,14 +563,14 @@ def check_observer(evidence):
     problems = []
     raw = (evidence / "observer-redacted.jsonl").read_text()
     events = load_jsonl(evidence / "observer-redacted.jsonl")
-    for secret in ("Private Page Title 42", "tagsecret-77", "Mail Draft Secret 9", "MailClass", "xdg-open-like"):
-        if secret in raw:
-            problems.append("leaked " + secret)
+    fixture_markers = ("Private Page Title 42", "tagsecret-77", "Mail Draft Secret 9", "MailClass", "xdg-open-like")
+    if any(marker in raw for marker in fixture_markers):
+        problems.append("a synthetic fixture marker was present in the redacted capture")
     other = fixtures[("redacted", "MailClass")]
     for e in events:
         for key, value in e.items():
             if key not in ("t", "m", "xtime") and value == other:
-                problems.append(f"other pid in {key}")
+                problems.append("another application's PID was present in the redacted capture")
             if key in ("x", "y", "wd", "h") and isinstance(e.get("w"), str):
                 problems.append("geometry of another application's window")
     infos = [e for e in events if e["ev"] == "info"]
@@ -592,11 +597,17 @@ def check_observer(evidence):
     expected = {"existing": "3 0", "symlink": "3 absent", "fresh": "0 600", "passive-no-app": "2", "passive-no-runtime": "2"}
     for key, value in expected.items():
         if checks.get(key) != value:
-            problems.append(f"file rule {key}: {checks.get(key)!r}, expected {value!r}")
+            problems.append(f"file rule failed: {key}")
     desktop = subprocess.run([sys.executable, "-I", __file__, "--desktop-timeline", str(evidence / "observer-wrongapp.jsonl")],
                              capture_output=True, text=True)
     if "no DaliNira window observed" not in desktop.stdout or desktop.returncode == 0:
         problems.append("analysis of a run without DaliNira windows did not say it is not evidence")
+    desktop_control = subprocess.run(
+        [sys.executable, "-I", __file__, "--desktop-timeline", str(evidence / "observer-control.jsonl")],
+        capture_output=True, text=True)
+    if desktop_control.returncode != 3 or "requires a passive, redacted capture" not in desktop_control.stdout or \
+            any(marker in desktop_control.stdout + desktop_control.stderr for marker in fixture_markers):
+        problems.append("desktop summary did not reject the unredacted control capture safely")
     if problems:
         print("FAIL observer redaction: " + "; ".join(problems))
         return 1

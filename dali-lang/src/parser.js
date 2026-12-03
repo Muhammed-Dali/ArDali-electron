@@ -192,7 +192,25 @@ function stripLineComments(source) {
 
 function looksLikeV2Dali(source) {
   const src = stripLineComments(source);
-  return /\bengine\s*\{[\s\S]*?\binput\s*:/i.test(src) || /\bband\s*\(\s*[^)]+\s*\)\s*=/i.test(src);
+  let seenEngine = false;
+  let seenBand = false;
+  // Scan marker tokens once. An engine opener stays eligible until input:
+  // appears, while a band opener is eligible only up to the next ')'.
+  for (const match of src.matchAll(/\b(?:engine|input|band)\b|\)/gi)) {
+    const marker = match[0].toLowerCase();
+    const next = skipWs(src, match.index + match[0].length);
+    if (marker === 'engine' && src[next] === '{') {
+      seenEngine = true;
+    } else if (marker === 'input' && seenEngine && src[next] === ':') {
+      return true;
+    } else if (marker === 'band' && src[next] === '(' && src[next + 1] !== ')') {
+      seenBand = true;
+    } else if (marker === ')') {
+      if (seenBand && src[next] === '=') return true;
+      seenBand = false;
+    }
+  }
+  return false;
 }
 
 function skipWs(source, i) {

@@ -5,7 +5,78 @@ No arbitrary eval/test API is added to the production host. The copied app's
 approved fixed script contains negative CSP probes; its actor is augmented only
 with a fixed test collector to exercise actual native sender rejection.
 """
-import base64,hashlib,json,os,pathlib,re,resource,shutil,subprocess,sys,tempfile,zipfile
+import base64,hashlib,json,os,pathlib,resource,shutil,subprocess,sys,tempfile,zipfile
+from html.parser import HTMLParser
+
+
+class FixtureDocument(HTMLParser):
+    """Locate the inline script and CSP meta tag in the packaged fixture."""
+
+    def __init__(self, document):
+        super().__init__(convert_charrefs=False)
+        self.line_offsets = [0]
+        self.line_offsets.extend(i + 1 for i, char in enumerate(document) if char == '\n')
+        self.script_start = None
+        self.script_end = None
+        self.csp = None
+        self.feed(document)
+        self.close()
+        if self.script_end is None or self.csp is None:
+            raise ValueError('expected one complete inline script and one CSP meta tag')
+
+    def current_offset(self):
+        line, column = self.getpos()
+        return self.line_offsets[line - 1] + column
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'script':
+            if self.script_start is not None or attrs:
+                raise ValueError('expected exactly one script with no attributes')
+            self.script_start = self.current_offset() + len(self.get_starttag_text())
+        elif tag == 'meta' and any(
+            name == 'http-equiv' and value and value.lower() == 'content-security-policy'
+            for name, value in attrs
+        ):
+            contents = [value for name, value in attrs if name == 'content']
+            if self.csp is not None or len(contents) != 1 or not contents[0]:
+                raise ValueError('expected exactly one CSP policy')
+            self.csp = self.current_offset(), self.get_starttag_text(), contents[0]
+
+    def handle_endtag(self, tag):
+        if tag == 'script':
+            if self.script_start is None or self.script_end is not None:
+                raise ValueError('unexpected script end tag')
+            self.script_end = self.current_offset()
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == 'script':
+            raise ValueError('expected an inline script body')
+        self.handle_starttag(tag, attrs)
+
+
+def script_hash(script):
+    return "'sha256-" + base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode('ascii') + "'"
+
+
+def instrument_document(document, probe):
+    fixture = FixtureDocument(document)
+    start, end = fixture.script_start, fixture.script_end
+    script = document[start:end]
+    old_hash = script_hash(script)
+    meta_start, meta_tag, policy = fixture.csp
+    directives = [directive.split() for directive in policy.split(';')]
+    script_sources = [tokens[1:] for tokens in directives if tokens and tokens[0].lower() == 'script-src']
+    if script_sources != [[old_hash]] or meta_tag.count(old_hash) != 1:
+        raise ValueError('packaged CSP does not authorize exactly the original inline script')
+
+    combined = script + probe
+    edits = [
+        (start, end, combined),
+        (meta_start, meta_start + len(meta_tag), meta_tag.replace(old_hash, script_hash(combined))),
+    ]
+    for start, end, replacement in sorted(edits, reverse=True):
+        document = document[:start] + replacement + document[end:]
+    return document
 
 def prepare(source, app):
     """Instrument a new private host-app copy; never starts Gecko or changes GRE."""
@@ -13,7 +84,6 @@ def prepare(source, app):
     with zipfile.ZipFile(app/'omni.ja') as archive:entries={n:archive.read(n) for n in archive.namelist()}
     module='chrome/content/NewTabDocument.sys.mjs'
     doc=json.loads(entries[module].decode().split('=',1)[1].strip().rstrip(';'))
-    script=re.search(r'<script>(.*)</script>',doc,re.S).group(1)
     probe=r'''
     document.addEventListener('DngNewTabState',function probe(){
      if(document.getElementById('dng-security-fixture'))return;
@@ -37,9 +107,7 @@ def prepare(source, app):
      },30);
     });
     '''
-    combined=script+probe
-    new_hash=base64.b64encode(hashlib.sha256(combined.encode()).digest()).decode()
-    doc=doc.replace(script,combined).replace(re.search(r"sha256-([^']+)",doc).group(1),new_hash)
+    doc = instrument_document(doc, probe)
     entries[module]=('export const NEW_TAB_DOCUMENT='+json.dumps(doc)+';\n').encode()
     child='chrome/content/DaliNiraNewTabChild.sys.mjs'
     text=entries[child].decode();text=text.replace("if(msg.name==='NewTab:Availability')", "if(msg.name==='NewTab:FixturePresented')return this.sendQuery('NewTab:Presented',{instance:this.instance});\n  if(msg.name==='NewTab:FixtureAttempt')return this.sendQuery('NewTab:Action',msg.data);\n  if(msg.name==='NewTab:Availability')")

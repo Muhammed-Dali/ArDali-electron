@@ -48,8 +48,15 @@ set(CPACK_RPM_PACKAGE_GROUP "Applications/Internet")
 set(CPACK_RPM_PACKAGE_ARCHITECTURE "x86_64")
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)
-# The dedicated Gecko libraries are private to DaliNira.
+# The dedicated Gecko libraries under /usr/lib/dalinira-browser/gecko/ are
+# private to DaliNira: do not export global RPM Provides for them, and filter
+# ONLY those exact bundled private Gecko libraries out of auto-generated
+# Requires while keeping full AUTOREQ for all system libraries (GTK3, Qt6,
+# Wayland, X11, XCB, EGL, OpenGL, OpenSSL, SQLite, ALSA, DBus, etc.).
+# POSIX ERE character classes avoid backslash unescaping in CPackConfig.cmake.
 set(CPACK_RPM_PACKAGE_AUTOPROV OFF)
+set(CPACK_RPM_SPEC_MORE_DEFINE
+    "%global __requires_exclude ^(libclearkey|libfreeblpriv3|libgkcodecs|liblgpllibs|libmozavcodec|libmozavutil|libmozgtk|libmozinference|libmozsandbox|libmozsqlite3|libmozwayland|libnspr4|libnss3|libnssutil3|libplc4|libplds4|libsmime3|libsoftokn3|libssl3|libxul)[.]so([(][^)]*[)])?[(]64bit[)]$")
 set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtimageformats, qt6-qtwayland, xcb-util-cursor, libglvnd-egl, libglvnd-glx, /usr/bin/ffmpeg, /usr/bin/bwrap")
 set(CPACK_RPM_PACKAGE_RECOMMENDS "pulseaudio-libs")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION

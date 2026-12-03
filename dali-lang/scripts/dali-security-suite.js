@@ -15,6 +15,20 @@ const cases = [
     shouldPass: true
   },
   {
+    label: 'long-incomplete-engine-marker',
+    args: [],
+    shouldPass: false,
+    diagnostic: 'Expected section keyword in preset',
+    source: 'preset "' + 'engine { '.repeat(16000) + '" {'
+  },
+  {
+    label: 'long-incomplete-band-marker',
+    args: [],
+    shouldPass: false,
+    diagnostic: 'Expected section keyword in preset',
+    source: 'preset "band (' + ' '.repeat(160000) + '" {'
+  },
+  {
     label: 'malicious-unknown-effect',
     args: ['--strict'],
     shouldPass: false,
@@ -205,14 +219,16 @@ function runCase(testCase) {
   const proc = spawnSync(
     process.execPath,
     [cli, inputFile, outFile, ...testCase.args],
-    { encoding: 'utf8' }
+    { encoding: 'utf8', timeout: 10000 }
   );
-  const ok = proc.status === 0;
-  const pass = testCase.shouldPass ? ok : !ok;
+  const expectedExit = testCase.shouldPass ? 0 : 1;
+  const pass = !proc.error && proc.status === expectedExit &&
+    (!testCase.diagnostic || proc.stderr.includes(testCase.diagnostic));
   const state = pass ? 'PASS' : 'FAIL';
   const expected = testCase.shouldPass ? 'success' : 'failure';
   console.log(`[${state}] ${testCase.label} expected=${expected} exit=${proc.status}`);
   if (!pass) {
+    if (proc.error) console.error(proc.error.message);
     if (proc.stdout) console.log(proc.stdout.trim());
     if (proc.stderr) console.error(proc.stderr.trim());
   }
