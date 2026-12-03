@@ -1,11 +1,12 @@
 {
-  "buildId": "build-b-063c28e72d8ce1f6",
-  "buildTimeUtc": "2026-11-10T23:30:38Z",
-  "builderId": "local-b",
-  "environmentId": "0f61a6c4ca1dc08e636c2ddedee151625e21202948b7b521b4f7d07e03457558",
-  "recipeSha256": "719787b8f2bb4e5b260f4b54d399cb669243f3bcfc28aceb362d642a819b790b",
-  "runtimeTreeSha256": "60ce0b90e9fbdcfe1428795a30495b0d8db31b10e5c2710c60124ec55f741bdf",
+  "buildId": "build-b-cc2ab128c391151d",
+  "buildTimeUtc": "2026-12-03T02:28:49Z",
+  "builderId": "github-actions-ubuntu-24.04-run-47004266931-attempt-1",
+  "environmentId": "gha-47004266931-1-3499365e03c6c36a986c647e496a9a2ec7c46f75",
+  "recipeSha256": "1736b95a3e229bbcd27a2041d69922bdc6c27e3bf0f292c1b7381b717e135967",
+  "runtimeTreeSha256": "73a076a89e08a70ec4986a31ca8fdbc7bbe88dd76ca27568c47c922ca62bee78",
   "sourceArchiveSha256": "7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0",
   "sourceRevision": "a9effd9e521653405f0ffd311e8edf90bde92237",
-  "toolchainSha256": "e142c5786f7805fbcc2bcfff5ba33b40dc4a00ec237c29e6190e0dca1d1a75fc"
+  "toolchainSha256": "46929fd5682693325e6da602042c6ec5e90bb758c099dd3c023ab917dbf87793",
+  "workerEnvironmentSha256": "afd017e649d3cad83967c92975da93a10a70ad9b678edd9b399391d06399bf13"
 }

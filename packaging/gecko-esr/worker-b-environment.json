@@ -1,0 +1,32 @@
+{
+  "builderId": "github-actions-ubuntu-24.04-run-47004266931-attempt-1",
+  "ci": {
+    "commitSha": "3499365e03c6c36a986c647e496a9a2ec7c46f75",
+    "repository": "Muhammed-Dali/DaliNira-Browser",
+    "runAttempt": "1",
+    "runId": "47004266931",
+    "runnerArch": "X64",
+    "runnerName": "GitHub Actions 1000002727",
+    "runnerOs": "Linux",
+    "workflow": "Gecko ESR Independent Build B"
+  },
+  "environmentId": "gha-47004266931-1-3499365e03c6c36a986c647e496a9a2ec7c46f75",
+  "host": {
+    "kernel": "7.0.0-1020-azure",
+    "kernelVersion": "#21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026",
+    "machine": "x86_64",
+    "osRelease": {
+      "ID": "ubuntu",
+      "PRETTY_NAME": "Ubuntu 24.04.5 LTS",
+      "VERSION_CODENAME": "noble",
+      "VERSION_ID": "24.04"
+    }
+  },
+  "isolation": {
+    "builderRootfsSha256": "99765392b7a2f13de05bd2f37483745db5c9727ced269cd789f3375a243476f7",
+    "runtime": "bwrap-unshare-net"
+  },
+  "label": "b",
+  "recordedAtUtc": "2026-12-03T00:35:06Z",
+  "schema": 1
+}

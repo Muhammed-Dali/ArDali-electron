@@ -1,0 +1,20 @@
+{
+  "builderId": "local-cachyos-i5-9300h",
+  "environmentId": "local-97a43360-20261203T0140Z",
+  "host": {
+    "kernel": "7.3.6-3-cachyos",
+    "kernelVersion": "#1 SMP PREEMPT_DYNAMIC Fri, 27 Nov 2026 07:43:35 +0000",
+    "machine": "x86_64",
+    "osRelease": {
+      "ID": "cachyos",
+      "PRETTY_NAME": "CachyOS"
+    }
+  },
+  "isolation": {
+    "builderRootfsSha256": "99765392b7a2f13de05bd2f37483745db5c9727ced269cd789f3375a243476f7",
+    "runtime": "bwrap-unshare-net"
+  },
+  "label": "a",
+  "recordedAtUtc": "2026-12-02T22:41:50Z",
+  "schema": 1
+}

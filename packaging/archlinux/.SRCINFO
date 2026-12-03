@@ -69,6 +69,6 @@ pkgbase = dalinira-browser
 	source = dalinira-browser-9.0.0.tar.gz::https://github.com/Muhammed-Dali/DaliNira-Browser/archive/refs/tags/v9.0.0.tar.gz
 	source = dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst
 	sha256sums = SKIP
-	sha256sums = 8ad7c50c3dfe7f8c5fec1523132ab3cea0cd04ed4d6d82dca95f5699e321cdef
+	sha256sums = 9d369344825f670eec8762e410c0746a228f06c25cc2794c8b0d0b4ba39f95c2
 
 pkgname = dalinira-browser

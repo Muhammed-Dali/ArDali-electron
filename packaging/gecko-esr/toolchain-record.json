@@ -1,117 +1,119 @@
 {
+  "builderRootfsSha256": "99765392b7a2f13de05bd2f37483745db5c9727ced269cd789f3375a243476f7",
+  "dpkg": {
+    "libasound2-dev": "libasound2-dev 1.2.8-1+b1 amd64",
+    "libc6": "libc6 2.36-9+deb12u14 amd64",
+    "libc6-dev": "libc6-dev 2.36-9+deb12u14 amd64",
+    "libdbus-1-dev": "libdbus-1-dev 1.14.10-1~deb12u1 amd64",
+    "libfontconfig1-dev": "libfontconfig1-dev 2.14.1-4 amd64",
+    "libfreetype-dev": "libfreetype-dev 2.12.1+dfsg-5+deb12u4 amd64",
+    "libgtk-3-dev": "libgtk-3-dev 3.24.38-2~deb12u3 amd64",
+    "libstdc++-12-dev": "libstdc++-12-dev 12.2.0-14+deb12u1 amd64",
+    "libstdc++6": "libstdc++6 12.2.0-14+deb12u1 amd64",
+    "libwayland-dev": "libwayland-dev 1.21.0-1 amd64",
+    "libx11-dev": "libx11-dev 2:1.8.4-2+deb12u2 amd64",
+    "libxcb-shm0-dev": "libxcb-shm0-dev 1.15-1 amd64",
+    "make": "make 4.3-4.1 amd64",
+    "nasm": "nasm 2.16.01-1 amd64",
+    "ninja-build": "ninja-build 1.11.1-2~deb12u1 amd64",
+    "python3": "python3 3.11.2-1+b1 amd64",
+    "tar": "tar 1.34+dfsg-1.2+deb12u1 amd64",
+    "xz-utils": "xz-utils 5.4.1-1+deb12u2 amd64"
+  },
   "host": {
-    "kernel": "7.3.3-1-cachyos",
     "machine": "x86_64"
   },
   "libclang": {
-    "path": "/usr/lib/libclang.so.23.1.4",
-    "sha256": "396d8b6493065afff4dc0979947420e2890a1b69ed8d45edd5a4bb783e2186c1"
-  },
-  "pacman": {
-    "cbindgen": "cbindgen 0.29.4-1.1",
-    "clang": "clang 23.1.4-2",
-    "gcc-libs": "gcc-libs 16.2.1+r23+gd564253eb6c8-3",
-    "glibc": "glibc 2.44+r50+g1848099f063e-3",
-    "gtk3": "gtk3 1:3.24.52-2.1",
-    "libx11": "libx11 1.8.14-1.1",
-    "lld": "lld 23.1.4-2",
-    "llvm": "llvm 23.1.4-2",
-    "nasm": "nasm 3.02-1.1",
-    "nodejs": "nodejs 26.13.0-2",
-    "nspr": "nspr 4.40-1.1",
-    "nss": "nss 3.133-1.1",
-    "python": "python 3.14.9-2",
-    "rust": "rustup 1.29.2-1",
-    "wayland": "wayland 1.26.0-1.1"
+    "path": "/usr/lib/x86_64-linux-gnu/libclang-20.so.20",
+    "sha256": "a76819bd19d25d5bbbfaae82715335b491047212d9de052a8a9dccbdccf5273f"
   },
   "rustToolchain": {
     "channelManifestSha256": "3bd93d33248db8d373f1b7d53d344ee12ae2815c11653449ce5f227a0ec9d3cb",
-    "sysroot": "~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"
+    "sysroot": "/var/tmp/dalinira-gecko-release/rustup/toolchains/stable-x86_64-unknown-linux-gnu"
   },
   "tools": {
     "cargo": {
-      "path": "~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+      "path": "/var/tmp/dalinira-gecko-release/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
       "sha256": "e951141cc55a6cd7b9876d187bd30a3720e6086b99413af95e3b8de1cdd72f14",
       "version": "cargo 1.99.0 (5f94df478 2026-08-27)"
     },
     "cbindgen": {
       "path": "/usr/bin/cbindgen",
-      "sha256": "10bfeeb7b735e9eea594993c4486bf2875c3b44d2d896510090639d953374812",
+      "sha256": "68181b877bd70acf7ba03e40b6753d631a1147c61d45a513873b97e700dd717e",
       "version": "cbindgen 0.29.4"
     },
     "clang": {
-      "path": "/usr/bin/clang-23",
-      "sha256": "3e9abb628a5e7ecb195c7c85ae13c44f3059a7fff093915682ebde3b30d2036d",
-      "version": "clang version 23.1.4 | Target: x86_64-pc-linux-gnu"
+      "path": "/usr/lib/llvm-20/bin/clang",
+      "sha256": "7a23fc98a565f8628764a7b6a56584f7ab5ee9a0020e9ff50760da75d99e2454",
+      "version": "Debian clang version 20.1.8 (++20250708063551+0c9f909b7976-1~exp1~20250708183702.136) | Target: x86_64-pc-linux-gnu"
     },
     "clang++": {
-      "path": "/usr/bin/clang-23",
-      "sha256": "3e9abb628a5e7ecb195c7c85ae13c44f3059a7fff093915682ebde3b30d2036d",
-      "version": "clang version 23.1.4 | Target: x86_64-pc-linux-gnu"
+      "path": "/usr/lib/llvm-20/bin/clang",
+      "sha256": "7a23fc98a565f8628764a7b6a56584f7ab5ee9a0020e9ff50760da75d99e2454",
+      "version": "Debian clang version 20.1.8 (++20250708063551+0c9f909b7976-1~exp1~20250708183702.136) | Target: x86_64-pc-linux-gnu"
     },
     "ld.lld": {
-      "path": "/usr/bin/lld",
-      "sha256": "5435a48631a36ab2a61be1c55f7af5b93259e2e2b0f9445efd992d6297ab665a",
+      "path": "/usr/lib/llvm-20/bin/lld",
+      "sha256": "6d21fe0b070757dc0901a83e02d314d425d1298c7c49e7c7b8c61b9883db1789",
       "version": "lld is a generic driver. | Invoke ld.lld (Unix), ld64.lld (macOS), lld-link (Windows), wasm-ld (WebAssembly) instead"
     },
     "llvm-ar": {
-      "path": "/usr/bin/llvm-ar",
-      "sha256": "2829eceeee6a0df1f452731261e0d53be4e3f7c680aa7b9b0cbfe6cf416708d6",
-      "version": "LLVM (http://llvm.org/): | LLVM version 23.1.4"
+      "path": "/usr/lib/llvm-20/bin/llvm-ar",
+      "sha256": "e458f3e82630fae2c6e942b17d12466dfab80b2e94c669058092dcf96ec545d4",
+      "version": "Debian LLVM version 20.1.8 | Optimized build."
     },
     "llvm-strip": {
-      "path": "/usr/bin/llvm-objcopy",
-      "sha256": "8038eaf190aff8f4fe864326eceba41971ac5ab808ba8d4df70b777eaec2eb38",
-      "version": "llvm-objcopy, compatible with GNU objcopy | LLVM (http://llvm.org/):"
+      "path": "/usr/lib/llvm-20/bin/llvm-objcopy",
+      "sha256": "c15272a483f3fee777077adcc25bbbb540a647a4b067bce7c97bf138ec9c5ee0",
+      "version": "llvm-objcopy, compatible with GNU objcopy | Debian LLVM version 20.1.8"
     },
     "make": {
       "path": "/usr/bin/make",
-      "sha256": "6f36064c643168dbe57adddebc60c63702f7b5cdf23739705d23c87fe5e8dce3",
-      "version": "GNU Make 4.4.1 | Built for x86_64-pc-linux-gnu"
+      "sha256": "00b2c2071bf57aa52559a91bf8a4ddcd0fcfd4718da2f83100593a45896c1fec",
+      "version": "GNU Make 4.3 | Built for x86_64-pc-linux-gnu"
     },
     "nasm": {
       "path": "/usr/bin/nasm",
-      "sha256": "31edad69f05a3b3fb89c75ae70446c583aff71130faff5046b06beaf073268aa",
-      "version": "NASM version 3.02 compiled on Jun 30 2026"
+      "sha256": "09524fc8537260fed21b7d2f81115f5615d1ecc50be11ea92f30384845e57f76",
+      "version": "NASM version 2.16.01"
     },
     "ninja": {
       "path": "/usr/bin/ninja",
-      "sha256": "70c1a8640f9d8908b5789579b9f25eea22c1182552f00007d652f5880861ee1a",
-      "version": "1.13.2"
+      "sha256": "cb1f22b33e58fc69c47728e751b6ff6f5a1d78d60f46d734c02076dc90a78b19",
+      "version": "1.11.1"
     },
     "node": {
-      "path": "/usr/bin/node",
-      "sha256": "a2350e37d317296359e8468ab5e21cd42b2bf2a68084ee5c48039eda23504b52",
-      "version": "v26.13.0"
+      "path": "/usr/local/node/bin/node",
+      "sha256": "1abce2374a485bddae3c27b17a3e3143e2780232026e627c4fe74ddde3f380a1",
+      "version": "v22.14.0"
     },
     "python3": {
-      "path": "/usr/bin/python3.14",
-      "sha256": "9c61adf6f6882c8f00ca6023a8d6e0c35a51b80989ac1b3e8423f4c512bfcafc",
-      "version": "Python 3.14.9"
+      "path": "/usr/bin/python3.11",
+      "sha256": "9bee109da0dce17a7c9eeaca9f420cc6770a9fe143b9382d73bd22fe59b21a5f",
+      "version": "Python 3.11.2"
     },
     "rustc": {
-      "path": "~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+      "path": "/var/tmp/dalinira-gecko-release/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
       "sha256": "f3834d26669b03f6855fa54bd2381443123e860167bc0c7a8dd137e5cf6e5e4f",
       "version": "rustc 1.99.0 (b940084d7 2026-09-28)"
     },
     "tar": {
       "path": "/usr/bin/tar",
-      "sha256": "8bd961dfeee3543f158f550566a66e78c713a9ad5b88432bab93b63f2bb9347c",
-      "version": "tar (GNU tar) 1.35 | Copyright (C) 2023 Free Software Foundation, Inc."
+      "sha256": "4e11647a9c86fb8857768bd622c43ed0662d7019f60f5bdd12fb15ac5f087070",
+      "version": "tar (GNU tar) 1.34 | Copyright (C) 2021 Free Software Foundation, Inc."
     },
     "xz": {
       "path": "/usr/bin/xz",
-      "sha256": "71ff49173f6819b67922af81722a8f36e5b15f16c36d3a561052e384de9793db",
-      "version": "xz (XZ Utils) 5.8.3 | liblzma 5.8.3"
+      "sha256": "57a4229aa1c6d96fc0450f4eb75791fb3f47e1abec4cee1efe0e1ab9ac8801aa",
+      "version": "xz (XZ Utils) 5.4.1 | liblzma 5.4.1"
     }
   },
   "wasiSysroot": {
-    "packages": {
-      "wasi-compiler-rt-23.1.4-2-x86_64_v3.pkg.tar.zst": "35503e2dc0dea1ced70e3c69f7192852bab6ae67e4162e9c9b7ee8f933758d69",
-      "wasi-libc++-23.1.4-2-x86_64_v3.pkg.tar.zst": "1ac8df81f13bbe42fe09f3cf658c08c772b0e318b3d67f3b2005ce5b8a242e21",
-      "wasi-libc++abi-23.1.4-2-x86_64_v3.pkg.tar.zst": "e2dece9387f6fd1f693b41d2abd9d10b4351409fe19159f802ad97883fce3baa",
-      "wasi-libc-1:0+659+2e6fb9d8-2-any.pkg.tar.zst": "fb01c39ea494b3c070d44897ba3b3d373a58bf70481f3f085a15865ea1af78c0"
-    },
-    "path": "~/DaliNira/scratch/gecko-esr-20261110/wasi-toolchain/usr/share/wasi-sysroot"
+    "path": "/var/tmp/dalinira-gecko-release/wasi-toolchain/usr/share/wasi-sysroot",
+    "sdkArchiveSha256": "52640dde13599bf127a95499e61d6d640256119456d1af8897ab6725bcf3d89c",
+    "wrappers": {
+      "wasm-cc": "62580607af591507a9a9e0d87f8b646ab5943893ecfef6a59169e4678ad7c87f",
+      "wasm-cxx": "2f4f425a95857c3a6a5c789fbc4d4fe260e639bc9a8efc899262f4e2f192be80"
+    }
   }
 }

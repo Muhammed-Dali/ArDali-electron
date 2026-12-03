@@ -4,11 +4,10 @@
 # no QtWebEngine (Chromium) and no WebKitGTK is built, linked or installed.
 #
 # The dedicated Gecko runtime (the GRE installed as lib/dalinira-browser/gecko)
-# is a release input, not built here: a reviewed, production-eligible runtime
-# archive (firefox, libxul.so, plugin-container, ...) placed next to this file.
-# Its SHA-256 below is intentionally unset until such a runtime exists, so
-# makepkg's integrity check fails closed instead of packaging an unreviewed
-# runtime (the current local runtime is an experimental Nightly candidate).
+# is a release input, not built here: the reviewed, reproducibly verified
+# Firefox ESR 153.7.0esr runtime archive placed next to this file. Its SHA-256
+# below pins that approved archive, and prepare() also verifies the extracted
+# tree against packaging/gecko-release.json via tools/check_gecko_release.py.
 
 pkgname=dalinira-browser
 pkgver=9.0.0
@@ -92,7 +91,7 @@ source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Muhammed-Dali/DaliNira-
         "${_geckoruntime}")
 noextract=("${_geckoruntime}")
 sha256sums=('SKIP'
-            '8ad7c50c3dfe7f8c5fec1523132ab3cea0cd04ed4d6d82dca95f5699e321cdef')
+            '9d369344825f670eec8762e410c0746a228f06c25cc2794c8b0d0b4ba39f95c2')
 
 prepare() {
   python3 "${srcdir}/DaliNira-Browser-${pkgver}/tools/extract_gecko_runtime.py" \

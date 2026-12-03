@@ -6,9 +6,9 @@ Runtime Version: Firefox ESR 153.7.0esr (x86_64)
 
 The runtime binaries (`firefox`, `plugin-container`, `libxul.so`, and auxiliary helpers) require standard Linux desktop runtime libraries:
 
-| Dependency Category | Required System Packages (Arch Linux) | Minimum Version / Notes |
-|---------------------|---------------------------------------|-------------------------|
-| C/C++ Runtime       | `glibc`, `gcc-libs`                   | glibc >= 2.38           |
+| Dependency Category | Required System Packages (Arch / Debian-Ubuntu / Fedora) | Minimum Version / Notes |
+|---------------------|----------------------------------------------------------|-------------------------|
+| C/C++ Runtime       | `glibc`, `libgcc`, `libstdc++` (`libc6`, `libstdc++6`)   | Built on Debian 12 (`glibc 2.36`); measured ELF ceiling `GLIBC_2.35` |
 | Windowing (X11)     | `libx11`, `libxcomposite`, `libxdamage`, `libxext`, `libxfixes`, `libxrandr`, `libxrender`, `libxi`, `libxcursor` | Standard Xorg client libs |
 | Windowing (Wayland) | `wayland`                             | Dynamic backend support via `libmozwayland.so` |
 | UI Toolkit          | `gtk3`, `gdk-pixbuf2`, `cairo`, `pango`, `at-spi2-core` | GTK >= 3.14 |
