@@ -123,6 +123,12 @@ public:
   static QJsonObject pending(GeckoSession *session, const QString &id) {
     return session->pending_.value(id).message;
   }
+  static bool hasPendingLoginFill(GeckoSession *session) {
+    return std::any_of(session->pending_.cbegin(), session->pending_.cend(),
+                       [](const auto &request) {
+                         return request.type == QLatin1String("fill_login");
+                       });
+  }
   static void receive(GeckoSession *session, quint64 generation,
                       const QJsonObject &message) {
     session->receive(generation, message);
@@ -9114,6 +9120,52 @@ int main(int argc, char *argv[]) {
     vault->lock();
     CHECK(vault->isLocked());
 
+    const QUrl loginUrl(QStringLiteral("https://fake.test/login"));
+    const QLatin1String filledTitle("keys:filled:https://fake.test");
+    // Attach each action to the dialog shown by this invocation. A timer
+    // queued before an invocation that opens no dialog can reach a later one.
+    struct DialogObserver : QObject {
+      BrowserWindow *window = nullptr;
+      std::function<void(VaultUnlockDialog &)> action;
+      bool shown = false;
+      bool handled = false;
+
+      bool eventFilter(QObject *object, QEvent *event) override {
+        if (shown || event->type() != QEvent::Show) return false;
+        auto *dialog = qobject_cast<VaultUnlockDialog *>(object);
+        if (!dialog || dialog->parentWidget() != window) return false;
+        shown = true;
+        QTimer::singleShot(0, dialog, [this, dialog] {
+          CHECK(dialog->isVisible());
+          handled = true;
+          action(*dialog);
+        });
+        return false;
+      }
+    };
+    const auto invokeFill = [&](std::function<void(VaultUnlockDialog &)> action) {
+      DialogObserver observer;
+      observer.window = window;
+      observer.action = std::move(action);
+      app.installEventFilter(&observer);
+      window->fillCurrentPageFromVault();
+      app.removeEventFilter(&observer);
+      CHECK(observer.shown == observer.handled);
+      return observer.shown;
+    };
+    int loginRequestsSent = 0;
+    const auto loginWatch = QObject::connect(
+        session, &GeckoSession::requestSent, &app, [&](const QString &id) {
+          if (GeckoSessionTestAccess::pending(session, id).value("type") ==
+              QLatin1String("fill_login"))
+            ++loginRequestsSent;
+        });
+    const auto checkNoFill = [&](GeckoEngineView *view) {
+      CHECK(!GeckoSessionTestAccess::hasPendingLoginFill(session));
+      CHECK(loginRequestsSent == 0);
+      CHECK(view->title() != filledTitle);
+    };
+
     window->addNewTab(QUrl(QStringLiteral("http://fake.test/login")));
     auto *fillView = current();
     CHECK(fillView && waitUntil([&] {
@@ -9121,92 +9173,69 @@ int main(int argc, char *argv[]) {
                    fillView->url() ==
                        QUrl(QStringLiteral("http://fake.test/login"));
           }));
-    bool dialogOpenedOnHttp = false;
-    QTimer::singleShot(0, &app, [&] {
-      if (auto *dlg = window->findChild<VaultUnlockDialog *>()) {
-        dialogOpenedOnHttp = true;
-        dlg->reject();
-      }
-    });
-    window->fillCurrentPageFromVault();
-    CHECK(!dialogOpenedOnHttp &&
-          fillView->title() != QLatin1String("keys:filled:https://fake.test"));
+    const bool dialogOpenedOnHttp =
+        invokeFill([](VaultUnlockDialog &dialog) { dialog.reject(); });
+    CHECK(!dialogOpenedOnHttp);
+    checkNoFill(fillView);
 
-    fillView->load(QUrl(QStringLiteral("https://fake.test/login")));
+    fillView->load(loginUrl);
     CHECK(waitUntil([&] {
       return !fillView->isLoading() &&
-             fillView->url() ==
-                 QUrl(QStringLiteral("https://fake.test/login")) &&
-             !fillView->documentId().isEmpty() && hostActive(fillView);
+             fillView->documentUrl() == loginUrl &&
+             !fillView->documentId().isEmpty();
     }));
+    CHECK(hostActive(fillView));
 
     // 1. User cancels VaultUnlockDialog -> no fill.
-    bool cancelSawDialog = false;
-    QTimer::singleShot(0, &app, [&] {
-      CHECK(waitUntil(
-          [&] { return window->findChild<VaultUnlockDialog *>() != nullptr; },
-          2000));
-      auto *dlg = window->findChild<VaultUnlockDialog *>();
-      CHECK(dlg &&
-            dlg->purpose() ==
-                VaultUnlockDialog::Purpose::ReauthenticateForAutofill &&
-            dlg->canonicalOrigin() == QLatin1String("https://fake.test"));
-      cancelSawDialog = true;
-      dlg->reject();
+    const bool cancelSawDialog = invokeFill([](VaultUnlockDialog &dialog) {
+      CHECK(dialog.purpose() ==
+            VaultUnlockDialog::Purpose::ReauthenticateForAutofill);
+      CHECK(dialog.canonicalOrigin() == QLatin1String("https://fake.test"));
+      dialog.reject();
     });
-    window->fillCurrentPageFromVault();
-    CHECK(cancelSawDialog &&
-          fillView->title() != QLatin1String("keys:filled:https://fake.test"));
+    CHECK(cancelSawDialog);
+    checkNoFill(fillView);
 
     // 2. TOCTOU: document changes while VaultUnlockDialog is open -> fill
     // aborted even after unlock.
-    const QJsonObject origSnap =
-        session->view(fillView->hostTabId())->snapshot();
-    bool toctouSawDialog = false;
-    QTimer::singleShot(0, &app, [&] {
-      CHECK(waitUntil(
-          [&] { return window->findChild<VaultUnlockDialog *>() != nullptr; },
-          2000));
-      auto *dlg = window->findChild<VaultUnlockDialog *>();
-      CHECK(dlg);
-      toctouSawDialog = true;
-      QJsonObject movedSnap = origSnap;
-      movedSnap.insert(QStringLiteral("documentId"),
-                       QStringLiteral("doc-changed-during-dialog"));
-      GeckoSessionTestAccess::receive(session, session->generation(),
-                                      movedSnap);
-      dlg->passwordInput()->setText(master);
-      dlg->attemptUnlock();
+    const QString originalDocument = fillView->documentId();
+    QString replacementDocument;
+    bool toctouAccepted = false;
+    const bool toctouSawDialog = invokeFill([&](VaultUnlockDialog &dialog) {
+      CHECK(fillView->documentId() == originalDocument);
+      // Navigate the fake host as well as the view. Injecting only a view
+      // snapshot leaves queued host updates free to restore the old ID.
+      fillView->load(loginUrl);
+      CHECK(waitUntil([&] {
+        return !fillView->isLoading() && fillView->documentUrl() == loginUrl &&
+               !fillView->documentId().isEmpty() &&
+               fillView->documentId() != originalDocument;
+      }));
+      replacementDocument = fillView->documentId();
+      CHECK(dialog.isVisible());
+      QObject::connect(&dialog, &QDialog::accepted, &dialog,
+                       [&] { toctouAccepted = true; });
+      dialog.passwordInput()->setText(master);
+      dialog.attemptUnlock();
     });
-    window->fillCurrentPageFromVault();
-    settle();
-    CHECK(toctouSawDialog &&
-          fillView->title() != QLatin1String("keys:filled:https://fake.test"));
-    GeckoSessionTestAccess::receive(session, session->generation(), origSnap);
-    CHECK(waitUntil([&] {
-      return fillView->documentId() ==
-             origSnap.value(QStringLiteral("documentId")).toString();
-    }));
+    CHECK(toctouSawDialog);
+    CHECK(toctouAccepted);
+    CHECK(!replacementDocument.isEmpty());
+    CHECK(fillView->documentId() == replacementDocument);
+    checkNoFill(fillView);
 
     // 3. User consents & verifies master password on matching active HTTPS
     // document -> fill succeeds.
-    bool unlockedSawDialog = false;
-    QTimer::singleShot(0, &app, [&] {
-      CHECK(waitUntil(
-          [&] { return window->findChild<VaultUnlockDialog *>() != nullptr; },
-          2000));
-      auto *dlg = window->findChild<VaultUnlockDialog *>();
-      CHECK(dlg &&
-            dlg->canonicalOrigin() == QLatin1String("https://fake.test"));
-      unlockedSawDialog = true;
-      dlg->passwordInput()->setText(master);
-      dlg->attemptUnlock();
+    const bool unlockedSawDialog = invokeFill([&](VaultUnlockDialog &dialog) {
+      CHECK(dialog.canonicalOrigin() == QLatin1String("https://fake.test"));
+      CHECK(fillView->documentId() == replacementDocument);
+      dialog.passwordInput()->setText(master);
+      dialog.attemptUnlock();
     });
-    window->fillCurrentPageFromVault();
-    CHECK(unlockedSawDialog && waitUntil([&] {
-            return fillView->title() ==
-                   QLatin1String("keys:filled:https://fake.test");
-          }));
+    CHECK(unlockedSawDialog);
+    CHECK(waitUntil([&] { return fillView->title() == filledTitle; }));
+    CHECK(loginRequestsSent == 1);
+    QObject::disconnect(loginWatch);
 
     const QString fillTabId = fillView->hostTabId();
     window->closeTab(indexOfHostTab(window, fillTabId));
