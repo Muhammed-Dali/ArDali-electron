@@ -15,13 +15,36 @@ check() {
   fi
 }
 check package.json "$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' package.json)"
-for pkgbuild in packaging/archlinux/PKGBUILD packaging/pacman/PKGBUILD packaging/aur/*/PKGBUILD; do
+shopt -s nullglob
+aur_recipes=(packaging/aur/*/PKGBUILD)
+aur_metadata=(packaging/aur/*/.SRCINFO)
+shopt -u nullglob
+if [[ "${aur_recipes[*]}" != packaging/aur/dalinira-bin/PKGBUILD ||
+      "${aur_metadata[*]}" != packaging/aur/dalinira-bin/.SRCINFO ]]; then
+  echo 'Only the dalinira-bin recipe and .SRCINFO belong under packaging/aur' >&2
+  status=1
+fi
+for srcinfo in packaging/archlinux/.SRCINFO packaging/pacman/.SRCINFO packaging/aur/dalinira-bin/.SRCINFO; do
+  pkgbuild="${srcinfo%/*}/PKGBUILD"
   check "$pkgbuild" "$(sed -n 's/^pkgver=//p' "$pkgbuild")"
-done
-for srcinfo in packaging/archlinux/.SRCINFO packaging/pacman/.SRCINFO packaging/aur/*/.SRCINFO; do
   check "$srcinfo" "$(sed -n 's/^[[:space:]]*pkgver = //p' "$srcinfo")"
-  # The AUR metadata must describe the PKGBUILD next to it.
-  for field in depends optdepends makedepends provides conflicts replaces source; do
+  # The metadata must describe the PKGBUILD next to it.
+  case "$srcinfo" in
+    packaging/archlinux/*) pkgname=dalinira-browser ;;
+    packaging/pacman/*) pkgname=dalinira ;;
+    packaging/aur/*) pkgname=dalinira-bin ;;
+  esac
+  if [[ "$(sed -n 's/^pkgname=//p' "$pkgbuild")" != "$pkgname" ||
+        "$(sed -n 's/^pkgbase = //p' "$srcinfo")" != "$pkgname" ||
+        "$(sed -n 's/^pkgname = //p' "$srcinfo")" != "$pkgname" ]]; then
+    echo "$pkgbuild and $srcinfo must declare $pkgname" >&2
+    status=1
+  fi
+  if [[ "$(sed -n 's/^pkgrel=//p' "$pkgbuild")" != "$(sed -n 's/^[[:space:]]*pkgrel = //p' "$srcinfo")" ]]; then
+    echo "$srcinfo: pkgrel differs from its PKGBUILD" >&2
+    status=1
+  fi
+  for field in depends optdepends makedepends provides conflicts replaces options source sha256sums; do
     from_pkgbuild="$(cd "$(dirname "$srcinfo")" && bash -c 'source ./PKGBUILD; printf "%s\n" "${'"$field"'[@]}"' | sort)"
     from_srcinfo="$(sed -n "s/^[[:space:]]*${field} = //p" "$srcinfo" | sort)"
     if [ "$from_pkgbuild" != "$from_srcinfo" ]; then
@@ -69,7 +92,6 @@ expected_contact_files=(
   .github/workflows/aur-publish.yml
   packaging/archlinux/PKGBUILD
   packaging/aur/dalinira-bin/PKGBUILD
-  packaging/aur/dalinira/PKGBUILD
   packaging/linux/cpack.cmake
   packaging/pacman/PKGBUILD
 )
@@ -83,7 +105,7 @@ done
 while IFS= read -r contact_file; do
   [ -z "$contact_file" ] && continue
   case "$contact_file" in
-    .github/workflows/aur-publish.yml|packaging/archlinux/PKGBUILD|packaging/aur/dalinira-bin/PKGBUILD|packaging/aur/dalinira/PKGBUILD|packaging/linux/cpack.cmake|packaging/pacman/PKGBUILD) ;;
+    .github/workflows/aur-publish.yml|packaging/archlinux/PKGBUILD|packaging/aur/dalinira-bin/PKGBUILD|packaging/linux/cpack.cmake|packaging/pacman/PKGBUILD) ;;
     # Settings > About > Feedback > Send Email: the one in-app destination.
     browser/native/settings/feedback_links.cpp) ;;
     *)

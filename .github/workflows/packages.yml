@@ -14,7 +14,7 @@ name: Packages
 #                 (the release archive; the Arch binary packages repack it)
 #   native        .deb (Debian 12, Ubuntu 24.04) and .rpm (Fedora), via CPack
 #   arch-source   packaging/archlinux PKGBUILD (source build with the runtime)
-#   arch-bin      packaging/pacman PKGBUILD (pacman repo / AUR dalinira, dalinira-bin)
+#   arch-bin      packaging/pacman PKGBUILD (signed repo dalinira; AUR uses dalinira-bin)
 #   install-test  fresh install of each package + packaging/linux/validate-installed-package.sh
 #
 # No GUI tests, no display server and no Gecko engine session here: the
@@ -300,6 +300,10 @@ jobs:
           test "$(ls ../packages | wc -l)" -eq 1
           ls ../packages | grep -Eq '^dalinira-browser[-_]${{ needs.metadata.outputs.version }}-1[._][A-Za-z0-9._]+\.(deb|rpm)$'
 
+      - name: Verify runtime integrity inside the Fedora RPM
+        if: ${{ matrix.generator == 'RPM' }}
+        run: bash packaging/linux/verify-rpm-runtime.sh packages/*.rpm tor-runtime
+
       - name: Show package dependencies
         run: |
           for package in packages/*; do
@@ -331,9 +335,6 @@ jobs:
       - name: Install packaging tools
         run: |
           pacman -Syu --noconfirm --needed git
-          # No -debug split package: the jobs expect exactly the release package, as
-          # built and validated locally (makepkg.conf there has !debug).
-          sed -i -E '/^OPTIONS=/s/([( ])debug([ )])/\1!debug\2/' /etc/makepkg.conf
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -129,7 +129,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
             </div>
             <h3 class="feature-title">Mozilla Gecko</h3>
-            <p class="feature-text">تعمل الصفحات في عملية Gecko مخصصة ومعزولة. يصل DaliNira إليها فقط عبر وحدات ثابتة ومراجَعة، ويعرضها أصليًا على Wayland مع بديل X11.</p>
+            <p class="feature-text">تعمل الصفحات في عملية Gecko مخصصة ومعزولة، ويصل إليها DaliNira عبر وحدات ثابتة ومراجَعة. يستخدم عرض Wayland الأصلي عندما تدعمه البنية والشاشة، مع بديل X11.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -195,7 +195,7 @@
       <div class="container">
         <div class="section-header">
           <h2 class="section-title">محرّك واحد مصمَّم للخصوصية.</h2>
-          <p class="section-desc">يعمل DaliNira 9.0 بمحرّك Mozilla Gecko فقط، وحلّت محل محرّكي سلسلة 8.0 عمليةُ Gecko واحدة معزولة.</p>
+          <p class="section-desc">يستخدم إصدار DaliNira 9.0 المرتقب Mozilla Gecko محرّكًا وحيدًا. تحلّ عملية Gecko معزولة واحدة محلّ محرّكي سلسلة 8.0.</p>
         </div>
 
         <div class="spotlight-wrapper">
@@ -211,7 +211,7 @@
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>عرض أصلي على Wayland عبر مركّب DaliNira الخاص، مع بديل X11.</span>
+                  <span>عرض أصلي على Wayland عبر مركّب DaliNira المتداخل عند توفره. تستخدم البنى الأخرى X11 أو XWayland.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -476,9 +476,9 @@
 
             <ul class="spotlight-bullets download-list">
                 <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Debian 12 — ‎.deb</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 — ‎.deb</span></li>
+                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 LTS — ‎.deb</span></li>
                 <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Fedora — ‎.rpm</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>أي توزيعة — أرشيف ‎.tar.zst محمول</span></li>
+                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>أنظمة Linux المدعومة — أرشيف ‎.tar.zst محمول</span></li>
             </ul>
 
             <div class="download-card-cta">
@@ -486,7 +486,7 @@
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>التنزيل من إصدارات GitHub</span>
               </a>
-              <p class="download-note">تتضمن الحزم بيئة تشغيل Gecko المخصصة لـ DaliNira وعميل Tor المدمج.</p>
+              <p class="download-note">الإصدار 9.0.0 قيد التطوير. راجع <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">دليل التثبيت</a> لأسماء الملفات والتحقق من SHA-256.</p>
             </div>
           </div>
 
@@ -496,24 +496,28 @@
                 <img src="../assets/icons/linux.svg" alt="" aria-hidden="true" width="24" height="24">
               </div>
               <div>
-                <h3 class="download-card-title">Arch Linux</h3>
+                <h3 class="download-card-title">Arch Linux والتوزيعات المتوافقة</h3>
                 <span class="download-card-subtitle">من AUR أو مستودع DaliNira الموقّع</span>
               </div>
             </div>
 
             <div class="install-methods">
               <div class="install-method">
-                <span class="install-method-label">حزمة AUR</span>
+                <span class="install-method-label"><a href="https://aur.archlinux.org/packages/dalinira-bin">حزمة AUR · <code>dalinira-bin</code></a></span>
                 <div class="code-box" dir="ltr">
                   <code id="cmd-aur">yay -S dalinira-bin</code>
                   <button type="button" class="copy-btn" data-target="cmd-aur" data-copied="تم النسخ!">نسخ</button>
                 </div>
+                <div class="code-box" dir="ltr">
+                  <code id="cmd-aur-paru">paru -S dalinira-bin</code>
+                  <button type="button" class="copy-btn" data-target="cmd-aur-paru" data-copied="تم النسخ!">نسخ</button>
+                </div>
               </div>
 
               <div class="install-method">
-                <span class="install-method-label">مستودع pacman الموقّع</span>
+                <span class="install-method-label"><a href="../pacman.html">مستودع pacman الموقّع</a></span>
                 <div class="code-box" dir="ltr">
-                  <code id="cmd-pacman">curl -sL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.gpg | sudo pacman-key --add - &amp;&amp; sudo pacman-key --lsign-key BC741FD0AC804351B0DDBB86FDFEC60C11202588 &amp;&amp; curl -fsSL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.repo | sudo tee -a /etc/pacman.conf &gt;/dev/null &amp;&amp; sudo pacman -Syu dalinira</code>
+                  <code id="cmd-pacman">sudo pacman -Syu dalinira/dalinira</code>
                   <button type="button" class="copy-btn" data-target="cmd-pacman" data-copied="تم النسخ!">نسخ</button>
                 </div>
               </div>

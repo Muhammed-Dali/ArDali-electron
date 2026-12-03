@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+# These BRP scripts pass one input file as the last argument. brp-strip uses
+# a buildroot-relative path and brp-strip-comment-note uses an absolute path.
+for input do :; done
+buildroot=$(realpath -e -- "${RPM_BUILD_ROOT:?}")
+runtime_dir="${buildroot}@CPACK_PACKAGING_INSTALL_PREFIX@/@DALINIRA_RUNTIME_INSTALL_DIR@"
+case "$(realpath -e -- "$input")" in
+  "$runtime_dir"/tor/*|"$runtime_dir"/gecko/*) exit 0 ;;
+esac
+exec /usr/bin/strip "$@"

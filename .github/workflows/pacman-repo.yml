@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pacman-repo
+  group: github-pages
   cancel-in-progress: false
 
 env:
@@ -51,9 +51,6 @@ jobs:
         run: |
           set -euo pipefail
           pacman -Syu --noconfirm --needed base-devel git github-cli nodejs pacman-contrib
-          # No -debug split package: the jobs expect exactly the release package, as
-          # built and validated locally (makepkg.conf there has !debug).
-          sed -i -E '/^OPTIONS=/s/([( ])debug([ )])/\1!debug\2/' /etc/makepkg.conf
 
       - name: Validate release and package metadata
         env:
@@ -106,6 +103,7 @@ jobs:
           su builder -c "cd '${GITHUB_WORKSPACE}/packaging/pacman' && makepkg -f --nodeps --noconfirm"
 
       - name: Generate the signed repository and Pages content
+        shell: bash
         run: |
           set -euo pipefail
           # The repository is served from GitHub Pages (x86_64/). Releases in
@@ -117,8 +115,14 @@ jobs:
           cp -a website/. "${repo_root}/"
           install -Dm644 packaging/pacman/index.html "${repo_root}/pacman.html"
           install -Dm644 packaging/pacman/dalinira.repo "${repo_root}/dalinira.repo"
-          pkg_path="$(find packaging/pacman -maxdepth 1 -type f -name 'dalinira-[0-9]*-x86_64.pkg.tar.zst' -print -quit)"
-          test -n "${pkg_path}"
+          version="${RELEASE_TAG#v}"
+          pkgrel="$(sed -n 's/^pkgrel=//p' packaging/pacman/PKGBUILD)"
+          shopt -s nullglob
+          packages=(packaging/pacman/*.pkg.tar.*)
+          test "${#packages[@]}" -eq 1
+          pkg_path="packaging/pacman/dalinira-${version}-${pkgrel}-x86_64.pkg.tar.zst"
+          test "${packages[0]}" = "${pkg_path}"
+          test "$(pacman -Qqp "${pkg_path}")" = dalinira
           pkg_name="$(basename "${pkg_path}")"
           install -Dm644 "${pkg_path}" "${out_dir}/${pkg_name}"
           gpg --batch --yes --detach-sign --no-armor --local-user "${PACMAN_SIGNING_KEY}" \
@@ -128,12 +132,10 @@ jobs:
           for name in dalinira.db dalinira.files; do
             rm -f "${out_dir}/${name}" "${out_dir}/${name}.sig"
             cp -f "${out_dir}/${name}.tar.gz" "${out_dir}/${name}"
-            if [ -f "${out_dir}/${name}.tar.gz.sig" ]; then
-              cp -f "${out_dir}/${name}.tar.gz.sig" "${out_dir}/${name}.sig"
-            fi
+            cp -f "${out_dir}/${name}.tar.gz.sig" "${out_dir}/${name}.sig"
+            gpg --batch --verify "${out_dir}/${name}.sig" "${out_dir}/${name}"
           done
           gpg --batch --verify "${out_dir}/${pkg_name}.sig" "${out_dir}/${pkg_name}"
-          gpg --batch --verify "${out_dir}/dalinira.db.sig" "${out_dir}/dalinira.db"
           gpg --batch --export --armor "${PACMAN_SIGNING_KEY}" > "${repo_root}/dalinira.gpg"
           test -s "${repo_root}/dalinira.gpg"
           ls -l "${out_dir}"

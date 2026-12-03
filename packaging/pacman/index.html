@@ -7,14 +7,24 @@
 </head>
 <body>
   <h1>DaliNira Pacman Repository</h1>
-  <p>All packages are cryptographically signed. First, import and trust the GPG signing key:</p>
-  <pre><code>curl -sL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.gpg | sudo pacman-key --add -
-sudo pacman-key --lsign-key BC741FD0AC804351B0DDBB86FDFEC60C11202588</code></pre>
-  <p>Add the following repository to <code>/etc/pacman.conf</code>:</p>
+  <p>The signed repository distributes <code>dalinira</code> for x86_64.
+    On Arch Linux, CachyOS, EndeavourOS and Manjaro, your distribution's
+    repositories must provide the runtime dependencies.</p>
+  <p>Download the signing key and verify its full primary fingerprint before adding it to the pacman keyring.</p>
+  <pre><code>curl -fsSLo dalinira.gpg https://muhammed-dali.github.io/DaliNira-Browser/dalinira.gpg &amp;&amp;
+  test "$(gpg --batch --with-colons --show-keys ./dalinira.gpg |
+    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" &amp;&amp; primary { print $10; primary = 0 }')" = \
+    BC741FD0AC804351B0DDBB86FDFEC60C11202588 &amp;&amp;
+  sudo pacman-key --add ./dalinira.gpg &amp;&amp;
+  sudo pacman-key --lsign-key BC741FD0AC804351B0DDBB86FDFEC60C11202588</code></pre>
+  <p>Use <code>sudoedit /etc/pacman.conf</code> to add the following block once or check the existing block.</p>
   <pre>[dalinira]
 SigLevel = Required DatabaseOptional
 Server = https://muhammed-dali.github.io/DaliNira-Browser/x86_64</pre>
-  <p>Then install with <code>sudo pacman -Syu dalinira</code>.</p>
+  <p>Install with <code>sudo pacman -Syu dalinira/dalinira</code>.
+    Subsequent full system upgrades (<code>sudo pacman -Syu</code>) update the package.</p>
+  <p>The <a href="https://aur.archlinux.org/packages/dalinira-bin">AUR package <code>dalinira-bin</code></a>
+    is an alternative. If you switch channels, review the package replacement or conflict-removal prompt.</p>
   <p><a href="dalinira.gpg">Download GPG Public Key (dalinira.gpg)</a> | <a href="dalinira.repo">Download dalinira.repo</a></p>
 </body>
 </html>

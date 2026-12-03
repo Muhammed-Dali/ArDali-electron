@@ -57,8 +57,8 @@ pkgbase = dalinira-bin
 	conflicts = dalinira-browser
 	conflicts = dalinira
 	conflicts = dalinira-webmedia
-	replaces = dalinira-webmedia
 	options = !strip
+	options = !debug
 	source = dalinira-browser-9.0.0-linux-x86_64.tar.zst::https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.0.0/dalinira-browser-9.0.0-linux-x86_64.tar.zst
 	sha256sums = UNSET-reviewed-portable-archive-sha256
 

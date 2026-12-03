@@ -129,7 +129,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
             </div>
             <h3 class="feature-title">Mozilla Gecko</h3>
-            <p class="feature-text">Sayfalar ayrı ve korumalı (sandbox) bir Gecko sürecinde çalışır. DaliNira sayfalara yalnızca sabit, incelenmiş aktörler üzerinden erişir ve onları Wayland&#x27;de yerel olarak, gerekirse X11 üzerinden gösterir.</p>
+            <p class="feature-text">Sayfalar ayrı ve korumalı bir Gecko sürecinde çalışır. DaliNira sayfalara sabit, incelenmiş aktörlerle erişir. Derleme ve görüntüleme ortamı desteklediğinde yerel Wayland kullanır ve gerektiğinde X11’e geçer.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -195,7 +195,7 @@
       <div class="container">
         <div class="section-header">
           <h2 class="section-title">Gizlilik için tek motor.</h2>
-          <p class="section-desc">DaliNira 9.0 yalnızca Mozilla Gecko ile çalışır. 8.0 serisindeki iki motorun yerini tek, korumalı bir Gecko süreci aldı.</p>
+          <p class="section-desc">Geliştirilmekte olan DaliNira 9.0, tarayıcı motoru olarak Mozilla Gecko kullanır. 8.0 serisindeki iki motorun yerini tek, korumalı bir Gecko süreci alıyor.</p>
         </div>
 
         <div class="spotlight-wrapper">
@@ -211,7 +211,7 @@
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>DaliNira&#x27;nın kendi bileşiklendiricisiyle yerel Wayland sunumu; gerekirse X11 kullanılır.</span>
+                  <span>Desteklendiğinde DaliNira’nın iç içe bileşiklendiricisiyle yerel Wayland kullanılır. Diğer derlemeler X11 veya XWayland kullanır.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -476,9 +476,9 @@
 
             <ul class="spotlight-bullets download-list">
                 <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Debian 12 — .deb</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 — .deb</span></li>
+                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 LTS — .deb</span></li>
                 <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Fedora — .rpm</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Tüm dağıtımlar — taşınabilir .tar.zst</span></li>
+                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Desteklenen Linux sistemleri — taşınabilir .tar.zst</span></li>
             </ul>
 
             <div class="download-card-cta">
@@ -486,7 +486,7 @@
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>GitHub Releases&#x27;tan indir</span>
               </a>
-              <p class="download-note">Paketler DaliNira&#x27;nın kendi Gecko çalışma ortamını ve paketli Tor istemcisini içerir.</p>
+              <p class="download-note">9.0.0 geliştirme aşamasındadır. Dosya adları ve SHA-256 doğrulaması için <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">kurulum kılavuzuna</a> bakın.</p>
             </div>
           </div>
 
@@ -496,24 +496,28 @@
                 <img src="../assets/icons/linux.svg" alt="" aria-hidden="true" width="24" height="24">
               </div>
               <div>
-                <h3 class="download-card-title">Arch Linux</h3>
+                <h3 class="download-card-title">Arch Linux ve uyumlu dağıtımlar</h3>
                 <span class="download-card-subtitle">AUR veya imzalı DaliNira deposu</span>
               </div>
             </div>
 
             <div class="install-methods">
               <div class="install-method">
-                <span class="install-method-label">AUR paketi</span>
+                <span class="install-method-label"><a href="https://aur.archlinux.org/packages/dalinira-bin">AUR paketi · <code>dalinira-bin</code></a></span>
                 <div class="code-box" dir="ltr">
                   <code id="cmd-aur">yay -S dalinira-bin</code>
                   <button type="button" class="copy-btn" data-target="cmd-aur" data-copied="Kopyalandı!">Kopyala</button>
                 </div>
+                <div class="code-box" dir="ltr">
+                  <code id="cmd-aur-paru">paru -S dalinira-bin</code>
+                  <button type="button" class="copy-btn" data-target="cmd-aur-paru" data-copied="Kopyalandı!">Kopyala</button>
+                </div>
               </div>
 
               <div class="install-method">
-                <span class="install-method-label">İmzalı pacman deposu</span>
+                <span class="install-method-label"><a href="../pacman.html">İmzalı pacman deposu</a></span>
                 <div class="code-box" dir="ltr">
-                  <code id="cmd-pacman">curl -sL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.gpg | sudo pacman-key --add - &amp;&amp; sudo pacman-key --lsign-key BC741FD0AC804351B0DDBB86FDFEC60C11202588 &amp;&amp; curl -fsSL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.repo | sudo tee -a /etc/pacman.conf &gt;/dev/null &amp;&amp; sudo pacman -Syu dalinira</code>
+                  <code id="cmd-pacman">sudo pacman -Syu dalinira/dalinira</code>
                   <button type="button" class="copy-btn" data-target="cmd-pacman" data-copied="Kopyalandı!">Kopyala</button>
                 </div>
               </div>

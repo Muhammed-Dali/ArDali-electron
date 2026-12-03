@@ -129,7 +129,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
             </div>
             <h3 class="feature-title">Mozilla Gecko</h3>
-            <p class="feature-text">Pages run in a dedicated, sandboxed Gecko host. DaliNira reaches them only through fixed, reviewed actors and presents them natively on Wayland, with an X11 fallback.</p>
+            <p class="feature-text">Pages run in a dedicated, sandboxed Gecko host and are accessed through fixed, reviewed actors. DaliNira uses native Wayland when supported by the build and display, with an X11 fallback.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -195,7 +195,7 @@
       <div class="container">
         <div class="section-header">
           <h2 class="section-title">One engine, built for privacy.</h2>
-          <p class="section-desc">DaliNira 9.0 runs on Mozilla Gecko only. The two engines of the 8.0 series were replaced by one sandboxed Gecko host.</p>
+          <p class="section-desc">The upcoming DaliNira 9.0 release uses Mozilla Gecko as its sole engine. One sandboxed Gecko host replaces the two engines of the 8.0 series.</p>
         </div>
 
         <div class="spotlight-wrapper">
@@ -211,7 +211,7 @@
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Native Wayland presentation through DaliNira&#x27;s own compositor, with an X11 fallback.</span>
+                  <span>Native Wayland presentation through DaliNira&#x27;s nested compositor when available. Other builds use X11 or XWayland.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -476,9 +476,9 @@
 
             <ul class="spotlight-bullets download-list">
                 <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Debian 12 — .deb</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 — .deb</span></li>
+                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 LTS — .deb</span></li>
                 <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Fedora — .rpm</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Any distribution — portable .tar.zst</span></li>
+                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Supported Linux systems — portable .tar.zst</span></li>
             </ul>
 
             <div class="download-card-cta">
@@ -486,7 +486,7 @@
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Download from GitHub Releases</span>
               </a>
-              <p class="download-note">Packages include DaliNira&#x27;s dedicated Gecko runtime and the bundled Tor client.</p>
+              <p class="download-note">Version 9.0.0 is in development. See the <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">installation guide</a> for matching filenames and SHA-256 verification.</p>
             </div>
           </div>
 
@@ -496,24 +496,28 @@
                 <img src="assets/icons/linux.svg" alt="" aria-hidden="true" width="24" height="24">
               </div>
               <div>
-                <h3 class="download-card-title">Arch Linux</h3>
+                <h3 class="download-card-title">Arch Linux and compatible distributions</h3>
                 <span class="download-card-subtitle">AUR or the signed DaliNira repository</span>
               </div>
             </div>
 
             <div class="install-methods">
               <div class="install-method">
-                <span class="install-method-label">AUR package</span>
+                <span class="install-method-label"><a href="https://aur.archlinux.org/packages/dalinira-bin">AUR package · <code>dalinira-bin</code></a></span>
                 <div class="code-box" dir="ltr">
                   <code id="cmd-aur">yay -S dalinira-bin</code>
                   <button type="button" class="copy-btn" data-target="cmd-aur" data-copied="Copied!">Copy</button>
                 </div>
+                <div class="code-box" dir="ltr">
+                  <code id="cmd-aur-paru">paru -S dalinira-bin</code>
+                  <button type="button" class="copy-btn" data-target="cmd-aur-paru" data-copied="Copied!">Copy</button>
+                </div>
               </div>
 
               <div class="install-method">
-                <span class="install-method-label">Signed pacman repository</span>
+                <span class="install-method-label"><a href="pacman.html">Signed pacman repository</a></span>
                 <div class="code-box" dir="ltr">
-                  <code id="cmd-pacman">curl -sL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.gpg | sudo pacman-key --add - &amp;&amp; sudo pacman-key --lsign-key BC741FD0AC804351B0DDBB86FDFEC60C11202588 &amp;&amp; curl -fsSL https://muhammed-dali.github.io/DaliNira-Browser/dalinira.repo | sudo tee -a /etc/pacman.conf &gt;/dev/null &amp;&amp; sudo pacman -Syu dalinira</code>
+                  <code id="cmd-pacman">sudo pacman -Syu dalinira/dalinira</code>
                   <button type="button" class="copy-btn" data-target="cmd-pacman" data-copied="Copied!">Copy</button>
                 </div>
               </div>

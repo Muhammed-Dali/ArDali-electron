@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.0.0-007ACC.svg?style=flat-square" alt="Version 9.0.0">
+  <img src="https://img.shields.io/badge/development-9.0.0-007ACC.svg?style=flat-square" alt="Development version 9.0.0">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-success.svg?style=flat-square" alt="License GPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-FCC624.svg?style=flat-square&logo=linux&logoColor=black" alt="Platform: Linux x86_64">
   <img src="https://img.shields.io/badge/engine-Mozilla%20Gecko-E66000.svg?style=flat-square&logo=firefoxbrowser&logoColor=white" alt="Engine: Mozilla Gecko">
@@ -70,17 +70,22 @@ runs these checks without starting an engine.
 
 ### Native Wayland, X11 fallback and GPU presentation
 
-- **Native Wayland:** on Wayland sessions, Gecko pages are presented through
-  DaliNira's own nested Wayland compositor and shown as native surfaces inside
-  the Qt window. Browser overlays (side panel, find bar, Quick Access) are
-  stacked above the page.
-- **X11 fallback:** DaliNira uses the X11 transport (XWayland on Wayland
-  sessions) when native Wayland is not available, when it was not built, or
-  when `DALINIRA_NATIVE_WAYLAND=0` is set.
-- **GPU presentation:** an optional dmabuf presentation path for the native
-  Wayland transport, enabled at build time with
-  `-DDALINIRA_NATIVE_WAYLAND_GPU=ON`. Without it, frames are presented through
-  shared memory.
+- **Native Wayland:** when the nested compositor is built and a Wayland display
+  is available, DaliNira selects Qt's Wayland platform automatically and
+  presents Gecko pages as native surfaces inside the Qt window. The build
+  requires Qt 6.5+ with Wayland compositor and private development components,
+  wayland-server 1.26+ and the required protocols.
+- **X11 fallback:** a build without native Wayland uses Qt's XCB platform on
+  native X11 or XWayland. The Debian 12 portable build and the two Arch binary
+  channels that reuse it inherit this build limitation. The stock Debian 12
+  and Ubuntu 24.04 build environments do not meet the native Wayland build
+  requirements. Fedora and Arch source builds can enable it when their
+  toolchain meets those requirements. `DALINIRA_NATIVE_WAYLAND=0` selects the
+  X11 path explicitly.
+- **GPU presentation:** native Wayland can use DMA-BUF on compatible setups
+  with a GPU-enabled build (`-DDALINIRA_NATIVE_WAYLAND_GPU=ON`) and
+  `DALINIRA_NATIVE_WAYLAND_GPU=1` at runtime. Other native Wayland setups use
+  shared memory. Tor tabs keep their separate Gecko host and display isolation.
 
 ## Smart Quick Access and web apps
 
@@ -239,7 +244,139 @@ changed without restarting. On first launch, onboarding walks through the
 language, layout, theme, search engine, privacy options and importing data from
 other browsers.
 
-## Building from source
+## Installation
+
+DaliNira packages target Linux x86_64. Version 9.0.0 is in development.
+The examples below use the published [8.0.2 browser release][browser-release].
+For a newer published browser version, choose the same distribution-specific
+asset from [GitHub Releases][browser-releases]. Gecko runtime releases contain
+engine files for packaging and development.
+
+### Debian 12
+
+Download the [Debian 12 DEB][debian-deb], then run this in the download directory.
+
+```bash
+sudo apt install ./dalinira-browser_8.0.2-1.debian12_amd64.deb
+```
+
+### Ubuntu 24.04 LTS
+
+Download the [Ubuntu 24.04 DEB][ubuntu-deb], then run this in the download directory.
+
+```bash
+sudo apt install ./dalinira-browser_8.0.2-1.ubuntu2404_amd64.deb
+```
+
+### Fedora
+
+Download the [Fedora 44 RPM][fedora-rpm], then run this in the download directory.
+For another release, match the RPM's `fc` suffix to the target Fedora version.
+
+```bash
+sudo dnf install ./dalinira-browser-8.0.2-1.fc44.x86_64.rpm
+```
+
+The release also supplies [SHA256SUMS-native-packages][native-checksums] for
+checking DEB and RPM downloads before installation.
+
+### Arch Linux, CachyOS, EndeavourOS and Manjaro
+
+The project's [signed pacman repository][pacman-install] distributes
+`dalinira`. Your distribution's repositories must provide its runtime
+dependencies. Use either this repository or the AUR package below for a
+given installation.
+
+Download the signing key and verify its full primary fingerprint before
+adding it to the pacman keyring.
+
+```bash
+curl -fsSLo dalinira.gpg https://muhammed-dali.github.io/DaliNira-Browser/dalinira.gpg &&
+  test "$(gpg --batch --with-colons --show-keys ./dalinira.gpg |
+    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')" = \
+    BC741FD0AC804351B0DDBB86FDFEC60C11202588 &&
+  sudo pacman-key --add ./dalinira.gpg &&
+  sudo pacman-key --lsign-key BC741FD0AC804351B0DDBB86FDFEC60C11202588
+```
+
+Use `sudoedit /etc/pacman.conf` to add the following block once, or check
+the existing block against the [published configuration][pacman-config].
+
+```ini
+[dalinira]
+SigLevel = Required DatabaseOptional
+Server = https://muhammed-dali.github.io/DaliNira-Browser/x86_64
+```
+
+Synchronize the package databases, upgrade the system and install the package.
+After the first install, normal full system upgrades update it.
+
+```bash
+sudo pacman -Syu dalinira/dalinira
+# Subsequent updates
+sudo pacman -Syu
+```
+
+### AUR
+
+Install [`dalinira-bin`][aur-package] with one of these helpers.
+
+```bash
+yay -S dalinira-bin
+```
+
+```bash
+paru -S dalinira-bin
+```
+
+The merge request for the older AUR `dalinira` entry is pending. To move from that
+entry or switch from the signed repository, explicitly install `dalinira-bin`
+and review the package manager's conflict-removal prompt. Users staying on the
+signed repository continue receiving updates under the existing `dalinira` name.
+
+### Portable Linux
+
+Download the [portable archive][portable-archive] and its [SHA256SUMS][portable-checksums]
+from the same release. The archive contains a `usr/` tree and requires the host
+runtime dependencies. The published 8.0.2 archive uses a fixed `/usr` prefix.
+Use a native package if you want the package manager to own and update the files.
+Use the archive route on a system without a package-managed DaliNira install.
+
+```bash
+archive=dalinira-browser-8.0.2-linux-x86_64.tar.zst
+awk -v archive="$archive" '$2 == archive { print }' SHA256SUMS | sha256sum --check - &&
+  stage="$(mktemp -d)" &&
+  tar --zstd -xf "$archive" -C "$stage" &&
+  sudo cp -a "$stage/usr/." /usr/ &&
+  dalinira-browser
+```
+
+Once 9.0.0 is published, download `dalinira-browser-9.0.0-linux-x86_64.tar.zst`
+and `SHA256SUMS` from its release. The Gecko runtime is located beside the
+browser executable, so keep the extracted directory tree together.
+
+```bash
+archive=dalinira-browser-9.0.0-linux-x86_64.tar.zst
+awk -v archive="$archive" '$2 == archive { print }' SHA256SUMS | sha256sum --check - &&
+  stage="$(mktemp -d "$HOME/dalinira-9.0.0.XXXXXXXX")" &&
+  tar --zstd -xf "$archive" -C "$stage" &&
+  "$stage/usr/bin/dalinira-browser" --check-gecko-runtime &&
+  "$stage/usr/bin/dalinira-browser"
+```
+
+[browser-releases]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases
+[browser-release]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/tag/v8.0.2
+[debian-deb]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser_8.0.2-1.debian12_amd64.deb
+[ubuntu-deb]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser_8.0.2-1.ubuntu2404_amd64.deb
+[fedora-rpm]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser-8.0.2-1.fc44.x86_64.rpm
+[native-checksums]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/SHA256SUMS-native-packages
+[portable-archive]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser-8.0.2-linux-x86_64.tar.zst
+[portable-checksums]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/SHA256SUMS
+[pacman-install]: https://muhammed-dali.github.io/DaliNira-Browser/pacman.html
+[pacman-config]: https://muhammed-dali.github.io/DaliNira-Browser/dalinira.repo
+[aur-package]: https://aur.archlinux.org/packages/dalinira-bin
+
+### Build from Source
 
 DaliNira builds on Linux with CMake. See [Building](docs/BUILDING.md) for the
 complete list of dependencies (Qt 6.4+, CMake 3.20+, a C++20 compiler, Ninja,

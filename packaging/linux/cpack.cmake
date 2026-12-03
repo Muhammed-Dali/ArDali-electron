@@ -26,7 +26,7 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native Qt/C++ desktop browser with integr
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/Muhammed-Dali/DaliNira-Browser")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
-# Preserve the runtime bytes and modes checked against the release manifest.
+# Disable CPack's own stripping. Fedora's rpmbuild applies separate policies.
 set(CPACK_STRIP_FILES OFF)
 
 # ELF dependencies are detected by the native package tools. Gecko owns its
@@ -71,6 +71,15 @@ if(DALINIRA_PACKAGE_DISTRO MATCHES "^(debian12|ubuntu2404)$")
 elseif(DALINIRA_PACKAGE_DISTRO STREQUAL "fedora")
   set(CPACK_RPM_PACKAGE_RELEASE "1")
   set(CPACK_RPM_PACKAGE_RELEASE_DIST ON)  # adds %{?dist}, e.g. .fc43
+  # Fedora strips debug data from Tor and rewrites already-stripped Gecko ELFs.
+  # Keep both BRP passes for everything outside the verified runtime trees.
+  configure_file("${CMAKE_CURRENT_LIST_DIR}/rpm-strip.sh.in"
+                 "${CMAKE_CURRENT_BINARY_DIR}/dalinira-rpm-strip" @ONLY
+                 FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                                  GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  string(APPEND CPACK_RPM_SPEC_MORE_DEFINE
+         "\n%global __brp_strip /usr/lib/rpm/brp-strip ${CMAKE_CURRENT_BINARY_DIR}/dalinira-rpm-strip"
+         "\n%global __brp_strip_comment_note /usr/lib/rpm/brp-strip-comment-note ${CMAKE_CURRENT_BINARY_DIR}/dalinira-rpm-strip %{__objdump}")
 elseif(NOT DALINIRA_PACKAGE_DISTRO STREQUAL "")
   message(FATAL_ERROR "DALINIRA_PACKAGE_DISTRO must be debian12, ubuntu2404 or fedora")
 else()

@@ -1,10 +1,10 @@
-name: Publish AUR packages
+name: Publish AUR package
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Published release to submit to the AUR packages
+        description: Published release to submit as dalinira-bin
         required: true
         default: v9.0.0
         type: string
@@ -15,15 +15,11 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [dalinira, dalinira-bin]
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-      AUR_PACKAGE: ${{ matrix.package }}
+      AUR_PACKAGE: dalinira-bin
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - name: Validate release and AUR credentials
@@ -56,6 +52,8 @@ jobs:
           sed -i "s/^sha256sums=('UNSET-reviewed-portable-archive-sha256')$/sha256sums=('${checksum}')/" "${RUNNER_TEMP}/PKGBUILD"
           sed -i "s/sha256sums = UNSET-reviewed-portable-archive-sha256$/sha256sums = ${checksum}/" "${RUNNER_TEMP}/.SRCINFO"
           grep -F "pkgver = ${version}" "${RUNNER_TEMP}/.SRCINFO"
+          grep -Fx "pkgbase = ${AUR_PACKAGE}" "${RUNNER_TEMP}/.SRCINFO"
+          test "$(sed -n 's/^pkgname = //p' "${RUNNER_TEMP}/.SRCINFO")" = "${AUR_PACKAGE}"
           grep -Fx "sha256sums=('${checksum}')" "${RUNNER_TEMP}/PKGBUILD"
           test "$(sed -n 's/^[[:space:]]*sha256sums = //p' "${RUNNER_TEMP}/.SRCINFO")" = "${checksum}"
           if grep -q SKIP "${RUNNER_TEMP}/PKGBUILD" "${RUNNER_TEMP}/.SRCINFO"; then exit 1; fi
