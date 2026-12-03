@@ -25,6 +25,7 @@ depends=(
   'libsecret'
   'libstdc++'
   'libxcb'
+  'libxkbcommon'
   'openssl'
   'libevent'
   'libcap'
@@ -35,9 +36,10 @@ depends=(
   'qt6-declarative'
   'qt6-imageformats'
   'qt6-svg'
-  # Native Wayland transport: libQt6WaylandCompositor (X11 sessions do not
-  # use it, but the binary links it).
+  # Wayland + XWayland + X11 QPA/runtime libraries (no compositor forced).
   'qt6-wayland'
+  'wayland'
+  'xcb-util-cursor'
   'sqlite'
   # The Gecko runtime (ELF dependencies of the GRE outside its own directory).
   'alsa-lib'

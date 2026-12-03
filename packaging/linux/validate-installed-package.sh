@@ -78,4 +78,39 @@ if [ "$production" = 1 ]; then
 fi
 python3 "$repo/tools/check_gecko_host_package.py" "$appdir/gecko-host/omni.ja"
 pass "Gecko host contains no test hooks"
-echo "UNTESTED: real Gecko GUI/media sessions require separate authorization and existing guards"
+# Verify runtime display plugins and libraries for Wayland, XWayland and X11
+# without forcing QT_QPA_PLATFORM or launching an engine/GUI session.
+qt_platforms_dir=""
+for candidate in \
+    /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms \
+    /usr/lib64/qt6/plugins/platforms \
+    /usr/lib/qt6/plugins/platforms; do
+  if [ -d "$candidate" ]; then
+    qt_platforms_dir="$candidate"
+    break
+  fi
+done
+[ -n "$qt_platforms_dir" ] || fail "Qt6 platforms plugin directory not found"
+[ -f "$qt_platforms_dir/libqxcb.so" ] || fail "Qt6 XCB (X11/XWayland) platform plugin missing in $qt_platforms_dir"
+if ldd "$qt_platforms_dir/libqxcb.so" 2>&1 | grep -q 'not found'; then
+  fail "Qt6 XCB plugin has unresolved libraries: $(ldd "$qt_platforms_dir/libqxcb.so" 2>&1)"
+fi
+wayland_plugins="$(find "$qt_platforms_dir" -maxdepth 1 -type f -name 'libqwayland*.so' | sort)"
+[ -n "$wayland_plugins" ] || fail "Qt6 Wayland platform plugin missing in $qt_platforms_dir"
+while IFS= read -r plugin; do
+  [ -z "$plugin" ] && continue
+  if ldd "$plugin" 2>&1 | grep -q 'not found'; then
+    fail "Qt6 Wayland plugin has unresolved libraries: $plugin"
+  fi
+done <<< "$wayland_plugins"
+ldconfig_cache="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p)"
+for req_lib in libX11.so.6 libxcb.so.1 libxcb-cursor.so.0 libwayland-client.so.0 libwayland-egl.so.1 libgtk-3.so.0 libgdk-3.so.0 libEGL.so.1 libGL.so.1; do
+  grep -Fq "$req_lib" <<< "$ldconfig_cache" || fail "missing runtime display library: $req_lib"
+done
+pass "Qt6 Wayland + XCB (X11/XWayland) plugins and GTK3/EGL/OpenGL libraries resolved"
+if ldd "$appdir/dalinira-browser" 2>&1 | grep -q 'libQt6WaylandCompositor'; then
+  pass "binary links Qt6WaylandCompositor (Native Wayland + XWayland + X11 transport)"
+else
+  pass "binary uses X11/XWayland Gecko transport on this baseline (Qt6 Wayland + XCB plugins ready)"
+fi
+echo "UNTESTED: real Native Wayland compositor, XWayland, and native X11 display sessions require separate authorization and guards (Xvfb is not a Native Wayland verification)"

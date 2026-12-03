@@ -39,8 +39,8 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_GENERATE_SHLIBS OFF)
 string(REGEX REPLACE "^/" "" _dalinira_prefix_rel "${CMAKE_INSTALL_PREFIX}")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${_dalinira_prefix_rel}/lib/dalinira-browser/gecko")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "qt6-image-formats-plugins, ffmpeg, bubblewrap, zlib1g")
-set(CPACK_DEBIAN_PACKAGE_SUGGESTS "qt6-wayland")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "qt6-image-formats-plugins, qt6-wayland, libxcb-cursor0, libegl1, libgl1, ffmpeg, bubblewrap, zlib1g")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libpulse0")
 
 # ---- Fedora ----
 set(CPACK_RPM_PACKAGE_LICENSE "GPL-3.0-only")
@@ -50,8 +50,8 @@ set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)
 # The dedicated Gecko libraries are private to DaliNira.
 set(CPACK_RPM_PACKAGE_AUTOPROV OFF)
-set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtimageformats, /usr/bin/ffmpeg, /usr/bin/bwrap")
-set(CPACK_RPM_PACKAGE_SUGGESTS "qt6-qtwayland")
+set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtimageformats, qt6-qtwayland, xcb-util-cursor, libglvnd-egl, libglvnd-glx, /usr/bin/ffmpeg, /usr/bin/bwrap")
+set(CPACK_RPM_PACKAGE_RECOMMENDS "pulseaudio-libs")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
     /usr/share/applications /usr/share/icons /usr/share/icons/hicolor)
 

@@ -52,6 +52,20 @@ class ExtractionTests(unittest.TestCase):
                 while stream.read(1024):
                     pass
 
+    def test_extract_symlinked_archive_file(self):
+        import subprocess
+        data = archive([('safe', tarfile.REGTYPE)])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_archive = root / 'runtime.tar.zst'
+            compressed = subprocess.check_output(['zstd', '-q', '-c'], input=data)
+            real_archive.write_bytes(compressed)
+            link_archive = root / 'linked.tar.zst'
+            link_archive.symlink_to(real_archive)
+            dest = root / 'out'
+            module.extract(link_archive, dest)
+            self.assertEqual((dest / 'safe').read_bytes(), b'data')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -64,6 +64,9 @@ def extract_tar(stream, target):
 
 
 def extract(archive, target):
+    archive_path = Path(archive).resolve(strict=True)
+    if not archive_path.is_file():
+        raise ValueError('archive must be a regular file')
     target = Path(target)
     if target.exists() or target.is_symlink():
         raise ValueError('destination must not already exist')
@@ -71,7 +74,7 @@ def extract(archive, target):
     with tempfile.TemporaryDirectory(prefix='.gecko-extract-', dir=target.parent) as tmp:
         staging = Path(tmp) / 'runtime'
         staging.mkdir()
-        with subprocess.Popen(['zstd', '-q', '-d', '-c', '--', str(archive)], stdout=subprocess.PIPE,
+        with subprocess.Popen(['zstd', '-q', '-d', '-c', '--', str(archive_path)], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL) as proc:
             try:
                 bounded = BoundedReader(proc.stdout)
