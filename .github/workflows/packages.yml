@@ -115,6 +115,10 @@ jobs:
     needs: [metadata, gecko-runtime]
     runs-on: ubuntu-latest
     container: debian:12
+    # Build under /tmp so security checks do not treat the runner's world-writable
+    # /__w checkout mount as an untrusted Gecko host or Tor bundle directory.
+    env:
+      DALINIRA_BUILD_DIR: /tmp/dalinira-portable-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Install build dependencies
         run: |
@@ -140,38 +144,44 @@ jobs:
           python3 tools/extract_gecko_runtime.py gecko-runtime.tar.zst gre
           python3 tools/check_gecko_release.py gre
           python3 -I tools/package_tor_runtime.py fetch tor-runtime
-          cmake -S . -B build -G Ninja \
+          cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DCMAKE_INSTALL_BINDIR=lib/dalinira-browser \
             -DDALINIRA_GECKO_TEST_HOOKS=OFF \
             -DDALINIRA_GECKO_RUNTIME_PACKAGE="${GITHUB_WORKSPACE}/gre" \
             -DDALINIRA_TOR_RUNTIME_PACKAGE="${GITHUB_WORKSPACE}/tor-runtime" \
+            -DDALINIRA_TEST_ISOLATION_ROOT="${GITHUB_WORKSPACE}/.ci-test-isolation/test-isolation" \
             -DDALINIRA_SECURITY_REGRESSION_GATE=ON
-          cmake --build build --parallel 2
+          cmake --build "$DALINIRA_BUILD_DIR" --parallel 2
 
       # Ordinary tests and the security regression gate block the job. The
       # security baselines run as their own reported step: their recorded
       # vulnerabilities stay visible (step status, log, report, job summary)
       # without failing the job; production release approval is separate.
-      # Engine-free tests only: tests that start the real Gecko runtime
-      # (real-*, contained, headless proxy containment, X11) are excluded.
+      # Engine-free tests only: tests that start the real Gecko runtime or
+      # require host user namespaces (blocked by Docker seccomp in this
+      # container: sealed namespace tests and Tor netns offline launch) are
+      # excluded here; host namespace tests run in ci.yml's host job and
+      # --check-tor-runtime + fail-closed Tor isolation still run here.
       - name: Non-GUI tests
         if: ${{ inputs.run_tests }}
         env:
           QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/qt6/plugins
         run: >-
-          ctest --test-dir build --output-on-failure --timeout 180
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure --timeout 180
           -LE "gui|live|security-baseline|security-regression"
-          -E "real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|newtab-security"
+          -E "real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|startup-cancellation-sealed|newtab-security|^browser-tor-official-offline$"
 
       - name: Security regression gate
         if: ${{ inputs.run_tests }}
         env:
           QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/qt6/plugins
         run: |
           status=0
-          ctest --test-dir build --output-on-failure -L security-regression --timeout 900 > security-regression.txt 2>&1 || status=$?
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -L security-regression --timeout 900 > security-regression.txt 2>&1 || status=$?
           cat security-regression.txt
           exit "$status"
 
@@ -180,9 +190,10 @@ jobs:
         continue-on-error: true
         env:
           QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/qt6/plugins
         run: |
           status=0
-          ctest --test-dir build --output-on-failure -L security-baseline --timeout 900 > security-baseline.txt 2>&1 || status=$?
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -L security-baseline --timeout 900 > security-baseline.txt 2>&1 || status=$?
           cat security-baseline.txt
           python3 -I scripts/security_findings_report.py --manifest browser/native/tests/security_known_findings.json \
             --baseline-log security-baseline.txt --gate-log security-regression.txt --output security-findings.md
@@ -204,7 +215,7 @@ jobs:
         run: |
           version="${{ needs.metadata.outputs.version }}"
           stage="${GITHUB_WORKSPACE}/release-root"
-          DESTDIR="${stage}" cmake --install build
+          DESTDIR="${stage}" cmake --install "$DALINIRA_BUILD_DIR"
           install -dm755 "${stage}/usr/bin"
           ln -sf ../lib/dalinira-browser/dalinira-browser "${stage}/usr/bin/dalinira-browser"
           mkdir -p dist
