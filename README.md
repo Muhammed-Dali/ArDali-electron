@@ -246,39 +246,42 @@ other browsers.
 
 ## Installation
 
-DaliNira packages target Linux x86_64. Version 9.0.0 is in development.
-The examples below use the published [8.0.2 browser release][browser-release].
-For a newer published browser version, choose the same distribution-specific
-asset from [GitHub Releases][browser-releases]. Gecko runtime releases contain
-engine files for packaging and development.
+DaliNira packages target Linux x86_64. Open the latest published DaliNira
+Browser release on [GitHub Releases][browser-releases] and choose the asset
+for your distribution. Gecko runtime releases provide engine files for
+packaging and development.
+
+For Debian, Ubuntu and Fedora, place the selected package in a separate
+download directory and run the matching command from that directory. Download
+`SHA256SUMS-native-packages` from the same release to verify the package:
+
+```bash
+sha256sum --ignore-missing --check SHA256SUMS-native-packages
+```
 
 ### Debian 12
 
-Download the [Debian 12 DEB][debian-deb], then run this in the download directory.
+Download the DEB ending in `.debian12_amd64.deb`.
 
 ```bash
-sudo apt install ./dalinira-browser_8.0.2-1.debian12_amd64.deb
+sudo apt install ./dalinira-browser_*.debian12_amd64.deb
 ```
 
 ### Ubuntu 24.04 LTS
 
-Download the [Ubuntu 24.04 DEB][ubuntu-deb], then run this in the download directory.
+Download the DEB ending in `.ubuntu2404_amd64.deb`.
 
 ```bash
-sudo apt install ./dalinira-browser_8.0.2-1.ubuntu2404_amd64.deb
+sudo apt install ./dalinira-browser_*.ubuntu2404_amd64.deb
 ```
 
 ### Fedora
 
-Download the [Fedora 44 RPM][fedora-rpm], then run this in the download directory.
-For another release, match the RPM's `fc` suffix to the target Fedora version.
+Download the x86_64 RPM whose `fc` suffix matches your Fedora version.
 
 ```bash
-sudo dnf install ./dalinira-browser-8.0.2-1.fc44.x86_64.rpm
+sudo dnf install ./dalinira-browser-*.fc*.x86_64.rpm
 ```
-
-The release also supplies [SHA256SUMS-native-packages][native-checksums] for
-checking DEB and RPM downloads before installation.
 
 ### Arch Linux, CachyOS, EndeavourOS and Manjaro
 
@@ -336,42 +339,23 @@ signed repository continue receiving updates under the existing `dalinira` name.
 
 ### Portable Linux
 
-Download the [portable archive][portable-archive] and its [SHA256SUMS][portable-checksums]
-from the same release. The archive contains a `usr/` tree and requires the host
-runtime dependencies. The published 8.0.2 archive uses a fixed `/usr` prefix.
-Use a native package if you want the package manager to own and update the files.
-Use the archive route on a system without a package-managed DaliNira install.
+Download the browser archive ending in `-linux-x86_64.tar.zst` and
+`SHA256SUMS` from the same [GitHub release][browser-releases]. For an archive
+with bundled Gecko, keep the extracted directory tree together and run the
+following from the download directory. The archive uses the host's runtime
+dependencies. For older archives that use a fixed `/usr` prefix, follow the
+installation instructions shipped with that release.
 
 ```bash
-archive=dalinira-browser-8.0.2-linux-x86_64.tar.zst
-awk -v archive="$archive" '$2 == archive { print }' SHA256SUMS | sha256sum --check - &&
-  stage="$(mktemp -d)" &&
-  tar --zstd -xf "$archive" -C "$stage" &&
-  sudo cp -a "$stage/usr/." /usr/ &&
-  dalinira-browser
-```
-
-Once 9.0.0 is published, download `dalinira-browser-9.0.0-linux-x86_64.tar.zst`
-and `SHA256SUMS` from its release. The Gecko runtime is located beside the
-browser executable, so keep the extracted directory tree together.
-
-```bash
-archive=dalinira-browser-9.0.0-linux-x86_64.tar.zst
-awk -v archive="$archive" '$2 == archive { print }' SHA256SUMS | sha256sum --check - &&
-  stage="$(mktemp -d "$HOME/dalinira-9.0.0.XXXXXXXX")" &&
+read -r -p 'Downloaded archive filename: ' archive &&
+  awk -v archive="$archive" '$2 == archive { print }' SHA256SUMS | sha256sum --check - &&
+  stage="$(mktemp -d "$HOME/dalinira-portable.XXXXXXXX")" &&
   tar --zstd -xf "$archive" -C "$stage" &&
   "$stage/usr/bin/dalinira-browser" --check-gecko-runtime &&
   "$stage/usr/bin/dalinira-browser"
 ```
 
 [browser-releases]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases
-[browser-release]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/tag/v8.0.2
-[debian-deb]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser_8.0.2-1.debian12_amd64.deb
-[ubuntu-deb]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser_8.0.2-1.ubuntu2404_amd64.deb
-[fedora-rpm]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser-8.0.2-1.fc44.x86_64.rpm
-[native-checksums]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/SHA256SUMS-native-packages
-[portable-archive]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/dalinira-browser-8.0.2-linux-x86_64.tar.zst
-[portable-checksums]: https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v8.0.2/SHA256SUMS
 [pacman-install]: https://muhammed-dali.github.io/DaliNira-Browser/pacman.html
 [pacman-config]: https://muhammed-dali.github.io/DaliNira-Browser/dalinira.repo
 [aur-package]: https://aur.archlinux.org/packages/dalinira-bin
