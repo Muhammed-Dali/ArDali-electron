@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/development-9.0.0-007ACC.svg?style=flat-square" alt="Development version 9.0.0">
+  <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest"><img src="https://img.shields.io/github/v/release/Muhammed-Dali/DaliNira-Browser?style=flat-square&color=007ACC&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-success.svg?style=flat-square" alt="License GPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-FCC624.svg?style=flat-square&logo=linux&logoColor=black" alt="Platform: Linux x86_64">
   <img src="https://img.shields.io/badge/engine-Mozilla%20Gecko-E66000.svg?style=flat-square&logo=firefoxbrowser&logoColor=white" alt="Engine: Mozilla Gecko">
@@ -21,12 +21,12 @@
 <p align="center">
   <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases">Releases</a> ·
   <a href="https://muhammed-dali.github.io/DaliNira-Browser/">Website</a> ·
-  <a href="docs/RELEASE_NOTES_v9.0.0.md">Release notes</a> ·
+  <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">Release notes</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/dalinira-new-tab.png" width="100%" alt="DaliNira 9.0.0 New Tab page with the search box, shortcuts, analog clock and toolbar">
+  <img src="docs/images/dalinira-new-tab.png" width="100%" alt="DaliNira Browser New Tab page with the search box, shortcuts, analog clock and toolbar">
 </p>
 
 ## What is DaliNira?
@@ -38,10 +38,10 @@ settings, downloads, a password vault, content blocking, audio tools and
 installable web apps. There is no account and no built-in telemetry; your data
 stays in your profile on your computer.
 
-DaliNira 9.0.0 uses Gecko as its only engine. The Chromium (QtWebEngine) and
+DaliNira uses Gecko as its only engine. The Chromium (QtWebEngine) and
 WebKitGTK engines of earlier releases have been removed.
 
-## What's new in 9.0.0
+## Highlights
 
 - **Gecko-only browser:** one engine, a dedicated Gecko host and fixed native actors.
 - **Native Wayland presentation** with an X11 fallback.
@@ -53,8 +53,9 @@ WebKitGTK engines of earlier releases have been removed.
   Tracking Protection in Strict mode by default.
 - **Lang Password**, the local password vault, with a recovery key.
 
-The full list is in the [release notes](docs/RELEASE_NOTES_v9.0.0.md) and the
-[changelog](CHANGELOG.md).
+Release details are in
+[GitHub Releases](https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest)
+and the [changelog](CHANGELOG.md).
 
 ## Engine and display
 
@@ -150,8 +151,8 @@ are configured under **Settings → Web apps → Quick Access**.
 - **Adult content protection:** an optional domain list that blocks pages
   classified as adult content.
 
-DaliNira 9.0.0 no longer includes the native DaliNira filter engine of the 8.0
-series; ad and tracker blocking is provided by uBlock Origin and Gecko's
+DaliNira no longer includes the native filter engine of earlier releases;
+ad and tracker blocking is provided by uBlock Origin and Gecko's
 tracking protection.
 
 ### Privacy protections
@@ -413,7 +414,7 @@ AI serves as a development assistant, while responsibility for technical decisio
 - [Building](docs/BUILDING.md): dependencies and build options
 - [Testing](docs/TESTING.md): test tiers and how to run them
 - [Debugging](docs/DEBUGGING.md): diagnostics and logging
-- [Release notes 9.0.0](docs/RELEASE_NOTES_v9.0.0.md)
+- [Release notes](https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest) · [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
 ## Contact

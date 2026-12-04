@@ -1,6 +1,6 @@
 # DaliNira Browser 9.0.0
 
-Not released yet.
+Released on 3 December 2026.
 
 DaliNira Browser 9.0.0 is a major release. DaliNira is now a single-engine
 browser built on **Mozilla Gecko**, presented natively on Wayland. It adds

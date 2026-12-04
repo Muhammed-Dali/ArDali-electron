@@ -2,7 +2,7 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
-## [9.0.0] - Unreleased
+## [9.0.0] - 2026-12-03
 
 ### Changed
 
