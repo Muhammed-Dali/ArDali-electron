@@ -277,6 +277,54 @@ void testFanLayout() {
   wait(250);
   checkVisible({QStringLiteral("0")});
   CHECK(previous->isVisible() && next->isVisible());
+
+  // Non-Wayland (X11/XWayland/offscreen) overlays must stay opaque native
+  // children clipped by setMask() instead of requesting an ARGB child visual
+  // via WA_TranslucentBackground (which corrupts XCB backing-store blits).
+  if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+    QWidget *arc = host.findChild<QWidget *>(QStringLiteral("webAppQuickLauncherArc"));
+    CHECK(arc && arc->isVisible());
+    CHECK(arc && !arc->testAttribute(Qt::WA_TranslucentBackground));
+    CHECK(arc && !arc->mask().isEmpty());
+    CHECK(!launcher.orb()->testAttribute(Qt::WA_TranslucentBackground));
+    CHECK(!launcher.orb()->mask().isEmpty());
+    QWidget *item0 = launcher.itemButton(QStringLiteral("0"));
+    CHECK(item0 && !item0->testAttribute(Qt::WA_TranslucentBackground));
+    CHECK(item0 && !item0->mask().isEmpty());
+    // Simulate keepOverlayAboveNativePage() creating native child winIds.
+    if (arc) arc->winId();
+    launcher.orb()->winId();
+    item0->winId();
+    wait(20);
+    CHECK(arc && !arc->testAttribute(Qt::WA_TranslucentBackground));
+    CHECK(arc && !arc->mask().isEmpty());
+    CHECK(!launcher.orb()->testAttribute(Qt::WA_TranslucentBackground));
+    CHECK(!launcher.orb()->mask().isEmpty());
+    CHECK(!item0->testAttribute(Qt::WA_TranslucentBackground));
+    CHECK(!item0->mask().isEmpty());
+    const QImage orbRendered = launcher.orb()->grab().toImage();
+    CHECK(!orbRendered.isNull());
+    if (!orbRendered.isNull()) CHECK(orbRendered.pixelColor(orbRendered.rect().center()).alpha() == 255);
+    const QImage arcRendered = arc ? arc->grab().toImage() : QImage();
+    CHECK(!arcRendered.isNull());
+    if (!arcRendered.isNull()) CHECK(arcRendered.pixelColor(arcRendered.rect().center()).alpha() == 255);
+  }
+
+  // Floating ARGB orb (used on composited X11/XWayland) must render with true
+  // alpha transparency instead of a 1-bit XShape mask, while keeping circular
+  // hit-testing.
+  dalinira::webapp::QuickLauncherOrb floatingOrb(&host, true, true);
+  floatingOrb.resize(WebAppQuickLauncher::kOrbSize, WebAppQuickLauncher::kOrbSize);
+  CHECK(floatingOrb.testAttribute(Qt::WA_TranslucentBackground));
+  CHECK(floatingOrb.testAttribute(Qt::WA_ShowWithoutActivating));
+  CHECK(floatingOrb.mask().isEmpty());
+  CHECK(floatingOrb.containsPoint(floatingOrb.rect().center()));
+  CHECK(!floatingOrb.containsPoint(QPoint(0, 0)));
+  QImage floatingImage(floatingOrb.size(), QImage::Format_ARGB32_Premultiplied);
+  floatingImage.fill(Qt::transparent);
+  floatingOrb.render(&floatingImage);
+  CHECK(floatingImage.pixelColor(0, 0).alpha() == 0);
+  CHECK(floatingImage.pixelColor(floatingImage.rect().center()).alpha() == 255);
 }
 
 void testSettings() {

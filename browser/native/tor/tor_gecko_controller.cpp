@@ -329,6 +329,10 @@ void TorGeckoController::shutdownAll() {
   if (session_.state() != TorSessionState::Disabled) {
     session_.disable();
   }
+  activeProfileDir_.clear();
+  activeRunDir_.clear();
+  activeSocksIsolationNonce_.clear();
+  identityGeneration_ = 0;
 }
 
 }  // namespace dalinira::tor

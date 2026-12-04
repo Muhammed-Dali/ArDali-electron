@@ -65,6 +65,7 @@ class TorControlPopup final : public QFrame {
   QLabel *identityInfoLabel_ = nullptr;
   QLabel *anonymityNoticeLabel_ = nullptr;
   bool updatingToggle_ = false;
+  bool autoOpenTorTabOnConnect_ = false;
 };
 
 // Toolbar pill button matching DaliNira's navigation bar controls.

@@ -164,25 +164,35 @@ void BrowserWindow::fillCurrentPageFromVault() {
            CredentialVaultManager::canonicalHttpsOrigin(guardedView->url()) == origin;
   };
 
+  // Only vaults that hold (or, while locked, hint at) a login for this site:
+  // a site without a saved login never prompts to unlock.
   const QVector<VaultMetadata> vaults = vault->vaultsForOrigin(pageUrl);
   if (vaults.isEmpty()) return;
+  // Numbered entries keep duplicate labels apart; the choice is resolved by
+  // position, never by matching the label text.
+  const auto chooseIndex = [this](const QString &title, const QStringList &labels) -> int {
+    QStringList items;
+    for (int i = 0; i < labels.size(); ++i) items.append(QStringLiteral("%1. %2").arg(i + 1).arg(labels.at(i)));
+    bool ok = false;
+    const QString selected = QInputDialog::getItem(this, title, title, items, 0, false, &ok);
+    return ok ? items.indexOf(selected) : -1;
+  };
   int vaultIndex = 0;
   if (vaults.size() > 1) {
     QStringList names;
     for (const VaultMetadata &metadata : vaults) names.append(metadata.name);
-    bool ok = false;
-    const QString selected = QInputDialog::getItem(
-        this, I18n::text(QStringLiteral("passwords.choose_vault")),
-        I18n::text(QStringLiteral("passwords.choose_vault")), names, 0, false, &ok);
-    if (!ok || !stillSameActiveDocument()) return;
-    vaultIndex = names.indexOf(selected);
-    if (vaultIndex < 0) return;
+    vaultIndex = chooseIndex(I18n::text(QStringLiteral("passwords.choose_vault")), names);
+    if (vaultIndex < 0 || vaultIndex >= vaults.size() || !stillSameActiveDocument()) return;
   }
   const QString vaultId = vaults.at(vaultIndex).id;
-  VaultUnlockDialog unlock(vault, origin, this, VaultUnlockDialog::Purpose::ReauthenticateForAutofill, vaultId);
-  if (unlock.exec() != QDialog::Accepted || !stillSameActiveDocument() ||
-      !vault->hasSensitiveAuthorization(vaultId)) {
-    return;
+  // Within the re-authentication window (the vault's auto-lock time) an
+  // unlocked vault fills without asking again.
+  if (vault->isVaultLocked(vaultId) || !vault->hasSensitiveAuthorization(vaultId)) {
+    VaultUnlockDialog unlock(vault, origin, this, VaultUnlockDialog::Purpose::ReauthenticateForAutofill, vaultId);
+    if (unlock.exec() != QDialog::Accepted || !stillSameActiveDocument() ||
+        !vault->hasSensitiveAuthorization(vaultId)) {
+      return;
+    }
   }
 
   QVector<CredentialMetadata> records;
@@ -192,15 +202,11 @@ void BrowserWindow::fillCurrentPageFromVault() {
   if (records.isEmpty()) return;
   int recordIndex = 0;
   if (records.size() > 1) {
-    QStringList names;
-    for (const CredentialMetadata &record : records) names.append(record.username);
-    bool ok = false;
-    const QString selected = QInputDialog::getItem(
-        this, I18n::text(QStringLiteral("passwords.choose_account")),
-        I18n::text(QStringLiteral("passwords.choose_account")), names, 0, false, &ok);
-    if (!ok || !stillSameActiveDocument()) return;
-    recordIndex = names.indexOf(selected);
-    if (recordIndex < 0) return;
+    // Never list full identities: masked, numbered, selected by position.
+    QStringList identities;
+    for (const CredentialMetadata &record : records) identities.append(CredentialVaultManager::maskIdentity(record.username));
+    recordIndex = chooseIndex(I18n::text(QStringLiteral("passwords.choose_account")), identities);
+    if (recordIndex < 0 || recordIndex >= records.size() || !stillSameActiveDocument()) return;
   }
 
   if (!stillSameActiveDocument() || !vault->hasSensitiveAuthorization(vaultId)) return;
@@ -211,7 +217,68 @@ void BrowserWindow::fillCurrentPageFromVault() {
       secret.username.isEmpty() || secret.password.isEmpty() || !stillSameActiveDocument()) {
     return;
   }
-  guardedView->fillLoginForm(expectedDocId, origin, secret.username, secret.password, {});
+  guardedView->fillLoginForm(expectedDocId, origin, secret.username, secret.password, [origin](bool ok) {
+    if (!ok) qWarning() << "LangPassword autofill failed for" << origin;
+  });
+  secret.wipe();
+}
+
+void BrowserWindow::fillCurrentPageFromVaultRecord(const QString &recordId) {
+  if (recordId.isEmpty() || isIncognito() || isActiveTabTor() ||
+      !currentEngineSupports(dalinira::engine::EngineCapability::PasswordAutofill)) {
+    return;
+  }
+  if (!services_.profileService || !services_.profileService->isPasswordAutofillEnabled()) return;
+  auto *vault = services_.profileService->credentialVault();
+  if (!vault || !vault->exists()) return;
+  const int tabIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (tabIndex < 0 || tabIndex >= tabs_.size()) return;
+  auto *view = currentEngineView();
+  if (!view || tabs_.at(tabIndex).engineView != view || tabs_.at(tabIndex).isInternal ||
+      tabs_.at(tabIndex).isTor || view->isPrivateBrowsing() || view->isLoading()) {
+    return;
+  }
+  const QUrl pageUrl = tabActionUrl(tabIndex);
+  const QString origin = CredentialVaultManager::canonicalHttpsOrigin(pageUrl);
+  const QString expectedDocId = view->documentId();
+  if (origin.isEmpty() || expectedDocId.isEmpty() ||
+      CredentialVaultManager::canonicalHttpsOrigin(view->url()) != origin) {
+    return;
+  }
+  const uint64_t expectedTabId = tabs_.at(tabIndex).id;
+  const QPointer<dalinira::engine::EngineView> guardedView(view);
+  const auto stillSameActiveDocument = [this, guardedView, expectedTabId, expectedDocId, origin]() -> bool {
+    if (isIncognito() || !guardedView || currentEngineView() != guardedView) return false;
+    const int currentIdx = tabStrip_ ? tabStrip_->currentIndex() : -1;
+    if (currentIdx < 0 || currentIdx >= tabs_.size()) return false;
+    const auto &tab = tabs_.at(currentIdx);
+    if (tab.id != expectedTabId || tab.engineView != guardedView || tab.isInternal || tab.isTor) return false;
+    if (guardedView->isPrivateBrowsing() || guardedView->isLoading()) return false;
+    if (guardedView->documentId() != expectedDocId) return false;
+    return CredentialVaultManager::canonicalHttpsOrigin(tabActionUrl(currentIdx)) == origin &&
+           CredentialVaultManager::canonicalHttpsOrigin(guardedView->url()) == origin;
+  };
+
+  const QString vaultId = vault->owningVaultId(recordId);
+  if (vaultId.isEmpty()) return;
+  if (vault->isVaultLocked(vaultId) || !vault->hasSensitiveAuthorization(vaultId)) {
+    VaultUnlockDialog unlock(vault, origin, this, VaultUnlockDialog::Purpose::ReauthenticateForAutofill, vaultId);
+    if (unlock.exec() != QDialog::Accepted || !stillSameActiveDocument() ||
+        !vault->hasSensitiveAuthorization(vaultId)) {
+      return;
+    }
+  }
+  if (!stillSameActiveDocument()) return;
+  CredentialSecret secret;
+  const auto wipeSecret = qScopeGuard([&secret] { secret.wipe(); });
+  if (!vault->reveal(recordId, &secret)) return;
+  if (CredentialVault::canonicalHttpsOrigin(QUrl(secret.origin)) != origin ||
+      secret.username.isEmpty() || secret.password.isEmpty() || !stillSameActiveDocument()) {
+    return;
+  }
+  guardedView->fillLoginForm(expectedDocId, origin, secret.username, secret.password, [origin](bool ok) {
+    if (!ok) qWarning() << "LangPassword autofill failed for" << origin;
+  });
   secret.wipe();
 }
 

@@ -126,6 +126,8 @@ class QProgressBar;
 class TabHoverCard;
 class DownloadUiModel;
 class DownloadPopup;
+class LangPasswordPopup;
+class LangPasswordInlineKey;
 class DownloadToolbarButton;
 
 namespace dalinira::desktop_tabs {
@@ -177,6 +179,10 @@ struct BrowserTabInfo {
   bool translationOffered = false;
   // The current page's own favicon reached the tab (reset per load).
   bool pageIconReported = false;
+  // Set by login-capture-v1 when the current top-level HTTPS document contains
+  // a conservative login form; automatically stale once documentId changes.
+  QString loginFormDocumentId;
+  QString loginFormOrigin;
   QPointer<PageTranslator> translator;
   bool isLoading = false;
   // Set when the UI language changed while this New Tab was in the
@@ -453,7 +459,9 @@ public:
       SettingsPage::Category category = SettingsPage::Category::Startup);
   void showPasswords();
   void showLangPassword(LangPasswordPage::Section section);
+  void toggleLangPasswordPopup();
   void fillCurrentPageFromVault();
+  void fillCurrentPageFromVaultRecord(const QString &recordId);
   void showAudioEffects();
   void showEqPresetBrowser();
   void showSongFinder();
@@ -549,6 +557,8 @@ public:
   void dismissSiteControlsBubble();
   bool isInsideSiteControls(QWidget *target, const QPoint &globalPos) const;
   void updateOmniboxLeadingIcon();
+  // Built-in engines use bundled icons; custom engines use their cached site icon.
+  QIcon searchEngineIconFor(const QString &engineName);
   QAction *omniboxLeadingAction() const { return searchEngineAction_; }
   void setTabActiveMediaForTesting(int tabIndex, bool camera, bool mic);
 
@@ -798,6 +808,13 @@ private:
   DownloadUiModel *downloadUiModel_ = nullptr;
   DownloadPopup *downloadPopup_ = nullptr;
   QToolButton *passwordsBtn_ = nullptr;
+  LangPasswordPopup *langPasswordPopup_ = nullptr;
+  LangPasswordInlineKey *langPasswordInlineKey_ = nullptr;
+  LangPasswordPopup *ensureLangPasswordPopup();
+  LangPasswordInlineKey *ensureLangPasswordInlineKey();
+  void triggerInlineKeyAutofill();
+  bool tabHasActiveLoginForm(int tabIndex, const QString &origin) const;
+  QIcon resolveSiteIconForOrigin(int tabIndex, const QUrl &originUrl) const;
   dalinira::tor::TorToolbarButton *torButton_ = nullptr;
   dalinira::tor::TorTabBanner *torBanner_ = nullptr;
   dalinira::tor::TorBrowserService *ownedTorService_ = nullptr;

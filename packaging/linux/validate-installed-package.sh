@@ -7,12 +7,14 @@ set -euo pipefail
 root=""
 expected_version=""
 production=0
+require_native_wayland=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || exit 2; root="${2%/}"; shift 2 ;;
     --version) [ $# -ge 2 ] || exit 2; expected_version="$2"; shift 2 ;;
     --no-start) shift ;;
     --production) production=1; shift ;;
+    --require-native-wayland) require_native_wayland=1; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -110,6 +112,8 @@ done
 pass "Qt6 Wayland + XCB (X11/XWayland) plugins and GTK3/EGL/OpenGL libraries resolved"
 if ldd "$appdir/dalinira-browser" 2>&1 | grep -q 'libQt6WaylandCompositor'; then
   pass "binary links Qt6WaylandCompositor (Native Wayland + XWayland + X11 transport)"
+elif [ "$require_native_wayland" = 1 ]; then
+  fail "binary does not link Qt6WaylandCompositor (Native Wayland + Tor required)"
 else
   pass "binary uses X11/XWayland Gecko transport on this baseline (Qt6 Wayland + XCB plugins ready)"
 fi

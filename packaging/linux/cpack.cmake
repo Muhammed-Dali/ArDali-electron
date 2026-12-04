@@ -60,7 +60,9 @@ set(CPACK_RPM_SPEC_MORE_DEFINE
 set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtimageformats, qt6-qtwayland, xcb-util-cursor, libglvnd-egl, libglvnd-glx, /usr/bin/ffmpeg, /usr/bin/bwrap")
 set(CPACK_RPM_PACKAGE_RECOMMENDS "pulseaudio-libs")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
-    /usr/share/applications /usr/share/icons /usr/share/icons/hicolor)
+    /usr/share/applications /usr/share/icons /usr/share/icons/hicolor
+    /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/mimetypes
+    /usr/share/mime /usr/share/mime/packages)
 
 if(DALINIRA_PACKAGE_DISTRO MATCHES "^(debian12|ubuntu2404)$")
   # Package version 9.0.0-1~debian12 ("~" sorts before a distribution's own

@@ -16,7 +16,7 @@ body:
     id: version
     attributes:
       label: DaliNira Browser version
-      placeholder: "9.0.0"
+      placeholder: "9.0.1"
     validations:
       required: true
   - type: input

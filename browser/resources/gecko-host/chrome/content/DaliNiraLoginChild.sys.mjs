@@ -42,6 +42,19 @@ export class DaliNiraLoginChild extends JSWindowActorChild {
       if (!again || again.form !== selected.form || again.username !== selected.username ||
           again.password !== selected.password) return { ok: false };
       selected.password.value = data.password;
+      // Notify modern SPA frameworks (React/Vue/etc.) after both values are
+      // written and all security checks have already completed.
+      try {
+        const EventCtor = win?.Event;
+        if (typeof EventCtor === 'function') {
+          for (const field of [selected.username, selected.password]) {
+            if (typeof field.dispatchEvent === 'function') {
+              field.dispatchEvent(new EventCtor('input', { bubbles: true }));
+              field.dispatchEvent(new EventCtor('change', { bubbles: true }));
+            }
+          }
+        }
+      } catch (_) {}
       return { ok: true };
     } catch (_) { return { ok: false }; }
   }

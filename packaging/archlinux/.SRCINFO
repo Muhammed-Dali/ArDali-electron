@@ -1,6 +1,6 @@
 pkgbase = dalinira-browser
 	pkgdesc = Native Qt/C++ desktop browser powered by Mozilla Gecko, with integrated privacy and media tools
-	pkgver = 9.0.0
+	pkgver = 9.0.1
 	pkgrel = 1
 	url = https://github.com/Muhammed-Dali/DaliNira-Browser
 	arch = x86_64
@@ -69,7 +69,7 @@ pkgbase = dalinira-browser
 	replaces = dalinira-webmedia
 	noextract = dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst
 	options = !strip
-	source = dalinira-browser-9.0.0.tar.gz::https://github.com/Muhammed-Dali/DaliNira-Browser/archive/refs/tags/v9.0.0.tar.gz
+	source = dalinira-browser-9.0.1.tar.gz::https://github.com/Muhammed-Dali/DaliNira-Browser/archive/refs/tags/v9.0.1.tar.gz
 	source = dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst
 	sha256sums = SKIP
 	sha256sums = 9d369344825f670eec8762e410c0746a228f06c25cc2794c8b0d0b4ba39f95c2

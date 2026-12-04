@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- DaliNira vault backup (.dlvault) file icon: same document shape as the
+     DaliLang .dl/.dali icons, in DaliNira cyan with a lock badge. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <path d="M30 8 H78 L104 34 V112 a8 8 0 0 1 -8 8 H30 a8 8 0 0 1 -8 -8 V16 a8 8 0 0 1 8 -8 Z"
+        fill="#0b3448" stroke="#16b8e7" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M78 8 V26 a8 8 0 0 0 8 8 H104 Z" fill="#7dd3fc" stroke="#16b8e7" stroke-width="4" stroke-linejoin="round"/>
+  <text x="58" y="84" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Arial, sans-serif"
+        font-size="56" font-weight="700" fill="#ffffff">D</text>
+  <g transform="translate(74 78)">
+    <rect x="0" y="14" width="40" height="30" rx="7" fill="#16b8e7" stroke="#0b3448" stroke-width="3"/>
+    <path d="M9 15 V10 a11 11 0 0 1 22 0 V15" fill="none" stroke="#16b8e7" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="20" cy="27" r="4.5" fill="#0b3448"/>
+    <rect x="18" y="28" width="4" height="9" rx="2" fill="#0b3448"/>
+  </g>
+</svg>

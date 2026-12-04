@@ -757,6 +757,31 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
     webApp_ = app;
     emit webAppChanged();
   });
+  connect(view, &GeckoSessionView::loginFormDetected, this,
+          [this](const QString &documentId, const QString &origin) {
+    if (privateBrowsing_ || !view_ || documentId != view_->documentId()) return;
+    emit loginFormDetected(documentId, origin);
+  });
+  connect(view, &GeckoSessionView::loginFieldFocusChanged, this,
+          [this](const QString &documentId, const QString &origin, bool focused,
+                 const QPoint &anchorPos, int fieldHeight) {
+    if (privateBrowsing_ || !view_ || documentId != view_->documentId()) return;
+    if (!focused || !engineActive_ || !isVisible()) {
+      emit loginFieldFocusChanged(documentId, origin, false, QPoint{}, 0);
+      return;
+    }
+    const qreal ratio = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+    const QPoint local(qBound(0, qRound(anchorPos.x() / ratio), qMax(0, width() - 1)),
+                       qBound(0, qRound(anchorPos.y() / ratio), qMax(0, height() - 1)));
+    const int scaledHeight = qMax(0, qRound(fieldHeight / ratio));
+    emit loginFieldFocusChanged(documentId, origin, true, mapToGlobal(local), scaledHeight);
+  });
+  connect(view, &GeckoSessionView::loginSubmitted, this,
+          [this](const QString &documentId, const QString &origin,
+                 const QString &username, const QString &password) {
+    if (privateBrowsing_ || !view_ || documentId != view_->documentId()) return;
+    emit loginSubmitted(documentId, origin, username, password);
+  });
   connect(view, &GeckoSessionView::documentChanged, this, [this](const QString &) {
     if (!webApp_.installable) return;
     webApp_ = {};

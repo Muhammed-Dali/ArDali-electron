@@ -1,5 +1,6 @@
 #include "credential_vault_manager.h"
 #include "password_manager_page.h"
+#include "vault_backup_dialog.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -31,6 +32,55 @@ int main(int argc, char **argv) {
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsRoot.path());
   app.setOrganizationName(QStringLiteral("DaliNiraTest"));
   app.setApplicationName(QStringLiteral("PasswordManagerPageTest"));
+  // Backup dialog: .dlvault suffix, live rules, submit gating, inline errors, secrets cleared.
+  {
+    assert(VaultBackupDialog::strengthScore({}) == 0);
+    assert(VaultBackupDialog::strengthScore(QStringLiteral("Ab1!")) <= 1);
+    assert(VaultBackupDialog::strengthScore(QStringLiteral("abcdefghijkl")) == 1);
+    assert(VaultBackupDialog::strengthScore(QStringLiteral("Abcdefgh1234!")) == 4);
+    assert(VaultBackupDialog::strengthScore(QStringLiteral("Abcdefgh1234!xyz")) == 4);
+    VaultBackupDialog exportDialog(VaultBackupDialog::Mode::Export);
+    exportDialog.setFilePath(settingsRoot.path() + QStringLiteral("/kasalar"));
+    assert(exportDialog.filePath().endsWith(QStringLiteral("/kasalar.dlvault")));
+    assert(exportDialog.confirmInput() && !exportDialog.submitButton()->isEnabled());
+    exportDialog.passwordInput()->setText(QStringLiteral("BackupPassword#2026"));
+    assert(!exportDialog.submitButton()->isEnabled());           // not confirmed yet
+    exportDialog.confirmInput()->setText(QStringLiteral("BackupPassword#2027"));
+    assert(!exportDialog.submitButton()->isEnabled());           // mismatch
+    exportDialog.confirmInput()->setText(QStringLiteral("BackupPassword#2026"));
+    assert(exportDialog.submitButton()->isEnabled());
+    exportDialog.passwordInput()->setText(QStringLiteral("weakpassword"));
+    exportDialog.confirmInput()->setText(QStringLiteral("weakpassword"));
+    assert(!exportDialog.submitButton()->isEnabled());           // rules not met
+    exportDialog.passwordInput()->setText(QStringLiteral("BackupPassword#2026"));
+    exportDialog.confirmInput()->setText(QStringLiteral("BackupPassword#2026"));
+    QString seenPath, seenPassword;
+    exportDialog.setAction([&](const QString &path, const QString &password) {
+      seenPath = path; seenPassword = password; return QStringLiteral("disk full");
+    });
+    exportDialog.submitButton()->click();
+    assert(seenPath == exportDialog.filePath() && seenPassword == QStringLiteral("BackupPassword#2026"));
+    assert(!exportDialog.errorLabel()->isHidden() && exportDialog.errorLabel()->text() == QStringLiteral("disk full"));
+    assert(exportDialog.passwordInput()->text().isEmpty() && !exportDialog.submitButton()->isEnabled());
+    exportDialog.reject();
+    assert(exportDialog.confirmInput()->text().isEmpty());
+
+    VaultBackupDialog importDialog(VaultBackupDialog::Mode::Import);
+    assert(!importDialog.confirmInput());
+    importDialog.passwordInput()->setText(QStringLiteral("anything"));
+    assert(!importDialog.submitButton()->isEnabled());           // no file chosen
+    importDialog.setFilePath(settingsRoot.path() + QStringLiteral("/old.dalinira-vault-backup"));
+    assert(importDialog.filePath().endsWith(QStringLiteral(".dalinira-vault-backup")));  // legacy kept
+    assert(importDialog.submitButton()->isEnabled());
+
+    VaultBackupDialog reauth(VaultBackupDialog::Mode::Reauthenticate);
+    int calls = 0;
+    reauth.setAction([&](const QString &, const QString &) { ++calls; return QString(); });
+    reauth.passwordInput()->setText(QStringLiteral("x"));
+    reauth.submitButton()->click();
+    assert(calls == 1 && reauth.result() == QDialog::Accepted && reauth.passwordInput()->text().isEmpty());
+    std::puts("[PASS] Vault backup dialog");
+  }
   const QString consentKey = QStringLiteral("browser/passwords/experimentalConsentAccepted");
   QSettings settings;
   const bool hadConsent = settings.contains(consentKey);
@@ -188,6 +238,14 @@ int main(int argc, char **argv) {
   assert(page.findChild<QPushButton *>(QStringLiteral("vault-add-credential")));
   assert(page.findChild<QPushButton *>(QStringLiteral("vault-lock")));
   assert(page.findChild<QComboBox *>(QStringLiteral("vault-auto-lock")));
+  {
+    // Auto-lock presets stop at 3 minutes; the default is 1 minute.
+    auto *autoLock = page.findChild<QComboBox *>(QStringLiteral("vault-auto-lock"));
+    assert(autoLock->count() == 4);
+    const int expected[] = {30 * 1000, 60 * 1000, 2 * 60 * 1000, 3 * 60 * 1000};
+    for (int i = 0; i < 4; ++i) assert(autoLock->itemData(i).toInt() == expected[i]);
+    assert(autoLock->currentData().toInt() == vault.autoLockTimeoutMs());
+  }
   assert(page.findChild<QPushButton *>(QStringLiteral("vault-disable")));
   assert(page.findChild<QPushButton *>(QStringLiteral("vault-change-master")));
   assert(page.findChild<QPushButton *>(QStringLiteral("vault-reset")));
@@ -221,6 +279,19 @@ int main(int argc, char **argv) {
   CredentialSecret iconRecordRead;
   assert(vault.reveal(vault.list().front().id, &iconRecordRead));
   assert(iconRecordRead.iconPngBase64.isEmpty());
+
+  // Category pill bar, category badge, and moveToCategory UI verification
+  assert(page.findChild<QWidget *>(QStringLiteral("vault-category-bar")));
+  assert(page.findChild<QPushButton *>(QStringLiteral("vault-add-category")));
+  assert(vault.moveToCategory(vault.list().front().id, QStringLiteral("Medya")));
+  QApplication::processEvents();
+  page.refresh();
+  QApplication::processEvents();
+  auto *catBadge = page.findChild<QLabel *>(QStringLiteral("credential-category-badge"));
+  assert(catBadge && catBadge->text() == QStringLiteral("Medya"));
+  for (QPushButton *button : page.findChildren<QPushButton *>()) {
+    assert(button->cursor().shape() == Qt::PointingHandCursor);
+  }
 
   PasswordManagerPage fallbackPage(&vault);
   fallbackPage.refresh();

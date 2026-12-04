@@ -279,6 +279,8 @@ TorGeckoController::NewIdentityResult TorBrowserService::requestNewIdentity(
     return res;
   }
 
+  lastError_.clear();
+  failClosedReason_.clear();
   lastNewNymRateLimited_ = res.torNewNymRateLimited;
   emit newIdentityCompleted(res.newGeneration, res.torNewNymRateLimited);
   return res;

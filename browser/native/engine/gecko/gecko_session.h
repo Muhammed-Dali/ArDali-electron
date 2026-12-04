@@ -170,6 +170,12 @@ class GeckoSessionView : public QObject {
   // web-app-v1: whether `documentId` is an installable web app (validated
   // by the IPC server).
   void webAppReported(const QString &documentId, const dalinira::engine::WebAppManifest &app);
+  // login-capture-v1: top-level HTTPS login form detected or submitted.
+  void loginFormDetected(const QString &documentId, const QString &origin);
+  void loginSubmitted(const QString &documentId, const QString &origin,
+                      const QString &username, const QString &password);
+  void loginFieldFocusChanged(const QString &documentId, const QString &origin,
+                              bool focused, const QPoint &anchorPos, int fieldHeight);
   // fullscreen-v1: the page entered (true) or left (false) element fullscreen.
   void fullScreenChanged(bool on);
   void networkRequested(const QJsonObject &request);
@@ -243,6 +249,8 @@ class GeckoSession : public QObject {
     // Explicit opt-in to tab-move-v1 (GeckoIpcServer::setTabMoveEnabled), only
     // with multiWindow.
     bool tabMove = false;
+    // Disabled in Tor sessions so Lang Password never touches Tor tabs.
+    bool loginCapture = true;
     bool testInput = false;  // GeckoHostProcess::Config::testInput (tests only)
     QString testExtensionXpi;  // GeckoHostProcess::Config::testExtensionXpi (tests only)
     QString standardFontsRoot;  // GeckoHostProcess::Config::standardFontsRoot

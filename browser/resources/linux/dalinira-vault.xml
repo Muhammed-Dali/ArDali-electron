@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- DaliNira vault backup (.dlvault). Recognised by extension and by the
+     binary signature at the start of the file, so a renamed backup is still
+     identified. Installed to share/mime/packages; the package manager's
+     shared-mime-info trigger rebuilds the MIME database. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-dalinira-vault">
+    <comment>DaliNira vault backup</comment>
+    <comment xml:lang="tr">DaliNira kasa yedeği</comment>
+    <comment xml:lang="fr">Sauvegarde de coffre DaliNira</comment>
+    <comment xml:lang="ar">نسخة احتياطية لخزينة DaliNira</comment>
+    <icon name="application-x-dalinira-vault"/>
+    <magic priority="80">
+      <match type="string" offset="0" value="\x89DLVAULT\r\n\x1a\n"/>
+    </magic>
+    <glob pattern="*.dlvault"/>
+  </mime-type>
+</mime-info>

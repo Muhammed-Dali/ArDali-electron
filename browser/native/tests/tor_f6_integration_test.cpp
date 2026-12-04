@@ -2,6 +2,7 @@
 #include "tor/tor_binary_locator.h"
 #include "tor/tor_browser_service.h"
 #include "tor/tor_ipc_guard.h"
+#include "tor/tor_new_tab_page.h"
 #include "tor/tor_ui_widgets.h"
 
 #include <QApplication>
@@ -451,8 +452,10 @@ void testServiceAndUiLifecycle(const QString &fakeTorPath) {
   TabStripWidget tabStrip;
   tabStrip.resize(640, 44);
   toolbarBtn.resize(120, 32);
-  popup->resize(360, 320);
   banner.resize(640, 38);
+  const int initialPopupHeight = popup->height();
+  check(initialPopupHeight >= 310 && popup->bootstrapSummaryLabel()->height() == 38,
+        "f6.ui.popup_has_stable_spacious_baseline");
 
   check(popup != nullptr, "f6.ui.popup_created");
   check(!popup->enableToggle()->isChecked(), "f6.ui.default_toggle_unchecked");
@@ -518,6 +521,8 @@ void testServiceAndUiLifecycle(const QString &fakeTorPath) {
   check(popup->newIdentityButton()->isEnabled(), "f6.ui.connected_new_identity_enabled");
   check(popup->newTorTabButton()->isEnabled(), "f6.ui.connected_new_tor_tab_enabled");
   check(popup->alertCard()->isHidden(), "f6.ui.connected_alert_hidden");
+  check(popup->height() == initialPopupHeight,
+        "f6.ui.popup_height_stays_stationary_during_bootstrap");
   // The toolbar button intentionally presents state through its icon color;
   // its localized tooltip remains available to assistive technology.
   check(!toolbarBtn.icon().isNull() && !toolbarBtn.toolTip().trimmed().isEmpty(),
@@ -579,6 +584,32 @@ void testServiceAndUiLifecycle(const QString &fakeTorPath) {
         "f6.service.disable_cleans_ephemeral_subdirs");
   check(!popup->enableToggle()->isChecked() && popup->alertCard()->isHidden(),
         "f6.ui.disable_resets_toggle_and_alert");
+  check(popup->stateBadgeLabel()->height() <= 32,
+        "f6.ui.state_badge_stays_compact_after_alert_hides");
+
+  // Tor New Tab notice label must get full heightForWidth without vertical clipping.
+  TorNewTabPage newTab(&svc);
+  newTab.resize(1000, 640);
+  newTab.show();
+  QApplication::processEvents();
+  auto *noticeLabel = newTab.findChild<QLabel *>(QStringLiteral("torNewTabNotice"));
+  check(noticeLabel != nullptr && noticeLabel->width() > 200 &&
+            noticeLabel->height() >= noticeLabel->heightForWidth(noticeLabel->width()),
+        "f6.ui.tor_new_tab_notice_not_clipped");
+
+  // Re-enable Tor under a brand-new ephemeral root after disableTor() -> New Identity
+  // must NOT fail trying to wipe the stale profile path from the previous root.
+  const QString ephRoot2 = ephParent.path() + QStringLiteral("/tor-runtime-2");
+  opts.ephemeralRootDirectory = ephRoot2;
+  QString enableErr2;
+  check(svc.enableTor(opts, &enableErr2) && waitFor([&svc]() { return svc.isConnected(); }, 8000),
+        "f6.service.reenable_under_fresh_root", enableErr2);
+  QString newIdErr2;
+  const auto newIdRes2 = svc.requestNewIdentity({}, &newIdErr2);
+  check(newIdRes2.ok && newIdRes2.newGeneration == 1 && svc.lastError().isEmpty() &&
+            popup->alertCard()->isHidden(),
+        "f6.service.new_identity_after_reenable_succeeds_cleanly", newIdErr2);
+  svc.disableTor();
 }
 
 }  // namespace

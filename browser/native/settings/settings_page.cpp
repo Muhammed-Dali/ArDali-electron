@@ -21,7 +21,9 @@
 #include "webapp/web_app_quick_launcher_settings.h"
 #include "newtab/new_tab_html.h"
 #include "core/keyboard_shortcut_service.h"
+#include "core/search_engine_definition.h"
 #include "core/web_app_installer.h"
+#include "newtab/new_tab_scheme.h"
 #include "newtab/new_tab_shortcuts.h"
 #include "layout/browser_layout.h"
 #include "layout/theme_catalog.h"
@@ -2085,8 +2087,33 @@ QWidget *SettingsPage::createAppearanceSection() {
 QWidget *SettingsPage::createSearchSection() {
   Section section = makeSection(I18n::text(QStringLiteral("settings.category.search")), I18n::text(QStringLiteral("settings.search.description")));
   auto *card = makeCard(section.page, I18n::text(QStringLiteral("settings.search.card")));
-  auto *engine = new QComboBox(card); engine->setObjectName(QStringLiteral("settings-search-engine")); engine->setAccessibleName(I18n::text(QStringLiteral("settings.search.default_engine"))); engine->addItems({QStringLiteral("Google"), QStringLiteral("DuckDuckGo"), QStringLiteral("Startpage"), QStringLiteral("Mojeek")});
-  if (profileService_) for (const auto &custom : profileService_->customSearchEngines()) engine->addItem(custom.name);
+  auto *engine = new QComboBox(card);
+  engine->setObjectName(QStringLiteral("settings-search-engine"));
+  engine->setAccessibleName(I18n::text(QStringLiteral("settings.search.default_engine")));
+  engine->setIconSize(QSize(18, 18));
+  const auto &builtIns = dalinira::core::searchEngineDefinitions();
+  const int builtInCount = static_cast<int>(builtIns.size());
+  for (const auto &def : builtIns) {
+    const QString id = QString::fromLatin1(def.id);
+    engine->addItem(BrowserIcons::searchEngineIcon(id), id);
+  }
+  const auto resolveCustomIcon = [this](const QString &urlTemplate) -> QIcon {
+    if (profileService_) {
+      const QUrl origin = searchEngineOriginUrl(urlTemplate);
+      if (origin.isValid()) {
+        const QIcon cached = cachedNewTabFavicon(profileService_, origin);
+        if (!cached.isNull()) return cached;
+        const QIcon preset = platformPresetFavicon(origin);
+        if (!preset.isNull()) return preset;
+      }
+    }
+    return BrowserIcons::icon(BrowserIcon::Search);
+  };
+  if (profileService_) {
+    for (const auto &custom : profileService_->customSearchEngines()) {
+      engine->addItem(resolveCustomIcon(custom.urlTemplate), custom.name);
+    }
+  }
   engine->setCurrentText(hooks_.searchEngine ? hooks_.searchEngine() : QStringLiteral("DuckDuckGo"));
   addRow(card, settingRow(card, I18n::text(QStringLiteral("settings.search.default_engine")), I18n::text(QStringLiteral("settings.search.default_engine_desc")), engine, BrowserIcon::Search, true));
   auto *suggestions = new QCheckBox(card); suggestions->setObjectName(QStringLiteral("settings-search-suggestions")); suggestions->setAccessibleName(I18n::text(QStringLiteral("settings.search.enable_suggestions"))); suggestions->setChecked(profileService_ ? profileService_->searchSuggestions()->isEnabled() : QSettings().value(QStringLiteral("browser/searchSuggestionsEnabled"), false).toBool()); suggestions->setEnabled(!profileService_ || !profileService_->isPrivate());
@@ -2098,6 +2125,7 @@ QWidget *SettingsPage::createSearchSection() {
   auto *customCard = makeCard(section.page, I18n::text(QStringLiteral("settings.search.custom_engines_card")));
   auto *customList = new QListWidget(customCard);
   customList->setObjectName(QStringLiteral("custom-search-engine-list"));
+  customList->setIconSize(QSize(20, 20));
   customList->setMinimumHeight(120);
   auto *buttons = new QWidget(customCard);
   auto *buttonsLayout = new QHBoxLayout(buttons);
@@ -2118,20 +2146,52 @@ QWidget *SettingsPage::createSearchSection() {
   section.layout->addWidget(customCard);
   section.layout->addStretch();
 
-  const auto refreshCustom = [this, customList, engine] {
-    const QString selected = engine->currentText();
-    customList->clear();
-    while (engine->count() > 4) engine->removeItem(4);
-    if (profileService_) {
-      for (const auto &custom : profileService_->customSearchEngines()) {
-        auto *item = new QListWidgetItem(QStringLiteral("%1\n%2").arg(custom.name, custom.urlTemplate), customList);
-        item->setData(Qt::UserRole, custom.name);
-        item->setData(Qt::UserRole + 1, custom.urlTemplate);
-        engine->addItem(custom.name);
+  const QPointer<QListWidget> customListPtr(customList);
+  const QPointer<QComboBox> enginePtr(engine);
+  const auto applyCustomEngineIcon = [this, customListPtr, enginePtr, resolveCustomIcon](const QString &name, const QString &urlTemplate) {
+    if (!customListPtr || !enginePtr) return;
+    const QIcon icon = resolveCustomIcon(urlTemplate);
+    for (int i = 0; i < customListPtr->count(); ++i) {
+      if (auto *item = customListPtr->item(i); item && item->data(Qt::UserRole).toString() == name) {
+        item->setIcon(icon);
       }
     }
-    const int index = engine->findText(selected);
-    engine->setCurrentIndex(index >= 0 ? index : 0);
+    const int comboIndex = enginePtr->findText(name);
+    if (comboIndex >= 0) enginePtr->setItemIcon(comboIndex, icon);
+    if (enginePtr->currentText() == name && hooks_.setSearchEngine) hooks_.setSearchEngine(name);
+  };
+
+  const auto refreshCustom = [this, customList, engine, builtInCount, resolveCustomIcon, applyCustomEngineIcon] {
+    const QString selected = hooks_.searchEngine ? hooks_.searchEngine() : engine->currentText();
+    const QString selectedCustom = customList->currentItem()
+        ? customList->currentItem()->data(Qt::UserRole).toString()
+        : QString{};
+    {
+      const QSignalBlocker blocker(engine);
+      customList->clear();
+      while (engine->count() > builtInCount) engine->removeItem(builtInCount);
+      if (profileService_) {
+        const bool allowNetworkFetch = QGuiApplication::platformName() != QLatin1String("offscreen");
+        for (const auto &custom : profileService_->customSearchEngines()) {
+          const QIcon icon = resolveCustomIcon(custom.urlTemplate);
+          auto *item = new QListWidgetItem(icon, QStringLiteral("%1\n%2").arg(custom.name, custom.urlTemplate), customList);
+          item->setData(Qt::UserRole, custom.name);
+          item->setData(Qt::UserRole + 1, custom.urlTemplate);
+          if (!selectedCustom.isEmpty() && custom.name == selectedCustom) customList->setCurrentItem(item);
+          engine->addItem(icon, custom.name);
+          const QUrl origin = searchEngineOriginUrl(custom.urlTemplate);
+          if (allowNetworkFetch && origin.isValid() && cachedNewTabFavicon(profileService_, origin).isNull()) {
+            const QString engineName = custom.name;
+            const QString tmpl = custom.urlTemplate;
+            requestSearchEngineFavicon(profileService_, origin, this, [applyCustomEngineIcon, engineName, tmpl] {
+              applyCustomEngineIcon(engineName, tmpl);
+            });
+          }
+        }
+      }
+      const int index = engine->findText(selected);
+      engine->setCurrentIndex(index >= 0 ? index : 0);
+    }
   };
   refreshCustom();
 
@@ -3005,7 +3065,7 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
   behaviorTitle->setObjectName(QStringLiteral("settings-card-title"));
   dalinira::i18n::bindText(behaviorTitle, QStringLiteral("webapp.quick.behavior"));
   cardLayout(behaviorCard)->addWidget(behaviorTitle);
-  const auto addBehaviorRow = [this, behaviorCard](const QString &key, QWidget *control) {
+  const auto addBehaviorRow = [behaviorCard](const QString &key, QWidget *control) {
     auto *row = settingRow(behaviorCard, I18n::text(key), {}, control);
     auto *label = row->findChild<QLabel *>(QStringLiteral("settings-row-title"));
     dalinira::i18n::bindText(label, key);
@@ -3015,7 +3075,7 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
     accessibleName();
     addRow(behaviorCard, row);
   };
-  const auto makeBehaviorCombo = [this, behaviorCard, addBehaviorRow](const QString &key, const QStringList &choices) {
+  const auto makeBehaviorCombo = [behaviorCard, addBehaviorRow](const QString &key, const QStringList &choices) {
     auto *combo = new QComboBox(behaviorCard);
     for (const QString &choice : choices) combo->addItem(I18n::text(choice));
     connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged,

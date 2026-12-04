@@ -8,7 +8,7 @@ on:
       release_ref:
         description: Existing v-prefixed release tag to build and publish
         required: true
-        default: v9.0.0
+        default: v9.0.1
 
 permissions:
   contents: write
@@ -53,10 +53,10 @@ jobs:
         with:
           ref: ${{ inputs.release_ref || github.ref_name }}
 
-      - name: Download the portable archive and the native packages
+      - name: Download the portable archive, Arch archive and native packages
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: "{portable,package-debian12,package-ubuntu2404,package-fedora}"
+          pattern: "{portable,arch-archive,package-debian12,package-ubuntu2404,package-fedora}"
           path: dist
           merge-multiple: true
 
@@ -65,14 +65,15 @@ jobs:
           version="${RELEASE_REF#v}"
           cd dist
           ls -l
-          # One portable archive (with the bundled Gecko runtime), two .deb
-          # and one .rpm, all named after this version. Arch packages go to
-          # the pacman repository instead (pacman-repo.yml), so they are not
-          # attached here.
+          # Portable Debian 12 archive, Arch Native Wayland archive (both with
+          # the bundled Gecko runtime), two .deb and one .rpm, all named after
+          # this version. Signed Arch .pkg.tar.zst packages go to the pacman
+          # repository (pacman-repo.yml), so they are not attached here.
           test -f "dalinira-browser-${version}-linux-x86_64.tar.zst"
+          test -f "dalinira-browser-${version}-arch-x86_64.tar.zst"
           test "$(ls ./*.deb | wc -l)" -eq 2
           test "$(ls ./*.rpm | wc -l)" -eq 1
-          test "$(ls | wc -l)" -eq 4
+          test "$(ls | wc -l)" -eq 5
           for asset in *; do
             case "$asset" in *"${version}"*) ;; *) echo "unversioned asset $asset" >&2; exit 1 ;; esac
           done
@@ -83,11 +84,13 @@ jobs:
         run: |
           version="${RELEASE_REF#v}"
           cd dist
-          sha256sum "dalinira-browser-${version}-linux-x86_64.tar.zst" > SHA256SUMS
+          sha256sum "dalinira-browser-${version}-linux-x86_64.tar.zst" \
+                    "dalinira-browser-${version}-arch-x86_64.tar.zst" > SHA256SUMS
           sha256sum ./*.deb ./*.rpm | sed 's#\./##' > SHA256SUMS-native-packages
           gh release create "${RELEASE_REF}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "DaliNira Browser ${version}" \
             --notes-file "../docs/RELEASE_NOTES_v${version}.md" \
-            "dalinira-browser-${version}-linux-x86_64.tar.zst" SHA256SUMS \
+            "dalinira-browser-${version}-linux-x86_64.tar.zst" \
+            "dalinira-browser-${version}-arch-x86_64.tar.zst" SHA256SUMS \
             ./*.deb ./*.rpm SHA256SUMS-native-packages

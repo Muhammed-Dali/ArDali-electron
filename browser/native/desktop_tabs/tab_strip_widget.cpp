@@ -827,9 +827,13 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
       painter.restore();
 
       // Keep the selected tab identifiable on both themes, including when the
-      // active fill matches the surrounding toolbar surface.
-      const QColor activeAccent = tabsUseLightTheme() ? QColor(QStringLiteral("#1873d1"))
-                                                      : QColor(QStringLiteral("#8ab4f8"));
+      // active fill matches the surrounding toolbar surface. Active Tor tabs
+      // recolor this existing accent line instead of adding a second top bar.
+      const QColor activeAccent = g.isTor
+          ? (tabsUseLightTheme() ? QColor(QStringLiteral("#7c3aed"))
+                                 : QColor(QStringLiteral("#a855f7")))
+          : (tabsUseLightTheme() ? QColor(QStringLiteral("#1873d1"))
+                                 : QColor(QStringLiteral("#8ab4f8")));
       painter.fillRect(QRect(r.left() + 2, r.top() + 2, r.width() - 4, 2), activeAccent);
     }
 
@@ -850,11 +854,8 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
       painter.fillRect(QRect(r.left() + 2, r.bottom() - 1, r.width() - 4, 2), gc);
     }
 
-    // 2c. Distinct Tor Tab Accent Bar & Pill Badge (visual separation from normal tabs)
-    if (g.isTor) {
-      const QColor torAccent(0x93, 0x33, 0xea);
-      painter.fillRect(QRect(r.left() + 2, r.top(), r.width() - 4, 3), torAccent);
-    }
+    // 2c. Distinct Tor Pill Badge inside the tab body (active top line is
+    // recolored in section 2 above; no extra stacked bar above the tab).
 
     QRect favRect = g.faviconRect;
     QRect txtRect = g.textRect;

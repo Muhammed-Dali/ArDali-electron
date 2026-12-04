@@ -25,6 +25,7 @@
 #include "core/default_browser_integration.h"
 #include "core/startup_preferences.h"
 #include "browser_window.h"
+#include "passwords/lang_password_popup.h"
 #include "webapp/web_app_panel_host.h"
 #include "webapp/web_app_quick_launcher_settings.h"
 #include "window/caption_button.h"
@@ -1271,7 +1272,7 @@ void BrowserWindow::setupUi() {
     }
   });
 
-  connect(passwordsBtn_, &QToolButton::clicked, this, &BrowserWindow::showPasswords);
+  connect(passwordsBtn_, &QToolButton::clicked, this, &BrowserWindow::toggleLangPasswordPopup);
   connect(bookmarkBtn_, &QToolButton::clicked, this, &BrowserWindow::toggleCurrentBookmark);
   connect(mainMenuBtn_, &QToolButton::clicked, this, &BrowserWindow::showMainMenu);
   if (services_.profileService) {
@@ -2071,6 +2072,106 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
     showEditableContextMenu(engineView, editFlags, globalPos);
   });
 
+  if (auto *geckoView = qobject_cast<dalinira::engine::GeckoEngineView *>(engineView)) {
+    connect(geckoView, &dalinira::engine::GeckoEngineView::loginSubmitted, this,
+            [this, tabId, geckoView](const QString &, const QString &origin,
+                                     const QString &username, const QString &password) {
+      if (langPasswordInlineKey_) langPasswordInlineKey_->dismiss();
+      if (isIncognito() || !services_.profileService) return;
+      auto *vault = services_.profileService->credentialVault();
+      // Requirement 1: Never save or prompt when no password vault exists.
+      if (!vault || !vault->exists()) return;
+      const int idx = findIndexByTabId(tabId);
+      if (idx < 0 || idx >= tabs_.size() || tabs_[idx].isTor || tabs_[idx].isInternal ||
+          tabs_[idx].engineView != geckoView || geckoView->isPrivateBrowsing()) {
+        return;
+      }
+      if (!tabStrip_ || tabStrip_->currentIndex() != idx) return;
+      const QUrl originUrl(origin);
+      const QIcon siteIcon = resolveSiteIconForOrigin(idx, originUrl);
+      if (!siteIcon.isNull()) {
+        cacheNewTabFavicon(services_.profileService, originUrl, siteIcon);
+      }
+      // If vault is unlocked and an identical credential is already saved, skip prompting.
+      if (!vault->isLocked()) {
+        for (const CredentialMetadata &meta : vault->forOrigin(originUrl)) {
+          if (meta.username.compare(username.trimmed(), Qt::CaseInsensitive) == 0 &&
+              vault->hasSensitiveAuthorization(meta.vaultId)) {
+            CredentialSecret existing;
+            const bool revealed = vault->reveal(meta.id, &existing);
+            const bool identical = revealed && existing.password == password;
+            existing.wipe();
+            if (identical) return;
+          }
+        }
+      }
+      if (auto *popup = ensureLangPasswordPopup()) {
+        popup->showSavePrompt(passwordsBtn_, origin, username, password, siteIcon);
+        if (siteIcon.isNull() && QGuiApplication::platformName() != QLatin1String("offscreen")) {
+          fetchFaviconFromNetwork(originUrl, [this, origin](const QIcon &fetched) {
+            if (!fetched.isNull() && langPasswordPopup_ && langPasswordPopup_->isVisible()) {
+              langPasswordPopup_->updateSiteIcon(origin, fetched);
+            }
+          });
+        }
+      }
+    });
+
+    connect(geckoView, &dalinira::engine::GeckoEngineView::loginFormDetected, this,
+            [this, tabId, geckoView](const QString &documentId, const QString &origin) {
+      if (isIncognito() || !services_.profileService) return;
+      const int idx = findIndexByTabId(tabId);
+      if (idx < 0 || idx >= tabs_.size() || tabs_[idx].isTor || tabs_[idx].isInternal ||
+          tabs_[idx].engineView != geckoView || geckoView->isPrivateBrowsing()) {
+        return;
+      }
+      // Requirements 4 & 5: Record that this document has a login form, but
+      // NEVER auto-open the password popup on page load.
+      tabs_[idx].loginFormDocumentId = documentId;
+      tabs_[idx].loginFormOrigin = origin;
+    });
+
+    connect(geckoView, &dalinira::engine::GeckoEngineView::loginFieldFocusChanged, this,
+            [this, tabId, geckoView](const QString &documentId, const QString &origin,
+                                     bool focused, const QPoint &globalAnchorPos, int fieldHeight) {
+      if (!focused) {
+        if (langPasswordInlineKey_ && !langPasswordInlineKey_->underMouse()) {
+          langPasswordInlineKey_->dismiss();
+        }
+        return;
+      }
+      if (isIncognito() || !services_.profileService ||
+          !services_.profileService->isPasswordAutofillEnabled()) {
+        if (langPasswordInlineKey_) langPasswordInlineKey_->dismiss();
+        return;
+      }
+      auto *vault = services_.profileService->credentialVault();
+      const int idx = findIndexByTabId(tabId);
+      if (idx < 0 || idx >= tabs_.size() || tabs_[idx].isTor || tabs_[idx].isInternal ||
+          tabs_[idx].engineView != geckoView || geckoView->isPrivateBrowsing()) {
+        if (langPasswordInlineKey_) langPasswordInlineKey_->dismiss();
+        return;
+      }
+      tabs_[idx].loginFormDocumentId = documentId;
+      tabs_[idx].loginFormOrigin = origin;
+      if (!tabStrip_ || tabStrip_->currentIndex() != idx) return;
+      // Requirements 3 & 7: Show the inline DaliNira key ONLY when the vault
+      // exists AND actually has saved credentials for this origin.
+      if (!vault || !vault->exists() || !vault->hasSavedOriginForUi(QUrl(origin))) {
+        if (langPasswordInlineKey_) langPasswordInlineKey_->dismiss();
+        return;
+      }
+      if (langPasswordPopup_ && langPasswordPopup_->isVisible() &&
+          langPasswordPopup_->mode() == LangPasswordPopup::Mode::SavePrompt) {
+        return;
+      }
+      if (QGuiApplication::platformName() == QLatin1String("offscreen")) return;
+      if (auto *key = ensureLangPasswordInlineKey()) {
+        key->showAtInput(globalAnchorPos, fieldHeight, origin, vault->isLocked());
+      }
+    });
+  }
+
   connect(engineView, &dalinira::engine::EngineView::webProcessTerminated, this, [this, tabId, engineView](int reason) {
     qWarning() << "WebProcess terminated in tab" << tabId << "reason" << reason;
     const int idx = findIndexByTabId(tabId);
@@ -2480,6 +2581,11 @@ void BrowserWindow::switchTab(int index) {
   updateBookmarkBarVisibility();
 
   dismissTranslateBubble();
+  if (langPasswordInlineKey_) langPasswordInlineKey_->dismiss();
+  if (langPasswordPopup_ && langPasswordPopup_->isVisible() &&
+      langPasswordPopup_->mode() == LangPasswordPopup::Mode::QuickAutofill) {
+    langPasswordPopup_->dismiss();
+  }
   updateTranslateActionVisibility();
   if (!info.isTor && info.translator && info.translator->state() == PageTranslator::State::Detected && !info.translationOffered) {
     const QString offerKey = info.url.host().toLower() + QLatin1Char('|') +
@@ -3123,6 +3229,10 @@ void BrowserWindow::onEngineFaviconLoaded(const QUrl &pageUrl, const QIcon &icon
     cacheNewTabFavicon(services_.profileService, pageUrl, icon);
     syncNewTabViews();
     updateBookmarkIconsForUrl(pageUrl, icon);
+    if (langPasswordPopup_ && langPasswordPopup_->isVisible()) {
+      const QString origin = CredentialVaultManager::canonicalHttpsOrigin(pageUrl);
+      if (!origin.isEmpty()) langPasswordPopup_->updateSiteIcon(origin, icon);
+    }
   }
 }
 
@@ -4537,6 +4647,149 @@ bool BrowserWindow::closeTorTabs(bool keepWindowOpen) {
   return closed;
 }
 
+LangPasswordPopup *BrowserWindow::ensureLangPasswordPopup() {
+  if (!services_.profileService || !services_.profileService->credentialVault()) return nullptr;
+  if (!langPasswordPopup_) {
+    langPasswordPopup_ = new LangPasswordPopup(services_.profileService->credentialVault(), this);
+    connect(langPasswordPopup_, &LangPasswordPopup::fillRecordRequested,
+            this, &BrowserWindow::fillCurrentPageFromVaultRecord);
+    connect(langPasswordPopup_, &LangPasswordPopup::unlockAndFillRequested,
+            this, &BrowserWindow::fillCurrentPageFromVault);
+    connect(langPasswordPopup_, &LangPasswordPopup::openManagerRequested,
+            this, &BrowserWindow::showPasswords);
+    connect(langPasswordPopup_, &LangPasswordPopup::createVaultRequested,
+            this, &BrowserWindow::showPasswords);
+    connect(langPasswordPopup_, &LangPasswordPopup::credentialSaved, this,
+            [this](const QString &origin, const QIcon &siteIcon) {
+      if (!services_.profileService) return;
+      const QUrl originUrl(origin);
+      if (!siteIcon.isNull()) {
+        cacheNewTabFavicon(services_.profileService, originUrl, siteIcon);
+      } else if (cachedNewTabFavicon(services_.profileService, originUrl).isNull() &&
+                 QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        fetchFaviconFromNetwork(originUrl, {});
+      }
+    });
+  }
+  return langPasswordPopup_;
+}
+
+LangPasswordInlineKey *BrowserWindow::ensureLangPasswordInlineKey() {
+  if (!langPasswordInlineKey_) {
+    langPasswordInlineKey_ = new LangPasswordInlineKey(this);
+    connect(langPasswordInlineKey_, &LangPasswordInlineKey::triggered,
+            this, &BrowserWindow::triggerInlineKeyAutofill);
+  }
+  return langPasswordInlineKey_;
+}
+
+bool BrowserWindow::tabHasActiveLoginForm(int tabIndex, const QString &origin) const {
+  if (tabIndex < 0 || tabIndex >= tabs_.size() || origin.isEmpty()) return false;
+  const auto &tab = tabs_.at(tabIndex);
+  if (!tab.engineView || tab.isInternal || tab.isTor || tab.loginFormDocumentId.isEmpty()) return false;
+  return tab.loginFormDocumentId == tab.engineView->documentId() &&
+         tab.loginFormOrigin.compare(origin, Qt::CaseInsensitive) == 0;
+}
+
+void BrowserWindow::triggerInlineKeyAutofill() {
+  if (isIncognito() || isActiveTabTor() || !services_.profileService) return;
+  auto *vault = services_.profileService->credentialVault();
+  if (!vault || !vault->exists()) return;
+  const int tabIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (tabIndex < 0 || tabIndex >= tabs_.size()) return;
+  const QUrl pageUrl = tabActionUrl(tabIndex);
+  const QString origin = CredentialVaultManager::canonicalHttpsOrigin(pageUrl);
+  if (origin.isEmpty() || !vault->hasSavedOriginForUi(QUrl(origin))) return;
+
+  // Logins readable right now (unlocked vaults only).
+  const QVector<CredentialMetadata> matches = vault->forOrigin(pageUrl);
+  if (matches.size() == 1) {
+    // Single saved login: fill directly (re-authenticating first when the
+    // authorization window has expired), without opening the popup.
+    fillCurrentPageFromVaultRecord(matches.first().id);
+    return;
+  }
+  if (matches.size() > 1) {
+    if (auto *popup = ensureLangPasswordPopup()) {
+      const QUrl originUrl(origin);
+      const QIcon siteIcon = resolveSiteIconForOrigin(tabIndex, originUrl);
+      popup->showQuickAutofill(passwordsBtn_, pageUrl, siteIcon,
+                               tabHasActiveLoginForm(tabIndex, origin), true);
+    }
+    return;
+  }
+  // Requirement 7: the login sits in a locked vault (its origin hint matched):
+  // unlock and fill directly without opening the popup.
+  fillCurrentPageFromVault();
+}
+
+QIcon BrowserWindow::resolveSiteIconForOrigin(int tabIndex, const QUrl &originUrl) const {
+  if (tabIndex >= 0 && tabIndex < tabs_.size()) {
+    const auto &tab = tabs_.at(tabIndex);
+    // Only use a real favicon delivered by the page itself, never a placeholder.
+    if (tab.pageIconReported && !tab.icon.isNull()) return tab.icon;
+    if (tab.engineView && !tab.engineView->icon().isNull()) return tab.engineView->icon();
+  }
+  const QString host = originUrl.host();
+  if (!host.isEmpty()) {
+    for (const auto &tab : tabs_) {
+      if (!tab.pageIconReported || tab.isInternal || tab.icon.isNull()) continue;
+      if (tab.url.host().compare(host, Qt::CaseInsensitive) == 0) return tab.icon;
+    }
+  }
+  if (services_.profileService) {
+    const QIcon cached = cachedNewTabFavicon(services_.profileService, originUrl);
+    if (!cached.isNull()) return cached;
+  }
+  return {};
+}
+
+void BrowserWindow::toggleLangPasswordPopup() {
+  if (auto *tor = torService(); tor && !tor->guardQtService(isActiveTabTor(), dalinira::tor::TorQtService::LangPasswordVault)) {
+    return;
+  }
+  if (langPasswordPopup_ && langPasswordPopup_->isVisible()) {
+    langPasswordPopup_->dismiss();
+    return;
+  }
+  if (isIncognito() || !services_.profileService || !services_.profileService->credentialVault()) {
+    showPasswords();
+    return;
+  }
+  auto *vault = services_.profileService->credentialVault();
+  // If user has no vault yet, open Lang Password setup directly.
+  if (!vault->exists()) {
+    showPasswords();
+    return;
+  }
+  const int tabIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (tabIndex < 0 || tabIndex >= tabs_.size() || tabs_.at(tabIndex).isInternal || tabs_.at(tabIndex).isTor) {
+    showPasswords();
+    return;
+  }
+  const QUrl pageUrl = tabActionUrl(tabIndex);
+  const QString origin = CredentialVaultManager::canonicalHttpsOrigin(pageUrl);
+  if (origin.isEmpty()) {
+    showPasswords();
+    return;
+  }
+  if (langPasswordInlineKey_) langPasswordInlineKey_->dismiss();
+  if (auto *popup = ensureLangPasswordPopup()) {
+    const QUrl originUrl(origin);
+    const QIcon siteIcon = resolveSiteIconForOrigin(tabIndex, originUrl);
+    const bool hasSaved = vault->hasSavedOriginForUi(originUrl);
+    const bool hasLoginForm = tabHasActiveLoginForm(tabIndex, origin);
+    popup->showQuickAutofill(passwordsBtn_, pageUrl, siteIcon, hasLoginForm, hasSaved);
+    if (siteIcon.isNull() && QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      fetchFaviconFromNetwork(originUrl, [this, origin](const QIcon &fetched) {
+        if (!fetched.isNull() && langPasswordPopup_ && langPasswordPopup_->isVisible()) {
+          langPasswordPopup_->updateSiteIcon(origin, fetched);
+        }
+      });
+    }
+  }
+}
+
 void BrowserWindow::showPasswords() {
   if (auto *tor = torService(); tor && !tor->guardQtService(isActiveTabTor(), dalinira::tor::TorQtService::LangPasswordVault)) {
     return;
@@ -4566,13 +4819,35 @@ void BrowserWindow::showLangPassword(LangPasswordPage::Section section) {
   if (!services_.profileService || !services_.profileService->credentialVault()) return;
   auto *page = new LangPasswordPage(services_.profileService);
   page->selectSection(section);
-  // Site icons from DaliNira's own favicon cache (New Tab, bookmarks, tabs).
-  page->vaultPage()->setFaviconLookup([profile = QPointer<BrowserProfileService>(services_.profileService)](
-                             const QUrl &url, PasswordManagerPage::FaviconResultCallback callback) {
-    if (!profile) return;
-    const QIcon icon = cachedNewTabFavicon(profile, url);
-    if (!icon.isNull()) callback(icon, url);
-  });
+  // Site icons from live open tabs, DaliNira's favicon cache, or direct
+  // cookie-free /favicon.ico fetch (always preferring the real site icon).
+  page->vaultPage()->setFaviconLookup(
+      [this, profile = QPointer<BrowserProfileService>(services_.profileService),
+       owner = QPointer<LangPasswordPage>(page)](
+          const QUrl &url, PasswordManagerPage::FaviconResultCallback callback) {
+        if (!profile) return;
+        const QString host = url.host();
+        if (!host.isEmpty()) {
+          for (const auto &tab : tabs_) {
+            if (!tab.pageIconReported || tab.isInternal || tab.icon.isNull()) continue;
+            if (tab.url.host().compare(host, Qt::CaseInsensitive) == 0) {
+              cacheNewTabFavicon(profile, url, tab.icon);
+              callback(tab.icon, url);
+              return;
+            }
+          }
+        }
+        const QIcon cached = cachedNewTabFavicon(profile, url);
+        if (!cached.isNull()) {
+          callback(cached, url);
+          return;
+        }
+        if (owner && QGuiApplication::platformName() != QLatin1String("offscreen")) {
+          fetchFaviconFromNetwork(url, [owner, url, callback](const QIcon &fetched) {
+            if (owner && !fetched.isNull()) callback(fetched, url);
+          });
+        }
+      });
   openInternalTab(page, QStringLiteral("Lang Password"), BrowserIcons::icon(BrowserIcon::LangPassword), QStringLiteral("lang-password"));
 }
 
@@ -6604,6 +6879,7 @@ QString BrowserWindow::currentSearchEngine() const {
 void BrowserWindow::setSearchEngine(const QString &engine) {
   if (services_.profileService) {
     services_.profileService->setSearchEngine(engine);
+    updateSearchEngineIcon();
   } else {
     QSettings().setValue(QStringLiteral("browser/searchEngine"), engine);
     updateSearchEngineIcon();
@@ -6637,19 +6913,45 @@ SiteControlsBubble::SiteDataSupport siteDataSupportFor(const BrowserTabInfo &tab
 }
 }  // namespace
 
+QIcon BrowserWindow::searchEngineIconFor(const QString &engineName) {
+  if (services_.profileService) {
+    for (const auto &custom : services_.profileService->customSearchEngines()) {
+      if (custom.name == engineName) {
+        const QUrl origin = searchEngineOriginUrl(custom.urlTemplate);
+        if (origin.isValid()) {
+          const QIcon cached = cachedNewTabFavicon(services_.profileService, origin);
+          if (!cached.isNull()) return cached;
+          const QIcon preset = platformPresetFavicon(origin);
+          if (!preset.isNull()) return preset;
+          if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+            requestSearchEngineFavicon(services_.profileService, origin, this, [this] {
+              updateSearchEngineIcon();
+            });
+          }
+        }
+        return BrowserIcons::icon(BrowserIcon::Search);
+      }
+    }
+  }
+  return BrowserIcons::searchEngineIcon(engineName);
+}
+
 void BrowserWindow::updateOmniboxLeadingIcon() {
   if (!searchEngineAction_ || !omnibox_) return;
+  const auto searchIcon = [this](const QString &engineName) { return searchEngineIconFor(engineName); };
   const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
   if (idx < 0 || idx >= tabs_.size()) {
-    searchEngineAction_->setIcon(BrowserIcons::searchEngineIcon(currentSearchEngine()));
-    searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.search_engine")).arg(currentSearchEngine()));
+    const QString engineName = currentSearchEngine();
+    searchEngineAction_->setIcon(searchIcon(engineName));
+    searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.search_engine")).arg(engineName));
     return;
   }
 
   const auto &tab = tabs_.at(idx);
   if (!showsSiteControls(tab)) {
-    searchEngineAction_->setIcon(BrowserIcons::searchEngineIcon(currentSearchEngine()));
-    searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.search_engine")).arg(currentSearchEngine()));
+    const QString engineName = currentSearchEngine();
+    searchEngineAction_->setIcon(searchIcon(engineName));
+    searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.search_engine")).arg(engineName));
     return;
   }
 
@@ -7485,6 +7787,10 @@ void BrowserWindow::applyTabFavicon(int idx, const QObject *throbberKey, const Q
     cacheNewTabFavicon(services_.profileService, tab.url, pageIcon);
     TabThrobber::instance().cacheFavicon(throbberKey, pageIcon);
     updateBookmarkIconsForUrl(tab.url, pageIcon);
+    if (langPasswordPopup_ && langPasswordPopup_->isVisible()) {
+      const QString origin = CredentialVaultManager::canonicalHttpsOrigin(tab.url);
+      if (!origin.isEmpty()) langPasswordPopup_->updateSiteIcon(origin, pageIcon);
+    }
   } else if (scheme == QLatin1String("file")) {
     const LocalMediaPlayerKind kind = LocalMediaRouting::classify(tab.url.toLocalFile(), QString{});
     if (kind == LocalMediaPlayerKind::Audio) {
@@ -7545,7 +7851,7 @@ void BrowserWindow::updateOmniboxSuggestions(const QString &query) {
       const bool history = SuggestionRemoveDelegate::usesHistoryIcon(type);
       const QIcon icon = history ? BrowserIcons::icon(BrowserIcon::History)
           : (type == QLatin1String("search") || type == QLatin1String("remote"))
-              ? BrowserIcons::searchEngineIcon(engine)
+              ? guard->searchEngineIconFor(engine)
               : BrowserIcons::icon(type == QLatin1String("bookmark") ? BrowserIcon::Bookmark : BrowserIcon::Window);
       auto *item = new QStandardItem(icon, row.value("text").toString());
       item->setData(QUrl(row.value("url").toString()), Qt::UserRole + 1);

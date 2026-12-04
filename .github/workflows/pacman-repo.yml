@@ -9,7 +9,7 @@ on:
       release_tag:
         description: Published v-prefixed release tag to package
         required: true
-        default: v9.0.0
+        default: v9.0.1
         type: string
 
 permissions:
@@ -91,12 +91,12 @@ jobs:
           set -euo pipefail
           version="${RELEASE_TAG#v}"
           recipe_dir="packaging/pacman"
-          archive="dalinira-browser-${version}-linux-x86_64.tar.zst"
+          archive="dalinira-browser-${version}-arch-x86_64.tar.zst"
           gh release download "${RELEASE_TAG}" --pattern "${archive}" --pattern SHA256SUMS --dir "${recipe_dir}"
           checksum_line="$(cd "${recipe_dir}" && sha256sum -- "${archive}")"
           grep -Fx -- "${checksum_line}" "${recipe_dir}/SHA256SUMS"
           checksum="${checksum_line%% *}"
-          sed -i "s/^sha256sums=('UNSET-reviewed-portable-archive-sha256')$/sha256sums=('${checksum}')/" "${recipe_dir}/PKGBUILD"
+          sed -i "s/^sha256sums=('UNSET-reviewed-arch-archive-sha256')$/sha256sums=('${checksum}')/" "${recipe_dir}/PKGBUILD"
           grep -Fx "sha256sums=('${checksum}')" "${recipe_dir}/PKGBUILD"
           useradd -m builder
           chown -R builder:builder "${GITHUB_WORKSPACE}"

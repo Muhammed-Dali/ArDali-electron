@@ -153,6 +153,11 @@ class GeckoEngineView : public EngineView {
   // permission is denied in the host. The host denies it as well when the
   // document changes first (permissionCancelled).
   void permissionRequested(const QString &permissionId, const QString &kind, const QUrl &origin);
+  void loginFormDetected(const QString &documentId, const QString &origin);
+  void loginSubmitted(const QString &documentId, const QString &origin,
+                      const QString &username, const QString &password);
+  void loginFieldFocusChanged(const QString &documentId, const QString &origin,
+                              bool focused, const QPoint &globalAnchorPos, int fieldHeight);
   void permissionCancelled(const QString &permissionId);
 
  protected:

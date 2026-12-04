@@ -10,10 +10,16 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QUuid>
+
+#include <deque>
+#include <functional>
+#include <memory>
 #include "i18n/i18n.h"
 
 namespace {
 constexpr int kMaxBatchSize = 40;
+constexpr int kMaxBatchesInFlight = 3;
+constexpr int kMaxBatchFailures = 6;
 constexpr int kMutationPollIntervalMs = 400;
 
 QVariantMap resultMap(const QVariant &result) {
@@ -234,80 +240,114 @@ void PageTranslator::dispatchTranslationBatches(const QList<BatchItem> &items, u
     return;
   }
 
-  QList<QList<BatchItem>> batches;
+  // Large pages (long changelogs, documentation with collapsed sections) make
+  // dozens of batches. Sending them all at once gets the free translation
+  // endpoint to refuse some (rate limit), and one refused or mis-split batch
+  // used to fail the whole page. Batches now go out a few at a time; a failed
+  // batch is split in half and retried, and a single text that still fails
+  // keeps its original wording. The page fails only if nothing was translated
+  // or the failure budget runs out with nothing translated.
+  struct Dispatch {
+    std::deque<QList<BatchItem>> queue;
+    int inFlight = 0;
+    int translated = 0;
+    int failures = 0;
+    bool stopped = false;
+    QString firstError;
+    std::function<void()> pump;
+  };
+  auto state = std::make_shared<Dispatch>();
   QList<BatchItem> currentBatch;
-
   for (const auto &item : items) {
     currentBatch.append(item);
     if (currentBatch.size() >= kMaxBatchSize) {
-      batches.append(currentBatch);
+      state->queue.push_back(currentBatch);
       currentBatch.clear();
     }
   }
-  if (!currentBatch.isEmpty()) batches.append(currentBatch);
+  if (!currentBatch.isEmpty()) state->queue.push_back(currentBatch);
 
-  auto remaining = std::make_shared<int>(batches.size());
-  auto hasFailed = std::make_shared<bool>(false);
-
-  if (isDynamic) {
-    isDynamicTranslating_ = true;
-  }
+  if (isDynamic) isDynamicTranslating_ = true;
 
   QPointer<PageTranslator> guardedThis(this);
+  const std::weak_ptr<Dispatch> weak = state;
 
-  for (const auto &batch : batches) {
-    QStringList texts;
-    texts.reserve(batch.size());
-    for (const auto &entry : batch) texts.append(entry.text);
+  const auto finish = [guardedThis, generation, isDynamic](Dispatch &d) {
+    if (!guardedThis || guardedThis->currentGeneration_ != generation) return;
+    d.stopped = true;
+    d.pump = nullptr;  // break the state -> pump -> state cycle
+    if (isDynamic) {
+      guardedThis->isDynamicTranslating_ = false;
+      return;
+    }
+    if (d.translated > 0) {
+      guardedThis->finishTranslation(generation);
+      return;
+    }
+    guardedThis->state_ = State::Error;
+    guardedThis->lastError_ = d.firstError.isEmpty() ? I18n::text(QStringLiteral("translate.service_error")) : d.firstError;
+    emit guardedThis->translationFinished(false, guardedThis->lastError_);
+    if (guardedThis && guardedThis->currentGeneration_ == generation) emit guardedThis->stateChanged(guardedThis->state_);
+  };
 
-    service_->translateBatch(
-        texts, sourceLanguage_, targetLanguage_,
-        [guardedThis, batch, remaining, hasFailed, generation, isDynamic](bool success, const QStringList &translated, const QString &err) {
-          if (!guardedThis || guardedThis->currentGeneration_ != generation) return;
+  state->pump = [guardedThis, generation, isDynamic, weak, finish] {
+    auto d = weak.lock();
+    if (!d || d->stopped || !guardedThis || guardedThis->currentGeneration_ != generation) return;
+    if (d->queue.empty() && d->inFlight == 0) { finish(*d); return; }
+    while (!d->stopped && d->inFlight < kMaxBatchesInFlight && !d->queue.empty()) {
+      const QList<BatchItem> batch = d->queue.front();
+      d->queue.pop_front();
+      ++d->inFlight;
+      QStringList texts;
+      texts.reserve(batch.size());
+      for (const auto &entry : batch) texts.append(entry.text);
 
-          if (!success || translated.size() != batch.size()) {
-            if (!*hasFailed) {
-              *hasFailed = true;
-              if (!isDynamic) {
-                guardedThis->state_ = State::Error;
-                guardedThis->lastError_ = err.isEmpty() ? I18n::text(QStringLiteral("translate.service_error")) : err;
-                emit guardedThis->translationFinished(false, guardedThis->lastError_);
-                emit guardedThis->stateChanged(guardedThis->state_);
-              } else {
-                guardedThis->isDynamicTranslating_ = false;
+      guardedThis->service_->translateBatch(
+          texts, guardedThis->sourceLanguage_, guardedThis->targetLanguage_,
+          [guardedThis, batch, d, generation, finish](bool success, const QStringList &translated, const QString &err) {
+            if (d->stopped || !guardedThis || guardedThis->currentGeneration_ != generation) return;
+
+            if (!success || translated.size() != batch.size()) {
+              --d->inFlight;
+              ++d->failures;
+              if (d->firstError.isEmpty()) d->firstError = err;
+              if (batch.size() > 1 && d->failures <= kMaxBatchFailures) {
+                const int half = batch.size() / 2;
+                d->queue.push_front(batch.mid(half));
+                d->queue.push_front(batch.mid(0, half));
               }
+              if (d->failures > kMaxBatchFailures) d->queue.clear();
+              if (d->pump) d->pump();
+              return;
             }
-            return;
-          }
 
-          if (*hasFailed) return;
+            QJsonArray updates;
+            for (int i = 0; i < batch.size(); ++i) {
+              QJsonObject obj;
+              obj.insert(QStringLiteral("id"), batch.at(i).id);
+              obj.insert(QStringLiteral("translated"), translated.at(i));
+              if (!batch.at(i).type.isEmpty()) obj.insert(QStringLiteral("type"), batch.at(i).type);
+              if (!batch.at(i).attr.isEmpty()) obj.insert(QStringLiteral("attr"), batch.at(i).attr);
+              updates.append(obj);
+            }
 
-          // Build updates JSON array
-          QJsonArray updates;
-          for (int i = 0; i < batch.size(); ++i) {
-            QJsonObject obj;
-            obj.insert(QStringLiteral("id"), batch.at(i).id);
-            obj.insert(QStringLiteral("translated"), translated.at(i));
-            if (!batch.at(i).type.isEmpty()) obj.insert(QStringLiteral("type"), batch.at(i).type);
-            if (!batch.at(i).attr.isEmpty()) obj.insert(QStringLiteral("attr"), batch.at(i).attr);
-            updates.append(obj);
-          }
-
-          guardedThis->requestTranslationOperation(QStringLiteral("apply"), {{QStringLiteral("items"), updates}},
-            [guardedThis, remaining, hasFailed, generation, isDynamic](const QVariant &result) {
-              if (!guardedThis || guardedThis->currentGeneration_ != generation || *hasFailed) return;
-              if (!resultMap(result).value(QStringLiteral("ok")).toBool()) {
-                *hasFailed = true;
-                guardedThis->pageOperationFailed(generation);
-                return;
-              }
-              if (--*remaining == 0) {
-                if (isDynamic) guardedThis->isDynamicTranslating_ = false;
-                else guardedThis->finishTranslation(generation);
-              }
-            });
-        });
-  }
+            guardedThis->requestTranslationOperation(QStringLiteral("apply"), {{QStringLiteral("items"), updates}},
+              [guardedThis, d, generation](const QVariant &result) {
+                if (d->stopped || !guardedThis || guardedThis->currentGeneration_ != generation) return;
+                --d->inFlight;
+                if (!resultMap(result).value(QStringLiteral("ok")).toBool()) {
+                  d->stopped = true;
+                  d->pump = nullptr;
+                  guardedThis->pageOperationFailed(generation);
+                  return;
+                }
+                ++d->translated;
+                if (d->pump) d->pump();
+              });
+          });
+    }
+  };
+  state->pump();
 }
 
 void PageTranslator::startDynamicMutationWatcher() {

@@ -199,11 +199,10 @@ LangPasswordPage::LangPasswordPage(BrowserProfileService *profile, QWidget *pare
   auto *autoLockCombo = new QComboBox(lockCard);
   autoLockCombo->setObjectName(QStringLiteral("lang-password-auto-lock"));
   autoLockCombo->setMinimumWidth(180);
+  autoLockCombo->addItem(I18n::text(QStringLiteral("time.seconds")).arg(30), 30 * 1000);
   autoLockCombo->addItem(I18n::text(QStringLiteral("passwords.autolock_1m")), 60 * 1000);
-  autoLockCombo->addItem(I18n::text(QStringLiteral("passwords.autolock_5m")), 5 * 60 * 1000);
-  autoLockCombo->addItem(I18n::text(QStringLiteral("passwords.autolock_15m")), 15 * 60 * 1000);
-  autoLockCombo->addItem(I18n::text(QStringLiteral("passwords.autolock_30m")), 30 * 60 * 1000);
-  autoLockCombo->addItem(I18n::text(QStringLiteral("passwords.autolock_60m")), 60 * 60 * 1000);
+  autoLockCombo->addItem(I18n::text(QStringLiteral("time.minutes")).arg(2), 2 * 60 * 1000);
+  autoLockCombo->addItem(I18n::text(QStringLiteral("time.minutes")).arg(3), 3 * 60 * 1000);
   autoLockRow->addWidget(autoLockLabel, 1);
   autoLockRow->addWidget(autoLockCombo);
   lockItems->addLayout(autoLockRow);
@@ -363,7 +362,7 @@ LangPasswordPage::LangPasswordPage(BrowserProfileService *profile, QWidget *pare
 
     {
       const QSignalBlocker blocker(autoLockCombo);
-      const int timeoutMs = vault ? vault->autoLockTimeoutMs() : 5 * 60 * 1000;
+      const int timeoutMs = vault ? vault->autoLockTimeoutMs() : 60 * 1000;
       const int idx = autoLockCombo->findData(timeoutMs);
       autoLockCombo->setCurrentIndex(idx >= 0 ? idx : 1);
       autoLockCombo->setEnabled(!privateWindow && hasVault);
@@ -408,11 +407,10 @@ LangPasswordPage::LangPasswordPage(BrowserProfileService *profile, QWidget *pare
     autoLockLabel->setText(I18n::text(QStringLiteral("lang_password.auto_lock_label")));
     {
       const QSignalBlocker blocker(autoLockCombo);
-      autoLockCombo->setItemText(0, I18n::text(QStringLiteral("passwords.autolock_1m")));
-      autoLockCombo->setItemText(1, I18n::text(QStringLiteral("passwords.autolock_5m")));
-      autoLockCombo->setItemText(2, I18n::text(QStringLiteral("passwords.autolock_15m")));
-      autoLockCombo->setItemText(3, I18n::text(QStringLiteral("passwords.autolock_30m")));
-      autoLockCombo->setItemText(4, I18n::text(QStringLiteral("passwords.autolock_60m")));
+      autoLockCombo->setItemText(0, I18n::text(QStringLiteral("time.seconds")).arg(30));
+      autoLockCombo->setItemText(1, I18n::text(QStringLiteral("passwords.autolock_1m")));
+      autoLockCombo->setItemText(2, I18n::text(QStringLiteral("time.minutes")).arg(2));
+      autoLockCombo->setItemText(3, I18n::text(QStringLiteral("time.minutes")).arg(3));
     }
     lockNowBtn->setText(I18n::text(QStringLiteral("passwords.lock_now")));
     genDesc->setText(I18n::text(QStringLiteral("lang_password.generator_desc")));

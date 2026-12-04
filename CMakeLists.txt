@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.0.0 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.0.1 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -303,7 +303,9 @@ set(PASSWORDS_SOURCES
   browser/native/passwords/credential_vault.cpp
   browser/native/passwords/credential_vault_manager.cpp
   browser/native/passwords/vault_unlock_dialog.cpp
+  browser/native/passwords/vault_backup_dialog.cpp
   browser/native/passwords/password_manager_page.cpp
+  browser/native/passwords/lang_password_popup.cpp
   browser/native/passwords/lang_password_page.cpp
 )
 
@@ -944,6 +946,10 @@ target_link_libraries(dalinira-browser PRIVATE
   dalinira-tor-gecko
   dalinira-tor-ui
 )
+if(TARGET PkgConfig::DALINIRA_GECKO_XCB)
+  set_source_files_properties(browser/native/webapp/web_app_quick_launcher.cpp
+    PROPERTIES COMPILE_DEFINITIONS DALINIRA_QUICK_LAUNCHER_XCB=1)
+endif()
 
 target_compile_definitions(dalinira-browser PRIVATE
   DALINIRA_BROWSER_POLICY_PATH="${DALI_POLICY_JSON}"
@@ -1054,6 +1060,8 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_password_policy_test.mjs)
   add_test(NAME browser-gecko-password-boundary-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_password_boundary_test.mjs)
+  add_test(NAME browser-gecko-login-capture-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_login_capture_test.mjs)
   add_test(NAME browser-gecko-release-gate-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_gecko_release.py)
   add_test(NAME browser-gecko-runtime-extraction-unit
@@ -1065,7 +1073,7 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   add_test(NAME gui-resource-monitor-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_gui_test_monitor.py)
   set_tests_properties(browser-gecko-password-policy-unit browser-gecko-password-boundary-unit
-    browser-gecko-release-gate-unit browser-gecko-runtime-extraction-unit gui-resource-monitor-unit
+    browser-gecko-login-capture-unit browser-gecko-release-gate-unit browser-gecko-runtime-extraction-unit gui-resource-monitor-unit
     PROPERTIES LABELS "unit;security" TIMEOUT 30)
 
 # Tests that open real windows run through this gate (see DALINIRA_GUI_TESTS
@@ -1190,6 +1198,7 @@ add_test(NAME browser-site-protection COMMAND dalinira-site-protection-test)
 add_executable(dalinira-password-manager-page-test
   browser/native/tests/password_manager_page_test.cpp
   browser/native/passwords/password_manager_page.cpp
+  browser/native/passwords/vault_backup_dialog.cpp
   browser/native/passwords/device_keyring.cpp
   browser/native/passwords/credential_vault.cpp
   browser/native/passwords/credential_vault_manager.cpp
@@ -2362,6 +2371,10 @@ add_executable(dalinira-browser-web-app-quick-launcher-test
   browser/native/webapp/web_app_quick_launcher.cpp
   browser/native/webapp/web_app_quick_launcher_settings.cpp)
 target_link_libraries(dalinira-browser-web-app-quick-launcher-test PRIVATE Qt6::Widgets)
+if(TARGET PkgConfig::DALINIRA_GECKO_XCB)
+  target_link_libraries(dalinira-browser-web-app-quick-launcher-test PRIVATE PkgConfig::DALINIRA_GECKO_XCB)
+  target_compile_definitions(dalinira-browser-web-app-quick-launcher-test PRIVATE DALINIRA_QUICK_LAUNCHER_XCB=1)
+endif()
 add_test(NAME browser-web-app-quick-launcher COMMAND dalinira-browser-web-app-quick-launcher-test)
 set_tests_properties(browser-web-app-quick-launcher PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
@@ -2841,6 +2854,12 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/browser/assets/icons/dalinira-browser-
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/browser/assets/icons/dalinira-browser.png
   DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/1024x1024/apps RENAME dalinira.png)
 
+# Lang Password vault backups (.dlvault): MIME type + file icon for file managers.
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/browser/resources/linux/dalinira-vault.xml
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/browser/assets/icons/application-x-dalinira-vault.svg
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/mimetypes)
+
 # Optional standard font set, beside the Gecko host.
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/browser/resources/fonts-standard
   DESTINATION ${DALINIRA_RUNTIME_INSTALL_DIR}
@@ -3128,8 +3147,8 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-startup-visibility-unit browser-gecko-site-cookie-default-unit
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
-    browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-release-gate-unit
-    browser-gecko-letterbox-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
+    browser-gecko-release-gate-unit browser-gecko-letterbox-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol

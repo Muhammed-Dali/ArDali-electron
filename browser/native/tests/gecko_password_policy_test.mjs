@@ -13,10 +13,39 @@ function fixture() {
   const doc = { forms:[form], querySelector:()=>null, documentURI:origin+'/page', sandboxFlags:0, sandboxFlagsAsString:null,
     nodePrincipal:{ isContentPrincipal:true, isNullPrincipal:false, isSystemPrincipal:false,
       originNoSuffix:origin, originAttributes:{privateBrowsingId:0}, schemeIs:s=>s==='https' },
-    defaultView:{getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'})} };
-  return {doc,form,username,password};
+    defaultView:{getComputedStyle:node=>node.style||({display:'block',visibility:'visible',opacity:'1'})} };
+  return {doc,form,username,password,input};
 }
 let f=fixture(); assert.ok(selectLoginForm(f.doc,origin));
+// Hidden fields never take part in the selection (github.com/login carries a
+// hidden honeypot text input next to #login_field) and are never returned.
+for (const extra of [
+  f=>({...f.input('text'), hidden:true}),
+  f=>({...f.input('text'), parentElement:{hidden:false, inert:false, style:{display:'none',visibility:'visible',opacity:'1'}}}),
+  f=>({...f.input('email'), style:{display:'block',visibility:'hidden',opacity:'1'}}),
+  f=>({...f.input('text'), getBoundingClientRect:()=>({width:0,height:0})}),
+  f=>({...f.input('text'), isConnected:false}),
+  f=>({...f.input('password'), style:{display:'none',visibility:'visible',opacity:'1'}}),
+  f=>({...f.input('password'), hidden:true}),
+  f=>({...f.input('password'), style:{display:'block',visibility:'visible',opacity:'0'}}),
+]) {
+  for (const position of ['before', 'after']) {
+    f=fixture(); const decoy=extra(f);
+    if (position==='before') f.form.elements.unshift(decoy); else f.form.elements.push(decoy);
+    const selected=selectLoginForm(f.doc,origin);
+    assert.ok(selected, `hidden decoy (${position}) must be ignored`);
+    assert.equal(selected.username,f.username); assert.equal(selected.password,f.password);
+    assert.notEqual(selected.username,decoy); assert.notEqual(selected.password,decoy);
+  }
+}
+// A hidden password form elsewhere on the page is not a candidate.
+f=fixture(); { const other={action:origin+'/other',method:'post',target:''};
+  other.elements=[{...f.input('text'),form:other},{...f.input('password'),form:other,hidden:true}];
+  f.doc.forms.push(other); }
+assert.equal(selectLoginForm(f.doc,origin)?.password,f.password);
+// Both real fields must be visible themselves: a visible honeypot cannot stand in.
+f=fixture(); f.username.hidden=true; f.form.elements.push({...f.input('text'),hidden:true});
+assert.equal(selectLoginForm(f.doc,origin),null);
 for (const mutate of [
   f=>f.form.action='https://other.test/', f=>f.form.action='http://example.test/', f=>f.doc.querySelector=()=>({}), f=>f.form.method='get', f=>f.form.target='_blank',
   f=>f.form.elements.push({localName:'button',hasAttribute:a=>a==='formaction'}),
@@ -26,7 +55,17 @@ for (const mutate of [
   f=>f.password.autocomplete='new-password', f=>f.username.autocomplete='one-time-code',
   f=>f.doc.defaultView.getComputedStyle=()=>({display:'none',visibility:'visible',opacity:'1'}),
   f=>f.form.elements.push({...f.password}), f=>f.form.elements.push({...f.username}),
-  f=>f.doc.forms.push({elements:[{...f.password}]})
+  f=>f.doc.forms.push({elements:[{...f.password}]}),
+  // A second visible password form elsewhere stays ambiguous.
+  f=>{ const other={action:origin+'/other',method:'post',target:''};
+       other.elements=[{...f.input('text'),form:other},{...f.input('password'),form:other}]; f.doc.forms.push(other); },
+  // Visible extra fields still count, even when read-only or disabled.
+  f=>f.form.elements.push({...f.username,readOnly:true}), f=>f.form.elements.push({...f.password,disabled:true}),
+  f=>f.form.elements.push(f.input('email')),
+  f=>f.username.disabled=true, f=>f.username.readOnly=true, f=>f.username.hidden=true,
+  f=>f.username.style={display:'none',visibility:'visible',opacity:'1'},
+  f=>f.password.style={display:'block',visibility:'collapse',opacity:'1'},
+  f=>{ f.username.form={}; }
 ]) { f=fixture(); mutate(f); assert.equal(selectLoginForm(f.doc,origin),null); }
 const actorSource = readFileSync(new URL('../../resources/gecko-host/chrome/content/DaliNiraLoginChild.sys.mjs',import.meta.url),'utf8')
   .replace(/^import .*\n/, '').replace('export class ', 'class ');

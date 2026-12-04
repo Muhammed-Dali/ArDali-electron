@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QMap>
 
@@ -445,6 +446,55 @@ int main() {
     assert(multi.exportAuthorizedBackup(authorizedPath, backupPassword));
     assert(QFile::exists(authorizedPath));
     QFile backupFile(backupPath); assert(backupFile.open(QIODevice::ReadOnly)); const QByteArray backupBytes = backupFile.readAll(); assert(!backupBytes.contains("personal-secret") && !backupBytes.contains("work-secret"));
+    // .dlvault: binary DaliNira signature, no readable JSON/labels/algorithm names/vault
+    // names, header authenticated, size padded to 4 KiB blocks.
+    {
+      std::cout << "[RUN] .dlvault binary backup format" << std::endl;
+      const QByteArray magic("\x89" "DLVAULT\r\n\x1a\n", 12);
+      assert(backupBytes.startsWith(magic));
+      assert(!backupBytes.startsWith("{"));
+      for (const char *plain : {"\"format\"", "DaliNira encrypted", "PBKDF2", "scrypt", "ciphertext", "schemaVersion", "vaults"})
+        assert(!backupBytes.contains(plain));
+      assert(!backupBytes.contains(QStringLiteral("Kişisel").toUtf8()) && !backupBytes.contains("example.net"));
+      constexpr int header = 66, tagBytes = 16;
+      assert(backupBytes.size() > header + tagBytes && (backupBytes.size() - header - tagBytes) % 4096 == 0);
+      QFileInfo info(backupPath);
+      assert(info.permissions() == (QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser | QFileDevice::WriteUser));
+      const auto writeVariant = [&](const QString &name, const QByteArray &bytes) {
+        const QString path = multiRoot.path() + QLatin1Char('/') + name;
+        QFile out(path); assert(out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size()); out.close();
+        return path;
+      };
+      const auto importFails = [&](const QString &path, const QString &expectedError) {
+        QTemporaryDir target; CredentialVaultManager restored(target.path()); QStringList names;
+        assert(!restored.importBackup(path, backupPassword, &names) && names.isEmpty() && restored.vaults().isEmpty());
+        assert(restored.lastError() == expectedError);
+      };
+      QByteArray salt = backupBytes; salt[20] = char(salt[20] ^ 0x01);       // salt byte: AAD + key change
+      importFails(writeVariant(QStringLiteral("salt.dlvault"), salt), QStringLiteral("invalid-backup-password-or-file"));
+      QByteArray body = backupBytes; body[header + 5] = char(body[header + 5] ^ 0x01);  // ciphertext byte
+      importFails(writeVariant(QStringLiteral("body.dlvault"), body), QStringLiteral("invalid-backup-password-or-file"));
+      QByteArray tag = backupBytes; tag[tag.size() - 1] = char(tag[tag.size() - 1] ^ 0x01);
+      importFails(writeVariant(QStringLiteral("tag.dlvault"), tag), QStringLiteral("invalid-backup-password-or-file"));
+      QByteArray version = backupBytes; version[13] = char(3);                // unknown format version
+      importFails(writeVariant(QStringLiteral("version.dlvault"), version), QStringLiteral("invalid-backup"));
+      QByteArray hugeKdf = backupBytes; hugeKdf[15] = char(30);               // attacker-chosen scrypt N
+      importFails(writeVariant(QStringLiteral("kdf.dlvault"), hugeKdf), QStringLiteral("invalid-backup"));
+      importFails(writeVariant(QStringLiteral("short.dlvault"), backupBytes.left(backupBytes.size() - 1)), QStringLiteral("invalid-backup"));
+      importFails(writeVariant(QStringLiteral("long.dlvault"), backupBytes + QByteArray(1, '\0')), QStringLiteral("invalid-backup"));
+      importFails(writeVariant(QStringLiteral("magic-only.dlvault"), magic), QStringLiteral("invalid-backup"));
+      // Legacy JSON backups (.dalinira-vault-backup) still restore.
+      const QString legacyPath = multiRoot.path() + QStringLiteral("/legacy.dalinira-vault-backup");
+      multi.setLegacyBackupFormatForTesting(true);
+      assert(multi.exportBackup(legacyPath, backupPassword));
+      multi.setLegacyBackupFormatForTesting(false);
+      QFile legacyFile(legacyPath); assert(legacyFile.open(QIODevice::ReadOnly));
+      assert(legacyFile.readAll().startsWith("{\"ciphertext\""));
+      QTemporaryDir legacyRoot; CredentialVaultManager legacyRestored(legacyRoot.path()); QStringList legacyNames;
+      assert(!legacyRestored.importBackup(legacyPath, QStringLiteral("WrongBackup#2026"), &legacyNames));
+      assert(legacyRestored.importBackup(legacyPath, backupPassword, &legacyNames) && legacyNames.size() == 2);
+      std::cout << "[PASS] .dlvault binary backup format" << std::endl;
+    }
     QTemporaryDir restoredRoot;
     {
       CredentialVaultManager restored(restoredRoot.path()); QStringList imported;
@@ -734,6 +784,208 @@ int main() {
     }
     DeviceKeyring::resetCustomProviderForTesting();
     std::cout << "[PASS] Keyring labels and orphaned-key sweep" << std::endl;
+  }
+
+  // Categories / folders encrypted persistence & moveToCategory
+  {
+    std::cout << "[RUN] Vault categories & moveToCategory" << std::endl;
+    auto mockKeyring = std::make_shared<MockKeyringProvider>();
+    mockKeyring->available = false;
+    DeviceKeyring::setCustomProviderForTesting(mockKeyring);
+    QTemporaryDir root; assert(root.isValid());
+    const QString master = QStringLiteral("CategoryMaster#2026");
+    {
+      CredentialVaultManager mgr(root.path());
+      assert(mgr.create(master));
+      assert(mgr.addCategory(QStringLiteral("Medya")));
+      assert(mgr.addCategory(QStringLiteral("Sosyal")));
+      assert(mgr.categories().contains(QStringLiteral("Medya")));
+      assert(mgr.save({QStringLiteral("https://facebook.com"), QStringLiteral("alice@example.com"),
+                       QStringLiteral("SecretPass#123"), {}, QStringLiteral("Sosyal")}));
+      assert(mgr.list().size() == 1);
+      assert(mgr.list().front().category == QStringLiteral("Sosyal"));
+      const QString recId = mgr.list().front().id;
+
+      // Move to another category
+      assert(mgr.moveToCategory(recId, QStringLiteral("Medya")));
+      assert(mgr.list().front().category == QStringLiteral("Medya"));
+
+      // Updating password without specifying category preserves existing category
+      bool updated = false;
+      assert(mgr.save({QStringLiteral("https://facebook.com"), QStringLiteral("alice@example.com"),
+                       QStringLiteral("UpdatedPass#456"), {}, {}}, &updated));
+      assert(updated);
+      assert(mgr.list().front().category == QStringLiteral("Medya"));
+
+      // Lock & re-open: category stays encrypted inside vault and persists
+      mgr.lock();
+    }
+    {
+      CredentialVaultManager mgr(root.path());
+      assert(mgr.categories().contains(QStringLiteral("Medya")));
+      assert(mgr.unlock(master));
+      assert(mgr.list().size() == 1);
+      assert(mgr.list().front().category == QStringLiteral("Medya"));
+      CredentialSecret revealed;
+      assert(mgr.reveal(mgr.list().front().id, &revealed));
+      assert(revealed.category == QStringLiteral("Medya"));
+      assert(revealed.password == QStringLiteral("UpdatedPass#456"));
+
+      // Removing a category moves records to uncategorized without deleting credentials
+      assert(mgr.removeCategory(QStringLiteral("Medya")));
+      assert(!mgr.categories().contains(QStringLiteral("Medya")));
+      assert(mgr.list().size() == 1);
+      assert(mgr.list().front().category.isEmpty());
+    }
+    DeviceKeyring::resetCustomProviderForTesting();
+    std::cout << "[PASS] Vault categories & moveToCategory" << std::endl;
+  }
+
+  // Auto-lock presets: 30 s, 1, 2, 3 min accepted, everything else rejected.
+  {
+    std::cout << "[RUN] Auto-lock timeout presets" << std::endl;
+    QSettings().remove(QStringLiteral("browser/passwords/autoLockMs"));
+    QTemporaryDir root; assert(root.isValid());
+    CredentialVault vault(root.path());
+    assert(vault.autoLockTimeoutMs() == 60 * 1000);  // secure default: 60 s
+    for (int ms : {30 * 1000, 60 * 1000, 2 * 60 * 1000, 3 * 60 * 1000}) {
+      assert(vault.setAutoLockTimeoutMs(ms));
+      assert(vault.autoLockTimeoutMs() == ms);
+    }
+    for (int ms : {0, 1000, 10 * 1000, 45 * 1000, 4 * 60 * 1000, 5 * 60 * 1000, 15 * 60 * 1000,
+                   30 * 60 * 1000, 60 * 60 * 1000, -1}) {
+      assert(!vault.setAutoLockTimeoutMs(ms));
+      assert(vault.lastError() == QStringLiteral("invalid-auto-lock-timeout"));
+      assert(vault.autoLockTimeoutMs() == 3 * 60 * 1000);  // unchanged
+    }
+    assert(vault.setAutoLockTimeoutMs(2 * 60 * 1000));
+    {
+      CredentialVault reopened(root.path());
+      assert(reopened.autoLockTimeoutMs() == 2 * 60 * 1000);  // persisted
+    }
+    // Values stored by the former 5/15/30 min presets load clamped to 3 min,
+    // never silently reset to 60 s; garbage falls back to the 60 s default.
+    for (int stored : {5 * 60 * 1000, 15 * 60 * 1000, 30 * 60 * 1000}) {
+      QSettings().setValue(QStringLiteral("browser/passwords/autoLockMs"), stored);
+      CredentialVault legacy(root.path());
+      assert(legacy.autoLockTimeoutMs() == 3 * 60 * 1000);
+    }
+    for (int stored : {0, -1, 1000, 45 * 1000, 60 * 60 * 1000}) {
+      QSettings().setValue(QStringLiteral("browser/passwords/autoLockMs"), stored);
+      CredentialVault invalid(root.path());
+      assert(invalid.autoLockTimeoutMs() == 60 * 1000);
+    }
+    QSettings().remove(QStringLiteral("browser/passwords/autoLockMs"));
+    std::cout << "[PASS] Auto-lock timeout presets" << std::endl;
+  }
+
+  // The autofill/reveal re-authentication window follows the auto-lock time.
+  {
+    std::cout << "[RUN] Sensitive authorization follows auto-lock timeout" << std::endl;
+    auto mockKeyring = std::make_shared<MockKeyringProvider>();
+    mockKeyring->available = false;
+    DeviceKeyring::setCustomProviderForTesting(mockKeyring);
+    QSettings().remove(QStringLiteral("browser/passwords/autoLockMs"));
+    QTemporaryDir root; assert(root.isValid());
+    const QString master = QStringLiteral("WindowMaster#2026");
+    qint64 clock = 500000;
+    CredentialVaultManager mgr(root.path());
+    mgr.setTimeProviderForTesting([&clock] { return clock; });
+    QString id;
+    assert(mgr.createVault(QStringLiteral("Main"), master, &id));
+    assert(mgr.sensitiveAuthorizationWindowMs(id) == 60 * 1000);  // default 60 s
+    for (const int timeoutMs : {30 * 1000, 60 * 1000, 2 * 60 * 1000, 3 * 60 * 1000}) {
+      assert(mgr.setAutoLockTimeoutMs(timeoutMs));
+      assert(mgr.sensitiveAuthorizationWindowMs(id) == timeoutMs);
+      assert(mgr.authorizeSensitiveAction(id, master));
+      clock += timeoutMs - 1;
+      assert(mgr.hasSensitiveAuthorization(id));  // not re-prompted before the lock time
+      clock += 2;
+      assert(!mgr.hasSensitiveAuthorization(id));
+    }
+    assert(!mgr.setAutoLockTimeoutMs(5 * 60 * 1000));
+    assert(mgr.sensitiveAuthorizationWindowMs(id) == 3 * 60 * 1000);  // never above 3 min
+    QSettings().remove(QStringLiteral("browser/passwords/autoLockMs"));
+    DeviceKeyring::resetCustomProviderForTesting();
+    std::cout << "[PASS] Sensitive authorization follows auto-lock timeout" << std::endl;
+  }
+
+  // Account identities shown in choosers are masked, never full.
+  {
+    std::cout << "[RUN] Masked identities" << std::endl;
+    const QString bullet(QChar(0x2022));
+    assert(CredentialVaultManager::maskIdentity(QStringLiteral("muhannetturkmen12@gmail.com")) ==
+           QStringLiteral("mu") + bullet.repeated(8) + QStringLiteral("12@g") + bullet.repeated(4) + QStringLiteral(".com"));
+    assert(CredentialVaultManager::maskIdentity(QStringLiteral("johndoe")) ==
+           QStringLiteral("jo") + bullet.repeated(4) + QStringLiteral("e"));
+    assert(CredentialVaultManager::maskIdentity(QStringLiteral("  ")).isEmpty());
+    for (const QString &identity : {QStringLiteral("alice.secret@example.com"), QStringLiteral("octocat-user"),
+                                    QStringLiteral("ab"), QStringLiteral("a@b.c")}) {
+      const QString masked = CredentialVaultManager::maskIdentity(identity);
+      assert(!masked.isEmpty() && masked != identity && masked.contains(bullet));
+    }
+    std::cout << "[PASS] Masked identities" << std::endl;
+  }
+
+  // Locked-vault salted origin hint: unsaved sites return false while locked,
+  // saved sites return true, with zero plaintext domains on disk.
+  {
+    std::cout << "[RUN] Locked-vault salted origin hint" << std::endl;
+    auto mockKeyring = std::make_shared<MockKeyringProvider>();
+    mockKeyring->available = false;
+    DeviceKeyring::setCustomProviderForTesting(mockKeyring);
+    QTemporaryDir root; assert(root.isValid());
+    const QString master = QStringLiteral("HintMaster#2026");
+    {
+      CredentialVaultManager mgr(root.path());
+      assert(mgr.create(master));
+      assert(!mgr.hasSavedOriginForUi(QUrl(QStringLiteral("https://www.facebook.com"))));
+      mgr.lock();
+      assert(!mgr.hasSavedOriginForUi(QUrl(QStringLiteral("https://www.facebook.com"))));
+      assert(mgr.vaultsForOrigin(QUrl(QStringLiteral("https://www.facebook.com"))).isEmpty());
+      assert(!mgr.hasMatchingCredential(QUrl(QStringLiteral("https://www.facebook.com"))));
+      assert(mgr.unlock(master));
+      assert(mgr.save({QStringLiteral("https://github.com"), QStringLiteral("user@example.com"),
+                       QStringLiteral("GitHubSecret#2026"), {}}));
+      mgr.lock();
+    }
+    {
+      CredentialVaultManager reopened(root.path());
+      assert(reopened.isLocked());
+      assert(reopened.hasSavedOriginForUi(QUrl(QStringLiteral("https://github.com/login"))));
+      assert(!reopened.hasSavedOriginForUi(QUrl(QStringLiteral("https://www.facebook.com/"))));
+      assert(!reopened.hasSavedOriginForUi(QUrl(QStringLiteral("https://www.ebay.com/"))));
+      // A locked vault is offered for "unlock and fill" only on sites it
+      // holds a login for; menus and the inline key agree with the popup.
+      const QVector<VaultMetadata> githubVaults = reopened.vaultsForOrigin(QUrl(QStringLiteral("https://github.com/login")));
+      assert(githubVaults.size() == 1 && githubVaults.first().locked);
+      assert(reopened.vaultsForOrigin(QUrl(QStringLiteral("https://www.facebook.com/"))).isEmpty());
+      assert(reopened.vaultsForOrigin(QUrl(QStringLiteral("http://github.com/login"))).isEmpty());
+      assert(reopened.hasMatchingCredential(QUrl(QStringLiteral("https://github.com/login"))));
+      assert(!reopened.hasMatchingCredential(QUrl(QStringLiteral("https://www.facebook.com/"))));
+      assert(!reopened.hasMatchingCredential(QUrl(QStringLiteral("https://www.ebay.com/"))));
+      // Unlocked: the exact-origin lookup gives the same answer.
+      assert(reopened.unlock(master));
+      assert(reopened.vaultsForOrigin(QUrl(QStringLiteral("https://github.com/"))).size() == 1);
+      assert(!reopened.vaultsForOrigin(QUrl(QStringLiteral("https://github.com/"))).first().locked);
+      assert(reopened.vaultsForOrigin(QUrl(QStringLiteral("https://www.facebook.com/"))).isEmpty());
+      assert(!reopened.hasMatchingCredential(QUrl(QStringLiteral("https://www.facebook.com/"))));
+      reopened.lock();
+      // Verify zero plaintext domain in origin-index.json
+      QFile idxFile(root.filePath(QStringLiteral("credential-vault/origin-index.json")));
+      if (!idxFile.exists()) {
+        // Multi-vault layout stores under vaults/<id>/origin-index.json
+        const auto vaults = reopened.vaults();
+        assert(!vaults.isEmpty());
+        idxFile.setFileName(root.filePath(QStringLiteral("credential-vault/vaults/") + vaults.first().id +
+                                          QStringLiteral("/origin-index.json")));
+      }
+      assert(idxFile.open(QIODevice::ReadOnly));
+      const QByteArray raw = idxFile.readAll();
+      assert(!raw.contains("github.com"));
+    }
+    DeviceKeyring::resetCustomProviderForTesting();
+    std::cout << "[PASS] Locked-vault salted origin hint" << std::endl;
   }
 
   std::cout << "All DaliNira Credential Vault Security & Keyring tests passed successfully!" << std::endl;

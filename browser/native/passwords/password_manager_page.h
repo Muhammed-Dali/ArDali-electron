@@ -42,6 +42,8 @@ class PasswordManagerPage final : public QWidget {
   void createVault();
   void addCredential(const QString &id = {});
   void copyPassword(const QString &id);
+  void createCategory();
+  void moveCredentialCategory(const QString &id, const QString &targetCategory);
   bool ensureSensitiveAuthorization(const QString &vaultId);
   // Forgot master password: reset it with the vault's recovery key, or (no
   // key) delete the vault after a destructive confirmation.
@@ -59,5 +61,6 @@ class PasswordManagerPage final : public QWidget {
   QListWidget *records_ = nullptr;
   QLabel *status_ = nullptr;
   QString statusMessage_;
+  QString selectedCategory_;
   bool usernamesVisible_ = true;
 };

@@ -57,6 +57,7 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("favicon"), QStringLiteral("find-result"), QStringLiteral("download-request"),
       QStringLiteral("download-blocked"), QStringLiteral("permission-request"), QStringLiteral("permission-cancelled"),
       QStringLiteral("context-menu"), QStringLiteral("fullscreen"), QStringLiteral("web-app"),
+      QStringLiteral("login-form-detected"), QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"),
       QStringLiteral("extension-action"), QStringLiteral("extension-state"), QStringLiteral("extension-update"),
       QStringLiteral("extensions-list"), QStringLiteral("tracker-blocked"),
   };
@@ -793,6 +794,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     audioEffects_ = pageOperations_ && features.contains(QStringLiteral("audio-effects-v1"));
     pageTools_ = pageOperations_ && features.contains(QStringLiteral("page-tools-v1"));
     loginFill_ = features.contains(QStringLiteral("login-fill-v1"));
+    loginCapture_ = loginCaptureRequested_ && features.contains(QStringLiteral("login-capture-v1"));
     lifecycleFreeze_ = pageOperations_ && features.contains(QStringLiteral("lifecycle-freeze-v1"));
     lifecycleDiscard_ = lifecycleFreeze_ && features.contains(QStringLiteral("lifecycle-discard-v1"));
     networkFilter_ = networkFilterRequested_ && features.contains(QStringLiteral("network-filter-v1"));
@@ -820,6 +822,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     if (audioEffects_) accepted.append(QStringLiteral("audio-effects-v1"));
     if (pageTools_) accepted.append(QStringLiteral("page-tools-v1"));
     if (loginFill_) accepted.append(QStringLiteral("login-fill-v1"));
+    if (loginCapture_) accepted.append(QStringLiteral("login-capture-v1"));
     if (lifecycleFreeze_) accepted.append(QStringLiteral("lifecycle-freeze-v1"));
     if (lifecycleDiscard_) accepted.append(QStringLiteral("lifecycle-discard-v1"));
     if (networkFilter_) accepted.append(QStringLiteral("network-filter-v1"));
@@ -886,7 +889,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
       QStringLiteral("shortcut"), QStringLiteral("favicon"), QStringLiteral("find-result"),
       QStringLiteral("download-request"), QStringLiteral("download-blocked"), QStringLiteral("permission-request"),
       QStringLiteral("permission-cancelled"), QStringLiteral("tab-moved"), QStringLiteral("context-menu"),
-      QStringLiteral("fullscreen"), QStringLiteral("web-app"), QStringLiteral("extension-action"),
+      QStringLiteral("fullscreen"), QStringLiteral("web-app"), QStringLiteral("login-form-detected"),
+      QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"), QStringLiteral("extension-action"),
       QStringLiteral("tracker-blocked")};
   bool valid = !tabEvents.contains(type) || validTabId(msg.value(QStringLiteral("tabId")));
   const auto stringOrNull = [&](const char *key) {
@@ -1076,6 +1080,53 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     valid = valid && fullscreen_ && isValidFullscreenEvent(msg);
   } else if (type == QLatin1String("web-app")) {
     valid = valid && webApp_ && isValidWebAppEvent(msg, webAppIdentity_);
+  } else if (type == QLatin1String("login-form-detected") || type == QLatin1String("login-submitted") ||
+             type == QLatin1String("login-field-focus")) {
+    const auto validCanonicalHttpsOrigin = [](const QString &origin) {
+      if (origin.isEmpty() || origin.size() > 512 || !origin.startsWith(QLatin1String("https://"))) return false;
+      const QUrl parsed(origin, QUrl::StrictMode);
+      if (!parsed.isValid() || parsed.scheme() != QLatin1String("https") || parsed.host().isEmpty() ||
+          !parsed.userInfo().isEmpty() || !parsed.path().isEmpty() || parsed.hasQuery() || parsed.hasFragment()) {
+        return false;
+      }
+      const QString rebuilt = parsed.port() > 0 && parsed.port() != 443
+          ? QStringLiteral("https://%1:%2").arg(parsed.host()).arg(parsed.port())
+          : QStringLiteral("https://%1").arg(parsed.host());
+      return rebuilt == origin;
+    };
+    const QString docId = msg.value(QStringLiteral("documentId")).toString();
+    const QString origin = msg.value(QStringLiteral("origin")).toString();
+    valid = valid && loginCapture_ && msg.value(QStringLiteral("documentId")).isString() &&
+            !docId.isEmpty() && docId.size() <= 64 && validCanonicalHttpsOrigin(origin);
+    if (type == QLatin1String("login-form-detected")) {
+      static const QSet<QString> keys{QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+                                      QStringLiteral("tabId"), QStringLiteral("documentId"), QStringLiteral("origin")};
+      valid = valid && msg.size() == keys.size();
+      for (auto it = msg.begin(); it != msg.end(); ++it) valid = valid && keys.contains(it.key());
+    } else if (type == QLatin1String("login-field-focus")) {
+      static const QSet<QString> keys{QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+                                      QStringLiteral("tabId"), QStringLiteral("documentId"), QStringLiteral("origin"),
+                                      QStringLiteral("focused"), QStringLiteral("x"), QStringLiteral("y"),
+                                      QStringLiteral("height")};
+      const auto validInt = [&](const char *k, int maxVal) {
+        const QJsonValue v = msg.value(QString::fromLatin1(k));
+        const qint64 n = v.toInteger(-1);
+        return v.isDouble() && v.toDouble() == static_cast<double>(n) && n >= 0 && n <= maxVal;
+      };
+      valid = valid && msg.size() == keys.size() && boolean("focused") &&
+              validInt("x", 16384) && validInt("y", 16384) && validInt("height", 2048);
+      for (auto it = msg.begin(); it != msg.end(); ++it) valid = valid && keys.contains(it.key());
+    } else {
+      static const QSet<QString> keys{QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+                                      QStringLiteral("tabId"), QStringLiteral("documentId"), QStringLiteral("origin"),
+                                      QStringLiteral("username"), QStringLiteral("password")};
+      const QJsonValue uVal = msg.value(QStringLiteral("username"));
+      const QJsonValue pVal = msg.value(QStringLiteral("password"));
+      valid = valid && msg.size() == keys.size() && uVal.isString() && pVal.isString() &&
+              !uVal.toString().isEmpty() && uVal.toString().size() <= 1024 &&
+              !pVal.toString().isEmpty() && pVal.toString().size() <= 4096;
+      for (auto it = msg.begin(); it != msg.end(); ++it) valid = valid && keys.contains(it.key());
+    }
   } else if (type == QLatin1String("shortcut")) {
     valid = valid && isValidShortcut(msg.value(QStringLiteral("shortcut")).toString()) && boolean("repeat");
   } else if (type == QLatin1String("focus")) {

@@ -26,6 +26,8 @@ class CredentialVaultManager final : public QObject {
 
   static QString canonicalHttpsOrigin(const QUrl &url) { return CredentialVault::canonicalHttpsOrigin(url); }
   static bool isStrongMasterPassword(const QString &password) { return CredentialVault::isStrongMasterPassword(password); }
+  // Partially masked account identifier for UI lists (never the full email).
+  static QString maskIdentity(const QString &value);
 
   QVector<VaultMetadata> vaults() const;
   QString activeVaultId() const;
@@ -37,6 +39,9 @@ class CredentialVaultManager final : public QObject {
   bool authorizeSensitiveAction(const QString &vaultId, const QString &masterPassword);
   bool hasSensitiveAuthorization(const QString &vaultId) const;
   void clearSensitiveAuthorization(const QString &vaultId = {});
+  // Length of the autofill/reveal re-authentication window: the vault's
+  // auto-lock timeout, clamped to 30 s .. 3 min.
+  qint64 sensitiveAuthorizationWindowMs(const QString &vaultId) const;
   QString lastError() const;
   int autoLockTimeoutMs() const;
   bool setAutoLockTimeoutMs(int timeoutMs);
@@ -48,6 +53,8 @@ class CredentialVaultManager final : public QObject {
   int failedUnlockAttempts() const;
   void resetFailedUnlockAttempts();
   void setTimeProviderForTesting(std::function<qint64()> provider);
+  // Writes the pre-.dlvault JSON backup format; only tests use it.
+  void setLegacyBackupFormatForTesting(bool on) { legacyBackupFormatForTesting_ = on; }
 
   bool create(const QString &masterPassword);
   bool createVault(const QString &name, const QString &masterPassword, QString *id = nullptr);
@@ -65,6 +72,10 @@ class CredentialVaultManager final : public QObject {
   bool save(const CredentialSecret &secret, bool *updated = nullptr);
   bool saveToVault(const QString &vaultId, const CredentialSecret &secret, bool *updated = nullptr);
   bool update(const QString &recordId, const CredentialSecret &secret);
+  bool moveToCategory(const QString &recordId, const QString &category);
+  QStringList categories(const QString &vaultId = {}) const;
+  bool addCategory(const QString &name, const QString &vaultId = {});
+  bool removeCategory(const QString &name, const QString &vaultId = {});
   bool changeMasterPassword(const QString &currentPassword, const QString &nextPassword);
   // Forgot master password: see CredentialVault. A vault without a recovery
   // key can only be deleted (deleteVault works while it is locked).
@@ -78,6 +89,7 @@ class CredentialVaultManager final : public QObject {
   QVector<CredentialMetadata> forOrigin(const QUrl &url) const;
   QVector<VaultMetadata> vaultsForOrigin(const QUrl &url) const;
   bool hasMatchingCredential(const QUrl &url) const;
+  bool hasSavedOriginForUi(const QUrl &url) const;
   // Hash of this profile's data directory, stored as the keyring items'
   // "profile" attribute.
   QString keyringProfileTag() const { return profileTag_; }
@@ -113,6 +125,7 @@ class CredentialVaultManager final : public QObject {
   QString activeId_;
   mutable QString lastError_;
   std::function<qint64()> timeProvider_;
+  bool legacyBackupFormatForTesting_ = false;
   QHash<QString, qint64> sensitiveAuthorizationExpiry_;
   void applyKeyringContext(Entry *candidate) const;
   QString profileTag_;

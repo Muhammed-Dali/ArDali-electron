@@ -10,7 +10,7 @@
 # tree against packaging/gecko-release.json via tools/check_gecko_release.py.
 
 pkgname=dalinira-browser
-pkgver=9.0.0
+pkgver=9.0.1
 pkgrel=1
 pkgdesc="Native Qt/C++ desktop browser powered by Mozilla Gecko, with integrated privacy and media tools"
 arch=('x86_64')
@@ -125,7 +125,8 @@ build() {
     -DDALINIRA_GECKO_TEST_HOOKS=OFF \
     -DDALINIRA_GECKO_RUNTIME_PACKAGE="$(readlink -f "${srcdir}/gre")" \
     -DDALINIRA_TOR_RUNTIME_PACKAGE="${srcdir}/tor-runtime" \
-    -DDALINIRA_SECURITY_REGRESSION_GATE=ON
+    -DDALINIRA_SECURITY_REGRESSION_GATE=ON \
+    -DDALINIRA_NATIVE_WAYLAND_PREVIEW=ON
   cmake --build build --parallel "${_jobs}"
 }
 

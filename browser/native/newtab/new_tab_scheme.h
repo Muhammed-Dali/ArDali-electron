@@ -24,6 +24,9 @@ bool authorizeNewTabFaviconUrl(const dalinira::core::IBrowserProfileDataProvider
 QString newTabFaviconUrl(const dalinira::core::IBrowserProfileDataProvider *profileData, const QUrl &page);
 void requestNewTabShortcutFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
                                  const QUrl &page, QObject *owner, std::function<void()> ready);
+QUrl searchEngineOriginUrl(const QString &urlTemplate);
+void requestSearchEngineFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
+                                const QUrl &enginePage, QObject *owner, std::function<void()> ready);
 QJsonArray collectNewTabFrequentSites(const dalinira::core::IBrowserProfileDataProvider *profileData,
                                       int limit = 6,
                                       const QString &engine = QString{});

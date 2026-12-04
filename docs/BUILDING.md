@@ -84,7 +84,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DDALINIRA_GECKO_RUNTIME_PACKAGE=/absolute/path/to/reviewed/gecko/runtime
 cmake --build build --target dalinira-browser --parallel 2
 DESTDIR="$PWD/build/package-stage" cmake --install build --prefix /usr
-packaging/linux/validate-installed-package.sh --version 9.0.0 \
+packaging/linux/validate-installed-package.sh --version 9.0.1 \
   --root "$PWD/build/package-stage" --no-start
 ```
 

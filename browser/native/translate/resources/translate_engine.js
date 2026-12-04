@@ -38,6 +38,28 @@
     return false;
   }
 
+  // Pages such as long changelogs keep most of their text in closed
+  // <details>. Translating all of it at once is slow and makes the free
+  // translation endpoint refuse requests, so hidden sections wait until opened.
+  function isClosedDetails(el) {
+    return !!el && el.nodeType === 1 && !!el.tagName && el.tagName.toUpperCase() === 'DETAILS' && !el.open;
+  }
+
+  function isSummary(el) {
+    return !!el && el.nodeType === 1 && !!el.tagName && el.tagName.toUpperCase() === 'SUMMARY';
+  }
+
+  function isInsideClosedDetails(node) {
+    let child = node;
+    let parent = node ? node.parentNode : null;
+    while (parent) {
+      if (isClosedDetails(parent) && !isSummary(child)) return true;
+      child = parent;
+      parent = parent.parentNode;
+    }
+    return false;
+  }
+
   function shouldTranslateTextNode(node) {
     if (!node || node.nodeType !== 3) return false;
     const orig = originalTexts.get(node);
@@ -197,9 +219,13 @@
         acceptNode: function (node) {
           if (node.nodeType === 1) {
             if (isIgnoredElement(node)) return NodeFilter.FILTER_REJECT;
+            // A closed <details> shows only its <summary>; the rest is
+            // translated when it is opened (see onMutations).
+            if (isClosedDetails(node.parentNode) && !isSummary(node)) return NodeFilter.FILTER_REJECT;
             return NodeFilter.FILTER_ACCEPT;
           }
           if (node.nodeType === 3) {
+            if (isClosedDetails(node.parentNode)) return NodeFilter.FILTER_SKIP;
             return shouldTranslateTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
           }
           return NodeFilter.FILTER_SKIP;
@@ -234,6 +260,7 @@
     for (const mut of mutations) {
       if (mut.type === 'childList') {
         for (const added of mut.addedNodes) {
+          if (isInsideClosedDetails(added)) continue;
           if (added.nodeType === 3) {
             if (shouldTranslateTextNode(added)) {
               const item = registerTextNode(added);
@@ -252,6 +279,19 @@
                   foundNew = true;
                 }
               }
+            }
+          }
+        }
+      } else if (mut.type === 'attributes') {
+        const target = mut.target;
+        if (target && target.nodeType === 1 && target.tagName && target.tagName.toUpperCase() === 'DETAILS' &&
+            target.open && !isInsideClosedDetails(target) && !isIgnoredElement(target)) {
+          const list = [];
+          traverseNode(target, list);
+          for (const item of list) {
+            if (!isItemTranslatedForCurrentTarget(item)) {
+              pendingNewNodes.set(item.id, item);
+              foundNew = true;
             }
           }
         }
@@ -406,7 +446,9 @@
           observer.observe(root, {
             childList: true,
             subtree: true,
-            characterData: true
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['open']
           });
         }
       }

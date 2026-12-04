@@ -9,6 +9,7 @@ var DngLogin = {
     if (this.installed) return;
     try {
       ChromeUtils.registerWindowActor("DaliNiraLogin", {
+        safeForUntrustedWebProcess: true,
         allFrames: false,
         includeChrome: false,
         messageManagerGroups: ["browsers"],

@@ -423,6 +423,7 @@ bool GeckoSession::start(const Config &config, QString *error) {
   ipc_->setNetworkFilterEnabled(config.networkFilter);
   ipc_->setMultiWindowEnabled(config.multiWindow);
   ipc_->setTabMoveEnabled(config.tabMove);
+  ipc_->setLoginCaptureEnabled(config.loginCapture);
   const quint64 generation = generation_;
   connect(ipc_, &GeckoIpcServer::messageReceived, this,
           [this, generation](const QJsonObject &message) { receive(generation, message); });
@@ -972,6 +973,30 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
       if (!color.isEmpty()) app.themeColor = QColor(color);
     }
     if (auto *item = view(id)) emit item->webAppReported(message.value(QStringLiteral("documentId")).toString(), app);
+  } else if (type == QLatin1String("login-form-detected")) {
+    if (auto *item = view(id)) {
+      emit item->loginFormDetected(message.value(QStringLiteral("documentId")).toString(),
+                                   message.value(QStringLiteral("origin")).toString());
+    }
+  } else if (type == QLatin1String("login-field-focus")) {
+    if (auto *item = view(id)) {
+      emit item->loginFieldFocusChanged(
+          message.value(QStringLiteral("documentId")).toString(),
+          message.value(QStringLiteral("origin")).toString(),
+          message.value(QStringLiteral("focused")).toBool(),
+          QPoint(message.value(QStringLiteral("x")).toInt(), message.value(QStringLiteral("y")).toInt()),
+          message.value(QStringLiteral("height")).toInt());
+    }
+  } else if (type == QLatin1String("login-submitted")) {
+    if (auto *item = view(id)) {
+      const QString docId = message.value(QStringLiteral("documentId")).toString();
+      const QString origin = message.value(QStringLiteral("origin")).toString();
+      QString username = message.value(QStringLiteral("username")).toString();
+      QString password = message.value(QStringLiteral("password")).toString();
+      emit item->loginSubmitted(docId, origin, username, password);
+      username.fill(QChar());
+      password.fill(QChar());
+    }
   } else if (type == QLatin1String("fullscreen")) {
     if (auto *item = view(id)) emit item->fullScreenChanged(message.value(QStringLiteral("fullscreen")).toBool());
   } else if (type == QLatin1String("permission-request")) {

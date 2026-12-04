@@ -247,7 +247,12 @@ TorNewTabPage::TorNewTabPage(TorBrowserService *service, QWidget *parent)
   noticeLabel_->setAlignment(Qt::AlignCenter);
   noticeLabel_->setWordWrap(true);
   noticeLabel_->setMaximumWidth(640);
-  root->addWidget(noticeLabel_, 0, Qt::AlignHCenter);
+  noticeLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+  auto *noticeHolder = new QHBoxLayout();
+  noticeHolder->addStretch(1);
+  noticeHolder->addWidget(noticeLabel_, 8);
+  noticeHolder->addStretch(1);
+  root->addLayout(noticeHolder);
   root->addStretch(4);
 
   if (service_) {

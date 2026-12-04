@@ -117,6 +117,7 @@ const DngIpc = (() => {
       DngPageOperations.negotiate(msg.features);
       DngPageTools.negotiate(msg.features);
       DngLogin.negotiate(msg.features);
+      DngLoginCapture.negotiate(msg.features);
       DngLifecycle.negotiate(msg.features);
       DngDisplays.negotiate(msg.features);
       handlers.onWelcome(msg.windowTag, msg.windowId);
@@ -222,6 +223,7 @@ const DngIpc = (() => {
     binIn.setInputStream(input);
     send("hello", { protocol: PROTOCOL, supportedProtocols: [1, 2, 3], features: [DngNewTab.feature, DngCore.feature, DngNetwork.feature, DngNetwork.workerFeature, DngPrivacy.feature, DngPrivacy.overrideFeature, DngPrivacy.cookieNoticesFeature, DngPrivacy.dataFeature, DngContextMenu.feature, DngContextMenu.editFeature, DngWebApp.feature, DngFullscreen.feature, DngPageOperations.feature, DngLifecycle.feature,
       DngWebApp.identityFeature, DngNetwork.webAppNavigationFeature, DngLifecycle.discardFeature, DngPageOperations.translationFeature, DngPageOperations.audioFeature, DngPageTools.feature, DngLogin.feature,
+      ...(!Services.prefs.getBoolPref("dalinira.tor.mode", false) ? [DngLoginCapture.feature] : []),
       DngDisplays.feature, DngDisplays.embeddedFeature, DngDisplays.embeddedSizeFeature, DngDisplays.tabMoveFeature, DngDisplays.privateFeature], sessionId, token, pid: Services.appinfo.processID });
     input.asyncWait({ onInputStreamReady: onReadable }, 0, 0, Services.tm.mainThread);
   }

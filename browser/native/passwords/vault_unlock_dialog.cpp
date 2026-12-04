@@ -493,9 +493,17 @@ void VaultUnlockDialog::attemptUnlock() {
       passwordInput_->clear();
       passwordInput_->setFocus();
     }
-    setError(purpose_ == Purpose::ReauthenticateForAutofill
-                 ? I18n::text(QStringLiteral("passwords.master_unverified"))
-                 : I18n::text(QStringLiteral("passwords.master_wrong")));
+    // An unreachable keyring or a damaged vault file is not a wrong password.
+    const QString reason = vaultManager_->lastError();
+    if (reason == QLatin1String("keyring-unavailable")) {
+      setError(I18n::text(QStringLiteral("passwords.unlock_keyring_unavailable")));
+    } else if (reason == QLatin1String("corrupt-vault")) {
+      setError(I18n::text(QStringLiteral("passwords.unlock_vault_corrupt")));
+    } else {
+      setError(purpose_ == Purpose::ReauthenticateForAutofill
+                   ? I18n::text(QStringLiteral("passwords.master_unverified"))
+                   : I18n::text(QStringLiteral("passwords.master_wrong")));
+    }
   });
 
   const Purpose purpose = purpose_;

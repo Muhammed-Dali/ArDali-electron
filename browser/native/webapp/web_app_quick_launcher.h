@@ -29,12 +29,13 @@ class QuickLauncherArc;
 class QuickLauncherOrb final : public QAbstractButton {
   Q_OBJECT
  public:
-  explicit QuickLauncherOrb(QWidget *parent = nullptr, bool brandRing = false);
+  explicit QuickLauncherOrb(QWidget *parent = nullptr, bool brandRing = false, bool floating = false);
   ~QuickLauncherOrb() override;
   void setSymbolicIcon(bool symbolic) { symbolicIcon_ = symbolic; }
   // Collapsed to the thin edge handle (a pill) instead of a circle.
   void setHandle(bool handle);
   bool isHandle() const { return handle_; }
+  bool containsPoint(const QPoint &localPos) const;
 
  signals:
   void pointerPressed(const QPoint &globalPos);
@@ -53,10 +54,12 @@ class QuickLauncherOrb final : public QAbstractButton {
   void mouseReleaseEvent(QMouseEvent *event) override;
 
  private:
+  QPainterPath shapePath() const;
   void updateShape();
   void paintOrb(QPainter &painter);
   std::unique_ptr<QBackingStore> nativeStore_;
   bool brandRing_ = false;
+  bool floating_ = false;
   bool symbolicIcon_ = false;
   bool handle_ = false;
   bool hovered_ = false;
@@ -156,6 +159,10 @@ class WebAppQuickLauncher final : public QObject {
   bool pointerHitsButton(const QPoint &globalPos) const;
   bool pointerOverButtons(const QPoint &globalPos) const;
   bool belongsToHost(QObject *object) const;
+  bool isLauncherWidget(const QWidget *widget) const;
+  QPoint floatingOrigin() const;
+  QRect widgetHostGeometry(const QWidget *widget) const;
+  void setWidgetHostGeometry(QWidget *widget, const QRect &hostRect) const;
   QRect areaRect() const;
   QRect rightOrbRect(State state) const;
   QRect fromRightEdge(const QRect &rect) const;
@@ -181,6 +188,7 @@ class WebAppQuickLauncher final : public QObject {
   bool suspended_ = false;
   bool fullscreenHandle_ = false;
   bool hoverSuppressed_ = false;
+  bool useFloatingOverlay_ = false;
   double fraction_ = 0.5;
   int firstItem_ = 0;
   int pageCapacity_ = 0;

@@ -228,7 +228,7 @@ void BrowserProfileService::handleDownloadContext(const dalinira::engine::Engine
     request.connectionCount = 4;
     request.allowParallel = true;
     request.overwriteExisting = true;
-    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.0.0 (Gecko)");
+    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.0.1 (Gecko)");
     request.referrer = context.referrer;
     request.cookies = context.cookies;
     request.isPrivate = context.isPrivate;

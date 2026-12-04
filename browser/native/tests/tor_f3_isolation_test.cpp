@@ -158,6 +158,7 @@ int testTorIpcGuard() {
 
   // Inbound Gecko -> Qt IPC filtering
   for (const char *blocked : {"download-request", "permission-request", "web-app", "extension-update",
+                              "login-submitted", "login-form-detected", "login-field-focus",
                               "new-tab-suggestions-request", "translation-request", "open-external-uri",
                               "unknown-future-event"}) {
     const QJsonObject msg{{QStringLiteral("type"), QString::fromLatin1(blocked)}};

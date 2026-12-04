@@ -48,6 +48,10 @@ TorIpcDecision evaluateGeckoIpcMessageForSession(bool isTorSession, const QJsonO
   if (type == QLatin1String("web-app")) {
     return {false, QStringLiteral("Tor IPC blocked web-app manifest event in Tor session")};
   }
+  if (type == QLatin1String("login-submitted") || type == QLatin1String("login-form-detected") ||
+      type == QLatin1String("login-field-focus")) {
+    return {false, QStringLiteral("Tor IPC blocked %1 (normal Lang password vault must never touch Tor sessions)").arg(type)};
+  }
   if (type == QLatin1String("extension-update")) {
     return {false, QStringLiteral("Tor IPC blocked extension-update notice in Tor session")};
   }

@@ -19,7 +19,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
+
+#if defined(DALINIRA_QUICK_LAUNCHER_XCB)
+#include <xcb/xcb.h>
+#endif
 
 namespace dalinira::webapp {
 
@@ -48,8 +53,44 @@ QLinearGradient brandGradient(const QRectF &bounds) {
   return gradient;
 }
 
+bool isWaylandPlatform() {
+  return QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+}
+
+bool isX11Composited() {
+  if (QGuiApplication::platformName() != QLatin1String("xcb")) return false;
+  // XWayland always composites 32-bit ARGB top-level windows.
+  if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) return true;
+#if defined(DALINIRA_QUICK_LAUNCHER_XCB)
+  auto *x11 = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+  xcb_connection_t *conn = x11 ? x11->connection() : nullptr;
+  if (!conn) return false;
+  const char name[] = "_NET_WM_CM_S0";
+  const xcb_intern_atom_cookie_t atomCookie = xcb_intern_atom(conn, 1, sizeof(name) - 1, name);
+  std::unique_ptr<xcb_intern_atom_reply_t, decltype(&std::free)> atomReply(
+      xcb_intern_atom_reply(conn, atomCookie, nullptr), &std::free);
+  if (!atomReply || atomReply->atom == XCB_ATOM_NONE) return false;
+  const xcb_get_selection_owner_cookie_t ownerCookie = xcb_get_selection_owner(conn, atomReply->atom);
+  std::unique_ptr<xcb_get_selection_owner_reply_t, decltype(&std::free)> ownerReply(
+      xcb_get_selection_owner_reply(conn, ownerCookie, nullptr), &std::free);
+  return ownerReply && ownerReply->owner != XCB_WINDOW_NONE;
+#else
+  return false;
+#endif
+}
+
 void updateNativeStore(QWidget &widget, QEvent *event, std::unique_ptr<QBackingStore> &store) {
-  if (event->type() != QEvent::WinIdChange || QGuiApplication::platformName() != QLatin1String("wayland")) return;
+  if (event->type() != QEvent::WinIdChange) return;
+  if (!isWaylandPlatform()) {
+    // On non-composited X11 fallback, re-apply any XShape mask and schedule a
+    // repaint once keepOverlayAboveNativePage() creates the native child window.
+    if (widget.internalWinId()) {
+      const QRegion currentMask = widget.mask();
+      if (!currentMask.isEmpty()) widget.setMask(currentMask);
+      widget.update();
+    }
+    return;
+  }
   store.reset();
   auto *window = widget.internalWinId() ? widget.windowHandle() : nullptr;
   widget.setAttribute(Qt::WA_PaintOnScreen, window != nullptr);
@@ -63,6 +104,11 @@ template <class Paint>
 void paintOverlay(QWidget &widget, QBackingStore *store, Paint draw) {
   if (!store) {
     QPainter painter(&widget);
+    if (widget.testAttribute(Qt::WA_TranslucentBackground)) {
+      painter.setCompositionMode(QPainter::CompositionMode_Source);
+      painter.fillRect(widget.rect(), Qt::transparent);
+      painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    }
     draw(painter);
     return;
   }
@@ -110,31 +156,60 @@ QRect lerpRect(const QRect &from, const QRect &to, double t) {
 
 class QuickLauncherArc final : public QWidget {
  public:
-  explicit QuickLauncherArc(QWidget *parent) : QWidget(parent, Qt::WindowTransparentForInput) {
+  explicit QuickLauncherArc(QWidget *parent, bool floating)
+      : QWidget(parent, floating
+                            ? (Qt::ToolTip | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint |
+                               Qt::WindowTransparentForInput)
+                            : Qt::WindowTransparentForInput),
+        floating_(floating) {
     setAttribute(Qt::WA_TransparentForMouseEvents);
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAttribute(Qt::WA_DontCreateNativeAncestors);
+    setAttribute(Qt::WA_StyledBackground, false);
+    // Composited X11/XWayland uses an override-redirect 32-bit ARGB window
+    // (like TranslateBubblePopup) so curves stay smoothly anti-aliased instead
+    // of 1-bit XShape-clipped. Native Wayland uses an ARGB per-widget
+    // QBackingStore; non-composited X11 falls back to an opaque child + mask.
+    if (floating_) {
+      setAttribute(Qt::WA_TranslucentBackground);
+      setAttribute(Qt::WA_ShowWithoutActivating);
+#if defined(Q_OS_UNIX)
+      setAttribute(Qt::WA_X11DoNotAcceptFocus);
+#endif
+    } else if (isWaylandPlatform()) {
+      setAttribute(Qt::WA_TranslucentBackground);
+      setAttribute(Qt::WA_DontCreateNativeAncestors);
+    } else {
+      setAttribute(Qt::WA_DontCreateNativeAncestors);
+    }
   }
 
-  void setPath(const QPainterPath &path) {
+  void setPath(const QPainterPath &path, const QPoint &originOffset = QPoint()) {
     const QPainterPath shape = arcShape(path);
-    const QRect bounds = shape.boundingRect().toAlignedRect();
+    QRect bounds = shape.boundingRect().toAlignedRect();
+    if (floating_ || isWaylandPlatform()) bounds = bounds.adjusted(-2, -2, 2, 2);
+    const QRect targetGeometry = bounds.translated(originOffset);
     const QPainterPath local = path.translated(-bounds.topLeft());
-    if (geometry() == bounds && path_ == local) return;
-    setGeometry(bounds);
+    if (geometry() == targetGeometry && path_ == local) return;
+    setGeometry(targetGeometry);
     path_ = local;
-    setMask(QRegion(shape.translated(-bounds.topLeft()).toFillPolygon().toPolygon(), Qt::WindingFill));
+    if (!floating_) {
+      setMask(QRegion(shape.translated(-bounds.topLeft()).toFillPolygon().toPolygon(), Qt::WindingFill));
+    }
     update();
   }
 
  protected:
   bool event(QEvent *event) override {
-    updateNativeStore(*this, event, nativeStore_);
+    if (!floating_) updateNativeStore(*this, event, nativeStore_);
     return QWidget::event(event);
   }
 
   void paintEvent(QPaintEvent *) override {
     paintOverlay(*this, nativeStore_.get(), [this](QPainter &painter) {
+      if (!testAttribute(Qt::WA_TranslucentBackground)) {
+        // Fill the entire masked rect with the rim gradient so edges inside
+        // the XShape mask never bleed the system window palette.
+        painter.fillRect(rect(), brandGradient(rect()));
+      }
       painter.setRenderHint(QPainter::Antialiasing);
       painter.setPen(QPen(QBrush(brandGradient(rect())), kArcWidth, Qt::SolidLine, Qt::RoundCap));
       painter.drawPath(path_);
@@ -146,16 +221,30 @@ class QuickLauncherArc final : public QWidget {
  private:
   QPainterPath path_;
   std::unique_ptr<QBackingStore> nativeStore_;
+  bool floating_ = false;
 };
 
 // ---------------------------------------------------------------- orb
 
-QuickLauncherOrb::QuickLauncherOrb(QWidget *parent, bool brandRing) : QAbstractButton(parent), brandRing_(brandRing) {
+QuickLauncherOrb::QuickLauncherOrb(QWidget *parent, bool brandRing, bool floating)
+    : QAbstractButton(parent), brandRing_(brandRing), floating_(floating) {
+  if (floating_) {
+    setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+#if defined(Q_OS_UNIX)
+    setAttribute(Qt::WA_X11DoNotAcceptFocus);
+#endif
+  } else if (isWaylandPlatform()) {
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_DontCreateNativeAncestors);
+  } else {
+    setAttribute(Qt::WA_DontCreateNativeAncestors);
+  }
+  setAttribute(Qt::WA_StyledBackground, false);
   setAttribute(Qt::WA_Hover);
-  setAttribute(Qt::WA_TranslucentBackground);
-  setAttribute(Qt::WA_DontCreateNativeAncestors);
   setCursor(Qt::PointingHandCursor);
-  setFocusPolicy(Qt::TabFocus);
+  setFocusPolicy(floating_ ? Qt::NoFocus : Qt::TabFocus);
 }
 
 QuickLauncherOrb::~QuickLauncherOrb() = default;
@@ -163,7 +252,7 @@ QuickLauncherOrb::~QuickLauncherOrb() = default;
 bool QuickLauncherOrb::event(QEvent *event) {
   if ((event->type() == QEvent::EnabledChange && !isEnabled()) || event->type() == QEvent::Hide)
     pointerDown_ = false;
-  updateNativeStore(*this, event, nativeStore_);
+  if (!floating_) updateNativeStore(*this, event, nativeStore_);
   return QAbstractButton::event(event);
 }
 
@@ -174,11 +263,7 @@ void QuickLauncherOrb::setHandle(bool handle) {
   update();
 }
 
-void QuickLauncherOrb::updateShape() {
-  if (width() <= 0 || height() <= 0) {
-    if (!mask().isEmpty()) clearMask();
-    return;
-  }
+QPainterPath QuickLauncherOrb::shapePath() const {
   QPainterPath path;
   const QRectF r(rect());
   if (handle_ || width() < height() - 4) {
@@ -187,7 +272,25 @@ void QuickLauncherOrb::updateShape() {
   } else {
     path.addEllipse(r);
   }
-  const QRegion shape(path.toFillPolygon().toPolygon());
+  return path;
+}
+
+bool QuickLauncherOrb::containsPoint(const QPoint &localPos) const {
+  if (!rect().contains(localPos)) return false;
+  if (!mask().isEmpty()) return mask().contains(localPos);
+  return shapePath().contains(QPointF(localPos));
+}
+
+void QuickLauncherOrb::updateShape() {
+  if (floating_) {
+    if (!mask().isEmpty()) clearMask();
+    return;
+  }
+  if (width() <= 0 || height() <= 0) {
+    if (!mask().isEmpty()) clearMask();
+    return;
+  }
+  const QRegion shape(shapePath().toFillPolygon().toPolygon());
   if (mask() != shape) setMask(shape);
 }
 
@@ -197,11 +300,19 @@ void QuickLauncherOrb::resizeEvent(QResizeEvent *event) {
 }
 
 void QuickLauncherOrb::paintEvent(QPaintEvent *) {
-  paintOverlay(*this, nativeStore_.get(), [this](QPainter &painter) { paintOrb(painter); });
+  paintOverlay(*this, nativeStore_.get(), [this](QPainter &painter) {
+    if (!testAttribute(Qt::WA_TranslucentBackground)) {
+      // Fill the masked rect with the orb's outer color so non-composited X11
+      // native child windows never bleed system palette or uninitialized pixels.
+      painter.fillRect(rect(), brandRing_ ? QBrush(brandGradient(rect())) : QBrush(kBrandNavy));
+    }
+    paintOrb(painter);
+  });
 }
 
 void QuickLauncherOrb::paintOrb(QPainter &painter) {
   painter.setRenderHint(QPainter::Antialiasing);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
   const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
   const bool pill = handle_ || width() < height() - 4;
   QPainterPath path;
@@ -288,15 +399,16 @@ void QuickLauncherOrb::mouseReleaseEvent(QMouseEvent *event) {
 // ---------------------------------------------------------------- launcher
 
 WebAppQuickLauncher::WebAppQuickLauncher(QWidget *host, QWidget *area, QObject *parent)
-    : QObject(parent), host_(host), area_(area) {
-  arc_ = new QuickLauncherArc(host);
+    : QObject(parent), host_(host), area_(area), useFloatingOverlay_(isX11Composited()) {
+  arc_ = new QuickLauncherArc(host, useFloatingOverlay_);
+  arc_->setObjectName(QStringLiteral("webAppQuickLauncherArc"));
   arc_->hide();
-  orb_ = new QuickLauncherOrb(host, true);
+  orb_ = new QuickLauncherOrb(host, true, useFloatingOverlay_);
   orb_->setSymbolicIcon(true);
   orb_->setObjectName(QStringLiteral("webAppQuickLauncherOrb"));
   orb_->hide();
-  previous_ = new QuickLauncherOrb(host, true);
-  next_ = new QuickLauncherOrb(host, true);
+  previous_ = new QuickLauncherOrb(host, true, useFloatingOverlay_);
+  next_ = new QuickLauncherOrb(host, true, useFloatingOverlay_);
   previous_->setObjectName(QStringLiteral("webAppQuickLauncherPrevious"));
   next_->setObjectName(QStringLiteral("webAppQuickLauncherNext"));
   // Tooltips and accessible names come from setPageToolTips() (localized).
@@ -304,7 +416,7 @@ WebAppQuickLauncher::WebAppQuickLauncher(QWidget *host, QWidget *area, QObject *
     button->setSymbolicIcon(true);
     button->hide();
     connect(button, &QuickLauncherOrb::pointerReleased, button, [button](const QPoint &pos) {
-      if (button->mask().contains(button->mapFromGlobal(pos))) button->click();
+      if (button->containsPoint(button->mapFromGlobal(pos))) button->click();
     });
   }
   connect(previous_, &QAbstractButton::clicked, this, [this] { changePage(-1); });
@@ -385,7 +497,7 @@ WebAppQuickLauncher::WebAppQuickLauncher(QWidget *host, QWidget *area, QObject *
       return;
     }
     const bool clickOpens = behavior_.gesture != Gesture::Drag || state_ == State::Expanded;
-    if (!openedByDrag_ && clickOpens && orb_->mask().contains(orb_->mapFromGlobal(pos))) orb_->click();
+    if (!openedByDrag_ && clickOpens && orb_->containsPoint(orb_->mapFromGlobal(pos))) orb_->click();
     updatePointer(pos);
   });
   connect(orb_, &QAbstractButton::clicked, this, [this] {
@@ -413,7 +525,7 @@ void WebAppQuickLauncher::setItems(const QVector<Item> &items) {
   firstItem_ = 0;
   pageCapacity_ = 0;
   for (const Item &item : items_) {
-    auto *button = new QuickLauncherOrb(host_);
+    auto *button = new QuickLauncherOrb(host_, false, useFloatingOverlay_);
     button->setObjectName(QStringLiteral("webAppQuickLauncherItem_") + item.id);
     button->setIcon(item.icon);
     button->setSymbolicIcon(item.symbolicIcon);
@@ -421,7 +533,7 @@ void WebAppQuickLauncher::setItems(const QVector<Item> &items) {
     button->setAccessibleName(item.toolTip);
     button->hide();
     connect(button, &QuickLauncherOrb::pointerReleased, button, [button](const QPoint &pos) {
-      if (button->mask().contains(button->mapFromGlobal(pos))) button->click();
+      if (button->containsPoint(button->mapFromGlobal(pos))) button->click();
     });
     connect(button, &QAbstractButton::clicked, this, [this, id = item.id, button] {
       if (state_ != State::Expanded || wheelDirection_ || !button->isVisible()) return;
@@ -666,10 +778,11 @@ void WebAppQuickLauncher::paintWheelStep(qreal progress) {
       entry.button->hide();
       continue;
     }
-    entry.button->setGeometry(centeredRect(center, size));
+    setWidgetHostGeometry(entry.button, centeredRect(center, size));
     if (entry.button->isHidden()) {
       entry.button->show();
-      if (overlayHook_) overlayHook_(entry.button);
+      if (useFloatingOverlay_) entry.button->raise();
+      else if (overlayHook_) overlayHook_(entry.button);
       else entry.button->raise();
     }
   }
@@ -712,9 +825,9 @@ bool WebAppQuickLauncher::pointerOverButtons(const QPoint &globalPos) const {
   const QPoint local = host_->mapFromGlobal(globalPos);
   if (state_ != State::Expanded) return pointerHitsButton(globalPos);
   // Keep the fan open while the pointer crosses between its buttons.
-  QRect fan = orb_->geometry();
-  const auto include = [&fan](const QuickLauncherOrb *button) {
-    if (button->isVisible()) fan = fan.united(button->geometry());
+  QRect fan = widgetHostGeometry(orb_);
+  const auto include = [&fan, this](const QuickLauncherOrb *button) {
+    if (button->isVisible()) fan = fan.united(widgetHostGeometry(button));
   };
   if (wheelDirection_) {
     for (const auto &entry : wheelButtons_) include(entry.button);
@@ -728,7 +841,7 @@ bool WebAppQuickLauncher::pointerOverButtons(const QPoint &globalPos) const {
 
 bool WebAppQuickLauncher::pointerHitsButton(const QPoint &globalPos) const {
   const auto hits = [&globalPos](const QuickLauncherOrb *button) {
-    return button->isVisible() && button->mask().contains(button->mapFromGlobal(globalPos));
+    return button->isVisible() && button->containsPoint(button->mapFromGlobal(globalPos));
   };
   if (hits(orb_)) return true;
   if (state_ != State::Expanded) return false;
@@ -784,7 +897,10 @@ void WebAppQuickLauncher::applyState(bool animate) {
   resetWheel();
   animation_->stop();
   animation_->disconnect(this);
-  const bool show = !suspended_ && area_ && area_->isVisible() && !areaRect().isEmpty();
+  const bool floatingAllowed = !useFloatingOverlay_ ||
+      (host_->isVisible() && !host_->isMinimized() && host_->isActiveWindow() &&
+       !QApplication::activePopupWidget() && !QApplication::activeModalWidget());
+  const bool show = !suspended_ && floatingAllowed && area_ && area_->isVisible() && !areaRect().isEmpty();
   if (!show) {
     arc_->hide();
     orb_->hide();
@@ -823,12 +939,13 @@ void WebAppQuickLauncher::applyState(bool animate) {
   };
 
   const auto raise = [this](QWidget *widget) {
-    if (overlayHook_) overlayHook_(widget);
+    if (useFloatingOverlay_) widget->raise();
+    else if (overlayHook_) overlayHook_(widget);
     else widget->raise();
   };
 
   if (expanded) {
-    arc_->setPath(layout.arc);
+    arc_->setPath(layout.arc, floatingOrigin());
     arc_->show();
     raise(arc_);
   } else {
@@ -837,8 +954,8 @@ void WebAppQuickLauncher::applyState(bool animate) {
 
   QVector<Motion> motions;
   const auto showButton = [&](QuickLauncherOrb *button, const QRect &target, const QRect &entry) {
-    const QRect start = animate ? (button->isVisible() ? button->geometry() : entry) : target;
-    button->setGeometry(start);
+    const QRect start = animate ? (button->isVisible() ? widgetHostGeometry(button) : entry) : target;
+    setWidgetHostGeometry(button, start);
     button->show();
     raise(button);
     if (start != target) motions.push_back({button, start, target, false});
@@ -850,7 +967,7 @@ void WebAppQuickLauncher::applyState(bool animate) {
     if (!target.isEmpty()) {
       showButton(button, target, tucked(target));
     } else if (!expanded && animate && button->isVisible()) {
-      const QRect start = button->geometry();
+      const QRect start = widgetHostGeometry(button);
       motions.push_back({button, start, tucked(start), true});
     } else {
       button->hide();
@@ -876,9 +993,9 @@ void WebAppQuickLauncher::applyState(bool animate) {
   animation_->setStartValue(0.0);
   animation_->setEndValue(1.0);
   connect(animation_, &QVariantAnimation::valueChanged, this,
-          [motions](const QVariant &value) {
+          [this, motions](const QVariant &value) {
     for (const auto &motion : motions)
-      motion.button->setGeometry(lerpRect(motion.from, motion.to, value.toDouble()));
+      setWidgetHostGeometry(motion.button, lerpRect(motion.from, motion.to, value.toDouble()));
   });
   connect(animation_, &QVariantAnimation::finished, this, [this, motions] {
     for (const auto &motion : motions)
@@ -888,9 +1005,37 @@ void WebAppQuickLauncher::applyState(bool animate) {
   animation_->start();
 }
 
+bool WebAppQuickLauncher::isLauncherWidget(const QWidget *widget) const {
+  if (!widget) return false;
+  if (widget == arc_ || widget == orb_ || widget == previous_ || widget == next_) return true;
+  for (const auto *button : itemButtons_)
+    if (widget == button) return true;
+  return false;
+}
+
+QPoint WebAppQuickLauncher::floatingOrigin() const {
+  return useFloatingOverlay_ && host_ ? host_->mapToGlobal(QPoint(0, 0)) : QPoint();
+}
+
+QRect WebAppQuickLauncher::widgetHostGeometry(const QWidget *widget) const {
+  return useFloatingOverlay_ && host_
+      ? QRect(host_->mapFromGlobal(widget->geometry().topLeft()), widget->size())
+      : widget->geometry();
+}
+
+void WebAppQuickLauncher::setWidgetHostGeometry(QWidget *widget, const QRect &hostRect) const {
+  widget->setGeometry(useFloatingOverlay_ && host_
+                          ? QRect(host_->mapToGlobal(hostRect.topLeft()), hostRect.size())
+                          : hostRect);
+}
+
 bool WebAppQuickLauncher::belongsToHost(QObject *object) const {
   if (!host_ || !object) return false;
-  if (auto *widget = qobject_cast<QWidget *>(object)) return widget->window() == host_;
+  if (auto *widget = qobject_cast<QWidget *>(object)) {
+    if (widget->window() == host_) return true;
+    if (useFloatingOverlay_ && isLauncherWidget(widget->window())) return true;
+    return false;
+  }
   if (auto *window = qobject_cast<QWindow *>(object)) {
     // Widget windows: their QWidget gets the same event.
     if (window->inherits("QWidgetWindow")) return false;
@@ -902,10 +1047,20 @@ bool WebAppQuickLauncher::belongsToHost(QObject *object) const {
 }
 
 bool WebAppQuickLauncher::eventFilter(QObject *watched, QEvent *event) {
+  if (useFloatingOverlay_ && (event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
+    if (auto *widget = qobject_cast<QWidget *>(watched)) {
+      if (widget->isWindow() && widget != host_ && !isLauncherWidget(widget) &&
+          (widget->windowType() == Qt::Popup || widget->isModal())) {
+        if (event->type() == QEvent::Show) applyState(false);
+        else QTimer::singleShot(0, this, [this] { applyState(false); });
+      }
+    }
+  }
   switch (event->type()) {
     case QEvent::Resize:
     case QEvent::Move:
     case QEvent::Show:
+    case QEvent::WindowStateChange:
       if (watched == area_ || watched == host_) relayout();
       if (watched == host_) syncPointerFallback();
       break;
@@ -967,10 +1122,14 @@ bool WebAppQuickLauncher::eventFilter(QObject *watched, QEvent *event) {
         hoverTimer_->stop();
         pressActive_ = false;
         if (behavior_.autoHide) setState(restingState());
+        if (useFloatingOverlay_) applyState(false);
       }
       break;
     case QEvent::WindowActivate:
-      if (watched == host_) syncPointerFallback();
+      if (watched == host_) {
+        syncPointerFallback();
+        if (useFloatingOverlay_) applyState(false);
+      }
       break;
     default:
       break;

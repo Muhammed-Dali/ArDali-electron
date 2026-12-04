@@ -11,9 +11,10 @@ name: Packages
 #                 URL and SHA-256 identify an archive and the checked-in
 #                 release manifest verifies its contents and review evidence
 #   portable      Debian 12 baseline build -> dalinira-browser-<v>-linux-x86_64.tar.zst
-#                 (the release archive; the Arch binary packages repack it)
+#                 (the generic release archive for older glibc/Qt baselines)
 #   native        .deb (Debian 12, Ubuntu 24.04) and .rpm (Fedora), via CPack
-#   arch-source   packaging/archlinux PKGBUILD (source build with the runtime)
+#   arch-source   packaging/archlinux PKGBUILD (Native Wayland + Tor build on Arch)
+#                 and dalinira-browser-<v>-arch-x86_64.tar.zst for Arch binary packages
 #   arch-bin      packaging/pacman PKGBUILD (signed repo dalinira; AUR uses dalinira-bin)
 #   install-test  fresh install of each package + packaging/linux/validate-installed-package.sh
 #
@@ -339,7 +340,7 @@ jobs:
 
   arch-bin:
     name: Arch binary package (pacman repo / AUR)
-    needs: [metadata, portable]
+    needs: [metadata, arch-source]
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
@@ -352,10 +353,10 @@ jobs:
         with:
           ref: ${{ env.BUILD_REF }}
 
-      - name: Download portable archive
+      - name: Download Arch native archive
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: portable
+          name: arch-archive
           path: packaging/pacman
 
       - name: Build with makepkg
@@ -365,10 +366,10 @@ jobs:
           set -euo pipefail
           # The recipe's source files are already present, so makepkg uses
           # these builds instead of downloading a published release.
-          archive="packaging/pacman/dalinira-browser-${VERSION}-linux-x86_64.tar.zst"
+          archive="packaging/pacman/dalinira-browser-${VERSION}-arch-x86_64.tar.zst"
           checksum_line="$(sha256sum -- "${archive}")"
           checksum="${checksum_line%% *}"
-          sed -i "s/^sha256sums=('UNSET-reviewed-portable-archive-sha256')$/sha256sums=('${checksum}')/" packaging/pacman/PKGBUILD
+          sed -i "s/^sha256sums=('UNSET-reviewed-arch-archive-sha256')$/sha256sums=('${checksum}')/" packaging/pacman/PKGBUILD
           grep -Fx "sha256sums=('${checksum}')" packaging/pacman/PKGBUILD
           useradd -m builder
           chown -R builder:builder packaging/pacman
@@ -440,17 +441,33 @@ jobs:
           # check() runs the test suite, which the CI core job already runs on
           # Arch with these sources; this job validates the recipe and package.
           su builder -c "cd '${GITHUB_WORKSPACE}/packaging/archlinux' && MAKEFLAGS=-j2 makepkg -f --nocheck --noconfirm"
-          mkdir -p packages
+          mkdir -p packages dist
           mv packaging/archlinux/dalinira-browser-*.pkg.tar.zst packages/
           ls -l packages
           test "$(ls packages | wc -l)" -eq 1
           ls packages | grep -Eq "^dalinira-browser-${version}-[0-9]+-x86_64\.pkg\.tar\.zst$"
+          # Fail closed if the Arch build lost Native Wayland / Tor transport.
+          ldd packaging/archlinux/pkg/dalinira-browser/usr/lib/dalinira-browser/dalinira-browser | grep -q 'libQt6WaylandCompositor'
+          # Assemble the Arch native binary archive (used by pacman repo `dalinira`
+          # and AUR `dalinira-bin`) from the validated staged /usr tree.
+          tar --zstd --owner=0 --group=0 \
+            --exclude='usr/share/licenses/dalinira-browser' \
+            -C packaging/archlinux/pkg/dalinira-browser \
+            -cf "dist/dalinira-browser-${version}-arch-x86_64.tar.zst" usr
+          ls -l dist
 
       - name: Upload package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: package-arch-source
           path: packages/*
+          if-no-files-found: error
+
+      - name: Upload Arch native archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: arch-archive
+          path: dist/*
           if-no-files-found: error
 
   install-test:
@@ -524,5 +541,9 @@ jobs:
       - name: Validate the installed package
         shell: bash
         run: |
+          extra_args=()
+          if [[ "${{ matrix.package }}" == arch-* ]]; then
+            extra_args+=(--require-native-wayland)
+          fi
           source/packaging/linux/validate-installed-package.sh \
-            --version "${{ needs.metadata.outputs.version }}"
+            --version "${{ needs.metadata.outputs.version }}" "${extra_args[@]}"

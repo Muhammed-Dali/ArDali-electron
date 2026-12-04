@@ -23,6 +23,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <memory>
 
 #include <QCryptographicHash>
 #include <QPainter>
@@ -520,6 +521,99 @@ void requestNewTabShortcutFavicon(const dalinira::core::IBrowserProfileDataProvi
     }
     network->deleteLater();
   });
+}
+
+QUrl searchEngineOriginUrl(const QString &urlTemplate) {
+  QString probe = urlTemplate.trimmed();
+  if (probe.count(QStringLiteral("%s")) != 1) return {};
+  probe.replace(QStringLiteral("%s"), QStringLiteral("dalinira-query"));
+  QUrl url(probe, QUrl::StrictMode);
+  if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()) return {};
+  if (url.scheme() != QLatin1String("https") && url.scheme() != QLatin1String("http")) return {};
+  url.setPath(QStringLiteral("/"));
+  url.setQuery(QString());
+  url.setFragment(QString());
+  return url;
+}
+
+void requestSearchEngineFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
+                                const QUrl &enginePage, QObject *owner, std::function<void()> ready) {
+  if (!owner || !profileData || !enginePage.isValid() || enginePage.host().isEmpty() || !enginePage.userInfo().isEmpty())
+    return;
+  if (enginePage.scheme() != QLatin1String("https") && enginePage.scheme() != QLatin1String("http"))
+    return;
+  if (!cachedNewTabFavicon(profileData, enginePage).isNull()) return;
+  const QIcon preset = platformPresetFavicon(enginePage);
+  if (!preset.isNull()) {
+    cacheNewTabFavicon(profileData, enginePage, preset);
+    if (ready) ready();
+    return;
+  }
+  auto attempts = owner->property("dalinira-search-engine-icon-attempts").toMap();
+  const QString key = faviconOriginKey(enginePage);
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (attempts.contains(key) && now - attempts.value(key).toLongLong() < 60000) return;
+  attempts.insert(key, now);
+  owner->setProperty("dalinira-search-engine-icon-attempts", attempts);
+
+  QUrl faviconUrl = enginePage;
+  faviconUrl.setPath(QStringLiteral("/favicon.ico"));
+  faviconUrl.setQuery(QString());
+  faviconUrl.setFragment(QString());
+  QUrl touchIconUrl = enginePage;
+  touchIconUrl.setPath(QStringLiteral("/apple-touch-icon.png"));
+  touchIconUrl.setQuery(QString());
+  touchIconUrl.setFragment(QString());
+
+  // Fetch only the configured search engine's icon without cookies or credentials,
+  // allowing safe HTTPS redirects (no HTTPS->HTTP downgrade) and bounded size.
+  auto *network = new QNetworkAccessManager(owner);
+  dalinira::network::applyProxyPolicy(network);
+  auto fetchCandidate = std::make_shared<std::function<void(const QUrl &, bool)>>();
+  *fetchCandidate = [network, owner, profileData, enginePage, touchIconUrl,
+                     ready = std::move(ready), fetchCandidate](const QUrl &target, bool allowFallback) mutable {
+    QNetworkRequest request(target);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setMaximumRedirectsAllowed(3);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setTransferTimeout(5000);
+    auto *reply = network->get(request);
+    constexpr qint64 maxBytes = 1024 * 1024;
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+      if (reply->bytesAvailable() > maxBytes) reply->abort();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, owner,
+                     [reply, network, profileData, enginePage, touchIconUrl, allowFallback,
+                      ready, fetchCandidate] {
+      bool cached = false;
+      const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+      if (reply->error() == QNetworkReply::NoError && status == 200 && reply->bytesAvailable() <= maxBytes) {
+        QByteArray bytes = reply->readAll();
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer);
+        const QSize size = reader.size();
+        if (!size.isValid() || (size.width() <= 1024 && size.height() <= 1024)) {
+          const QImage image = reader.read();
+          if (!image.isNull() && image.width() <= 1024 && image.height() <= 1024) {
+            cacheNewTabFavicon(profileData, enginePage, QIcon(QPixmap::fromImage(image)));
+            cached = true;
+            if (ready) ready();
+          }
+        }
+      }
+      reply->deleteLater();
+      if (!cached && allowFallback) {
+        (*fetchCandidate)(touchIconUrl, false);
+        return;
+      }
+      // Break the fetchCandidate -> closure -> fetchCandidate cycle.
+      *fetchCandidate = nullptr;
+      network->deleteLater();
+    });
+  };
+  (*fetchCandidate)(faviconUrl, true);
 }
 
 QJsonArray collectNewTabFrequentSites(const dalinira::core::IBrowserProfileDataProvider *profileData,

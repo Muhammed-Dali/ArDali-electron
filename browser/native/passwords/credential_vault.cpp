@@ -124,6 +124,20 @@ QString CredentialVault::normalizedRecoveryKey(const QString &input) {
   return key.size() == kRecoveryKeyChars ? key : QString{};
 }
 
+// Allowed auto-lock presets: 30 s, 1, 2, 3 min (default 60 s).
+static bool isAllowedAutoLockTimeoutMs(int timeoutMs) {
+  return timeoutMs == 30 * 1000 || timeoutMs == 60 * 1000 || timeoutMs == 2 * 60 * 1000 ||
+         timeoutMs == 3 * 60 * 1000;
+}
+
+// A stored value from the former longer presets (5/15/30 min) loads as the
+// new 3 min maximum instead of silently falling back to the 60 s default.
+static int storedAutoLockTimeoutMs(int storedMs, int fallbackMs) {
+  if (isAllowedAutoLockTimeoutMs(storedMs)) return storedMs;
+  if (storedMs > 3 * 60 * 1000 && storedMs <= 30 * 60 * 1000) return 3 * 60 * 1000;
+  return fallbackMs;
+}
+
 CredentialVault::CredentialVault(const QString &dataDirectory, QObject *parent, const QString &storageId)
     : QObject(parent),
       directory_(storageId.isEmpty() ? dataDirectory + QStringLiteral("/credential-vault") : dataDirectory + QStringLiteral("/credential-vault/vaults/") + storageId),
@@ -132,8 +146,9 @@ CredentialVault::CredentialVault(const QString &dataDirectory, QObject *parent, 
       securityStatePath_(directory_ + QStringLiteral("/security-state.json")),
       originIndexPath_(directory_ + QStringLiteral("/origin-index.json")) {
   const int configured = QSettings().value(QStringLiteral("browser/passwords/autoLockMs"), autoLockTimeoutMs_).toInt();
-  if (configured == 60000 || configured == 5 * 60000 || configured == 15 * 60000 || configured == 30 * 60000) autoLockTimeoutMs_ = configured;
-  idleTimer_ = new QTimer(this); idleTimer_->setInterval(15000);
+  autoLockTimeoutMs_ = storedAutoLockTimeoutMs(configured, autoLockTimeoutMs_);
+  // 5 s granularity so short timeouts (30 s / 60 s) lock promptly.
+  idleTimer_ = new QTimer(this); idleTimer_->setInterval(5000);
   connect(idleTimer_, &QTimer::timeout, this, [this] { if (!isLocked() && QDateTime::currentMSecsSinceEpoch() - lastActivityMs_ >= autoLockTimeoutMs_) lock(); });
   idleTimer_->start();
   loadSecurityState();
@@ -357,6 +372,36 @@ QString CredentialVault::originToken(const QString &canonicalOrigin) const {
   return QString::fromLatin1(digest.toHex());
 }
 
+QString CredentialVault::originHintToken(const QString &canonicalOrigin) const {
+  if (originHintSalt_.size() != kKeyBytes || canonicalOrigin.isEmpty()) return {};
+  const QByteArray message = QByteArrayLiteral("dalinira-origin-hint-v1:") + canonicalOrigin.toUtf8();
+  QByteArray digest(kKeyBytes, Qt::Uninitialized);
+  unsigned int length = 0;
+  if (!HMAC(EVP_sha256(), originHintSalt_.constData(), originHintSalt_.size(),
+            reinterpret_cast<const unsigned char *>(message.constData()), message.size(),
+            reinterpret_cast<unsigned char *>(digest.data()), &length) || length != kKeyBytes) return {};
+  return QString::fromLatin1(digest.toHex());
+}
+
+void CredentialVault::rebuildOriginIndexes() {
+  storedOriginHashes_.clear();
+  storedOriginHintHashes_.clear();
+  if (originHintSalt_.size() != kKeyBytes) {
+    QByteArray salt;
+    if (randomBytes(&salt, kKeyBytes)) originHintSalt_ = salt;
+  }
+  for (const Record &r : records_) {
+    CredentialSecret s;
+    if (decryptRecord(r, &s)) {
+      const QString tok = originToken(s.origin);
+      if (!tok.isEmpty()) storedOriginHashes_.insert(tok);
+      const QString hint = originHintToken(s.origin);
+      if (!hint.isEmpty()) storedOriginHintHashes_.insert(hint);
+    }
+    s.wipe();
+  }
+}
+
 void CredentialVault::loadOriginIndex() {
   QFile file(originIndexPath_);
   if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
@@ -372,6 +417,18 @@ void CredentialVault::loadOriginIndex() {
       storedOriginHashes_.insert(h);
     }
   }
+  storedOriginHintHashes_.clear();
+  const QByteArray salt = QByteArray::fromHex(root.value(QStringLiteral("hintSalt")).toString().toLatin1());
+  if (salt.size() == kKeyBytes) {
+    originHintSalt_ = salt;
+    const QJsonArray hints = root.value(QStringLiteral("hintTokens")).toArray();
+    for (const QJsonValue &v : hints) {
+      const QString h = v.toString().trimmed();
+      if (!h.isEmpty()) storedOriginHintHashes_.insert(h);
+    }
+  } else {
+    originHintSalt_.clear();
+  }
 }
 
 void CredentialVault::persistOriginIndex() {
@@ -383,6 +440,12 @@ void CredentialVault::persistOriginIndex() {
   QJsonObject root;
   root.insert(QStringLiteral("version"), 2);
   root.insert(QStringLiteral("originTokens"), arr);
+  if (originHintSalt_.size() == kKeyBytes) {
+    QJsonArray hints;
+    for (const QString &h : storedOriginHintHashes_) hints.append(h);
+    root.insert(QStringLiteral("hintSalt"), QString::fromLatin1(originHintSalt_.toHex()));
+    root.insert(QStringLiteral("hintTokens"), hints);
+  }
 
   QSaveFile file(originIndexPath_);
   if (file.open(QIODevice::WriteOnly)) {
@@ -517,12 +580,29 @@ bool CredentialVault::hasOrigin(const QString &origin) const {
   return !isLocked() && storedOriginHashes_.contains(originToken(canonical));
 }
 
+bool CredentialVault::hasOriginHint(const QString &origin) const {
+  QMutexLocker locker(&mutex_);
+  if (!exists()) return false;
+  const QString canonical = canonicalHttpsOrigin(QUrl(origin));
+  if (canonical.isEmpty()) return false;
+  if (!isLocked()) {
+    return hasOrigin(canonical);
+  }
+  if (originHintSalt_.size() == kKeyBytes) {
+    const QString tok = originHintToken(canonical);
+    return !tok.isEmpty() && storedOriginHintHashes_.contains(tok);
+  }
+  // Legacy vault before hint index existed: empty vault never matches;
+  // once unlocked, unlock() writes the salted hint index immediately.
+  return !storedOriginHashes_.isEmpty();
+}
+
 bool CredentialVault::isLocked() const { QMutexLocker locker(&mutex_); return dataKey_.isEmpty(); }
 int CredentialVault::autoLockTimeoutMs() const { QMutexLocker locker(&mutex_); return autoLockTimeoutMs_; }
 
 bool CredentialVault::setAutoLockTimeoutMs(int timeoutMs) {
   QMutexLocker locker(&mutex_);
-  if (timeoutMs != 60000 && timeoutMs != 5 * 60000 && timeoutMs != 15 * 60000 && timeoutMs != 30 * 60000) return setError(QStringLiteral("invalid-auto-lock-timeout"));
+  if (!isAllowedAutoLockTimeoutMs(timeoutMs)) return setError(QStringLiteral("invalid-auto-lock-timeout"));
   autoLockTimeoutMs_ = timeoutMs; QSettings().setValue(QStringLiteral("browser/passwords/autoLockMs"), timeoutMs); touch(); return true;
 }
 
@@ -579,6 +659,8 @@ bool CredentialVault::create(const QString &masterPassword) {
   dataKey_ = rawKey;
   records_.clear();
   storedOriginHashes_.clear();
+  storedOriginHintHashes_.clear();
+  originHintSalt_.clear();
   secureClear(&recoverySalt_); secureClear(&recoveryWrappedKey_); secureClear(&recoveryNonce_); secureClear(&recoveryTag_);
   touch();
   resetFailedUnlockAttempts();
@@ -735,11 +817,7 @@ bool CredentialVault::unlock(const QString &masterPassword) {
   resetFailedUnlockAttempts();
   touch();
 
-  storedOriginHashes_.clear();
-  for (const Record &r : records_) {
-    CredentialSecret s;
-    if (decryptRecord(r, &s)) storedOriginHashes_.insert(originToken(s.origin));
-  }
+  rebuildOriginIndexes();
   persistOriginIndex();
 
   // Backward-compatible migration:
@@ -790,11 +868,16 @@ void CredentialVault::lock() {
 }
 
 bool CredentialVault::encryptRecord(Record *record, const CredentialSecret &secret) {
-  QByteArray plain = QJsonDocument(QJsonObject{
+  QJsonObject payload{
       {"origin", secret.origin},
       {"username", secret.username},
       {"password", secret.password}
-  }).toJson(QJsonDocument::Compact);
+  };
+  const QString cleanCategory = secret.category.trimmed().left(60);
+  if (!cleanCategory.isEmpty()) {
+    payload.insert(QStringLiteral("category"), cleanCategory);
+  }
+  QByteArray plain = QJsonDocument(payload).toJson(QJsonDocument::Compact);
   if (!randomBytes(&record->nonce, kNonceBytes) ||
       !aesGcm(true, dataKey_, record->nonce, plain, recordAad(record->id).toUtf8(), &record->encrypted, &record->tag)) {
     secureClear(&plain);
@@ -817,8 +900,9 @@ bool CredentialVault::decryptRecord(const Record &record, CredentialSecret *secr
   const QString canonical = canonicalHttpsOrigin(origin);
   const QString username = o.value(QStringLiteral("username")).toString();
   const QString password = o.value(QStringLiteral("password")).toString();
+  const QString category = o.value(QStringLiteral("category")).toString().trimmed().left(60);
   if (canonical.isEmpty() || username.isEmpty() || password.isEmpty() || password.size() > 4096) return false;
-  *secret = {canonical, username, password, {}};
+  *secret = {canonical, username, password, {}, category};
   return true;
 }
 
@@ -917,10 +1001,11 @@ bool CredentialVault::save(const CredentialSecret &input, bool *updated) {
   const QString username = input.username.trimmed();
   if (origin.isEmpty() || username.isEmpty() || input.password.isEmpty() || input.password.size() > 4096) return setError(QStringLiteral("invalid-credential"));
   Record *target = nullptr;
+  QString existingCategory;
   for (Record &r : records_) {
     CredentialSecret old;
     if (!decryptRecord(r, &old)) return setError(QStringLiteral("corrupt-vault"));
-    if (old.origin == origin && old.username == username) { target = &r; break; }
+    if (old.origin == origin && old.username == username) { target = &r; existingCategory = old.category; break; }
   }
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
   const bool isUpdate = target != nullptr;
@@ -934,8 +1019,9 @@ bool CredentialVault::save(const CredentialSecret &input, bool *updated) {
     target = &records_.last();
   }
   target->updatedAt = now;
-  if (!encryptRecord(target, {origin, username, input.password, {}}) || !persist()) return setError(QStringLiteral("write-failed"));
-  storedOriginHashes_.insert(originToken(origin));
+  const QString category = !input.category.trimmed().isEmpty() ? input.category.trimmed().left(60) : existingCategory;
+  if (!encryptRecord(target, {origin, username, input.password, {}, category}) || !persist()) return setError(QStringLiteral("write-failed"));
+  rebuildOriginIndexes();
   persistOriginIndex();
   if (updated) *updated = isUpdate;
   touch();
@@ -958,16 +1044,34 @@ bool CredentialVault::update(const QString &id, const CredentialSecret &input) {
   }
   if (!target) return setError(QStringLiteral("record-not-found"));
   target->updatedAt = QDateTime::currentMSecsSinceEpoch();
-  if (!encryptRecord(target, {origin, username, input.password, {}}) || !persist()) return setError(QStringLiteral("write-failed"));
-  storedOriginHashes_.clear();
-  for (const Record &r : records_) {
-    CredentialSecret s;
-    if (decryptRecord(r, &s)) storedOriginHashes_.insert(originToken(s.origin));
-  }
+  if (!encryptRecord(target, {origin, username, input.password, {}, input.category.trimmed().left(60)}) || !persist()) return setError(QStringLiteral("write-failed"));
+  rebuildOriginIndexes();
   persistOriginIndex();
   touch();
   emit changed();
   return true;
+}
+
+bool CredentialVault::moveToCategory(const QString &id, const QString &category) {
+  QMutexLocker locker(&mutex_);
+  if (isLocked()) return setError(QStringLiteral("vault-locked"));
+  const QString cleanCategory = category.trimmed().left(60);
+  for (Record &record : records_) {
+    if (record.id != id) continue;
+    CredentialSecret current;
+    if (!decryptRecord(record, &current)) return setError(QStringLiteral("corrupt-vault"));
+    if (current.category == cleanCategory) {
+      touch();
+      return true;
+    }
+    record.updatedAt = QDateTime::currentMSecsSinceEpoch();
+    current.category = cleanCategory;
+    if (!encryptRecord(&record, current) || !persist()) return setError(QStringLiteral("write-failed"));
+    touch();
+    emit changed();
+    return true;
+  }
+  return setError(QStringLiteral("record-not-found"));
 }
 
 bool CredentialVault::changeMasterPassword(const QString &currentPassword, const QString &nextPassword) {
@@ -1155,11 +1259,7 @@ bool CredentialVault::resetMasterPasswordWithRecoveryKey(const QString &recovery
   secureClear(&devSecret);
   resetFailedUnlockAttempts();
   touch();
-  storedOriginHashes_.clear();
-  for (const Record &r : records_) {
-    CredentialSecret s;
-    if (decryptRecord(r, &s)) storedOriginHashes_.insert(originToken(s.origin));
-  }
+  rebuildOriginIndexes();
   persistOriginIndex();
   if (wasLocked) emit lockStateChanged(false);
   emit changed();
@@ -1176,7 +1276,7 @@ QVector<CredentialMetadata> CredentialVault::list() const {
       setError(QStringLiteral("corrupt-vault"));
       return {};
     }
-    result.append({r.id, s.origin, s.username, QDateTime::fromMSecsSinceEpoch(r.createdAt), QDateTime::fromMSecsSinceEpoch(r.updatedAt), s.iconPngBase64, {}, {}});
+    result.append({r.id, s.origin, s.username, QDateTime::fromMSecsSinceEpoch(r.createdAt), QDateTime::fromMSecsSinceEpoch(r.updatedAt), s.iconPngBase64, {}, {}, s.category});
   }
   touch();
   return result;
@@ -1201,11 +1301,7 @@ bool CredentialVault::remove(const QString &id) {
   for (int i = 0; i < records_.size(); ++i) {
     if (records_[i].id == id) {
       records_.removeAt(i);
-      storedOriginHashes_.clear();
-      for (const Record &r : records_) {
-        CredentialSecret s;
-        if (decryptRecord(r, &s)) storedOriginHashes_.insert(originToken(s.origin));
-      }
+      rebuildOriginIndexes();
       persistOriginIndex();
       if (!persist()) return false;
       emit changed();
@@ -1224,6 +1320,8 @@ bool CredentialVault::reset() {
   cachedDeviceSecret_.clear();
   records_.clear();
   storedOriginHashes_.clear();
+  storedOriginHintHashes_.clear();
+  originHintSalt_.clear();
   secureClear(&salt_);
   secureClear(&wrappedKey_);
   secureClear(&wrappedNonce_);

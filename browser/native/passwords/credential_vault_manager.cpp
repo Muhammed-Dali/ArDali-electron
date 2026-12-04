@@ -28,17 +28,82 @@ constexpr int kBackupKeyBytes = 32;
 constexpr int kBackupNonceBytes = 12;
 constexpr int kBackupTagBytes = 16;
 constexpr qint64 kMaxBackupBytes = 64 * 1024 * 1024;
-constexpr qint64 kSensitiveAuthorizationMs = 60 * 1000;
+// The re-authentication window for autofill/reveal follows the vault's
+// auto-lock timeout (30 s .. 3 min), so "unlock and fill" never asks again
+// sooner than the vault itself would lock.
+constexpr qint64 kMinSensitiveAuthorizationMs = 30 * 1000;
+constexpr qint64 kMaxSensitiveAuthorizationMs = 3 * 60 * 1000;
 QString normalizedName(const QString &name) { return name.simplified().left(kMaxVaultNameLength); }
 QByteArray encoded(const QByteArray &value) { return value.toBase64(); }
 QByteArray decoded(const QJsonValue &value) { return QByteArray::fromBase64(value.toString().toLatin1()); }
 bool randomBytes(QByteArray *out, int size) { out->resize(size); return RAND_bytes(reinterpret_cast<unsigned char *>(out->data()), size) == 1; }
 bool backupKey(const QString &password, const QByteArray &salt, QByteArray *key) { const QByteArray value = password.toUtf8(); key->resize(kBackupKeyBytes); return PKCS5_PBKDF2_HMAC(value.constData(), value.size(), reinterpret_cast<const unsigned char *>(salt.constData()), salt.size(), kBackupIterations, EVP_sha256(), kBackupKeyBytes, reinterpret_cast<unsigned char *>(key->data())) == 1; }
 void wipe(QByteArray *value) { if (!value) return; std::fill(value->begin(), value->end(), '\0'); value->clear(); }
-bool backupCipher(bool encrypt, const QByteArray &key, const QByteArray &nonce, const QByteArray &input, QByteArray *output, QByteArray *tag) {
+bool backupCipher(bool encrypt, const QByteArray &key, const QByteArray &nonce, const QByteArray &input, QByteArray *output, QByteArray *tag, const QByteArray &aad = {}) {
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new(); if (!ctx) return false; int size = 0, finalSize = 0; bool ok = false; output->resize(input.size() + kBackupTagBytes);
-  do { if (EVP_CipherInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr, encrypt ? 1 : 0) != 1) break; if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, nonce.size(), nullptr) != 1) break; if (EVP_CipherInit_ex(ctx, nullptr, nullptr, reinterpret_cast<const unsigned char *>(key.constData()), reinterpret_cast<const unsigned char *>(nonce.constData()), -1) != 1) break; if (EVP_CipherUpdate(ctx, reinterpret_cast<unsigned char *>(output->data()), &size, reinterpret_cast<const unsigned char *>(input.constData()), input.size()) != 1) break; if (!encrypt && (tag->size() != kBackupTagBytes || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, kBackupTagBytes, tag->data()) != 1)) break; if (EVP_CipherFinal_ex(ctx, reinterpret_cast<unsigned char *>(output->data()) + size, &finalSize) != 1) break; output->resize(size + finalSize); if (encrypt) { tag->resize(kBackupTagBytes); if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kBackupTagBytes, tag->data()) != 1) break; } ok = true; } while (false);
+  do { if (EVP_CipherInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr, encrypt ? 1 : 0) != 1) break; if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, nonce.size(), nullptr) != 1) break; if (EVP_CipherInit_ex(ctx, nullptr, nullptr, reinterpret_cast<const unsigned char *>(key.constData()), reinterpret_cast<const unsigned char *>(nonce.constData()), -1) != 1) break;
+    // The .dlvault header is authenticated as AAD: any modified header byte fails the tag.
+    if (!aad.isEmpty()) { int aadSize = 0; if (EVP_CipherUpdate(ctx, nullptr, &aadSize, reinterpret_cast<const unsigned char *>(aad.constData()), aad.size()) != 1) break; }
+    if (EVP_CipherUpdate(ctx, reinterpret_cast<unsigned char *>(output->data()), &size, reinterpret_cast<const unsigned char *>(input.constData()), input.size()) != 1) break;
+    if (!encrypt && (tag->size() != kBackupTagBytes || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, kBackupTagBytes, tag->data()) != 1)) break;
+    if (EVP_CipherFinal_ex(ctx, reinterpret_cast<unsigned char *>(output->data()) + size, &finalSize) != 1) break;
+    output->resize(size + finalSize);
+    if (encrypt) { tag->resize(kBackupTagBytes); if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kBackupTagBytes, tag->data()) != 1) break; }
+    ok = true;
+  } while (false);
   EVP_CIPHER_CTX_free(ctx); return ok;
+}
+// ---- .dlvault (DaliNira vault backup, format 2) --------------------------------
+// Binary, no readable text. Layout (big endian):
+//   magic[12] | u16 version=2 | u8 kdf=1 (scrypt) | u8 log2N | u8 r | u8 p |
+//   salt[32] | nonce[12] | u32 ciphertextLength | ciphertext | tag[16]
+// Everything before the ciphertext is the AES-256-GCM AAD. The plaintext is
+// u32 jsonLength | json | zero padding to a 4 KiB multiple, so the file size
+// does not reveal how many vaults or records it holds. Only DaliNira's own
+// KDF parameters are accepted, so a crafted file cannot force a huge scrypt.
+constexpr char kDlVaultMagic[12] = {'\x89', 'D', 'L', 'V', 'A', 'U', 'L', 'T', '\r', '\n', '\x1a', '\n'};
+constexpr quint16 kDlVaultVersion = 2;
+constexpr quint8 kDlVaultKdfScrypt = 1;
+constexpr quint8 kDlVaultLog2N = 17;  // N = 131072, r = 8 -> 128 MiB
+constexpr quint8 kDlVaultR = 8;
+constexpr quint8 kDlVaultP = 1;
+constexpr int kDlVaultSaltBytes = 32;
+constexpr int kDlVaultHeaderBytes = 12 + 2 + 4 + kDlVaultSaltBytes + kBackupNonceBytes + 4;
+constexpr int kDlVaultPadBlock = 4096;
+bool scryptBackupKey(const QString &password, const QByteArray &salt, QByteArray *key) {
+  QByteArray value = password.toUtf8(); key->resize(kBackupKeyBytes);
+  const bool ok = EVP_PBE_scrypt(value.constData(), size_t(value.size()), reinterpret_cast<const unsigned char *>(salt.constData()), size_t(salt.size()),
+                                 uint64_t(1) << kDlVaultLog2N, kDlVaultR, kDlVaultP, uint64_t(256) * 1024 * 1024,
+                                 reinterpret_cast<unsigned char *>(key->data()), size_t(key->size())) == 1;
+  wipe(&value); if (!ok) wipe(key); return ok;
+}
+void putU16(QByteArray *out, quint16 v) { out->append(char(v >> 8)); out->append(char(v & 0xff)); }
+void putU32(QByteArray *out, quint32 v) { for (int s = 24; s >= 0; s -= 8) out->append(char((v >> s) & 0xff)); }
+quint32 getU32(const QByteArray &in, int at) { quint32 v = 0; for (int i = 0; i < 4; ++i) v = (v << 8) | quint8(in.at(at + i)); return v; }
+QByteArray dlVaultHeader(const QByteArray &salt, const QByteArray &nonce, quint32 ciphertextLength) {
+  QByteArray h(kDlVaultMagic, sizeof(kDlVaultMagic)); putU16(&h, kDlVaultVersion);
+  h.append(char(kDlVaultKdfScrypt)); h.append(char(kDlVaultLog2N)); h.append(char(kDlVaultR)); h.append(char(kDlVaultP));
+  h.append(salt); h.append(nonce); putU32(&h, ciphertextLength); return h;
+}
+bool isDlVault(const QByteArray &bytes) { return bytes.startsWith(QByteArray(kDlVaultMagic, sizeof(kDlVaultMagic))); }
+// Returns the decrypted JSON payload of a .dlvault file, or an empty array.
+QByteArray openDlVault(const QByteArray &bytes, const QString &password, bool *wellFormed) {
+  *wellFormed = false;
+  if (bytes.size() < kDlVaultHeaderBytes + kBackupTagBytes || !isDlVault(bytes)) return {};
+  const QByteArray expectedPrefix = dlVaultHeader(QByteArray(kDlVaultSaltBytes, '\0'), QByteArray(kBackupNonceBytes, '\0'), 0).left(18);
+  if (bytes.left(18) != expectedPrefix) return {};  // version or KDF parameters differ
+  const quint32 ctLen = getU32(bytes, kDlVaultHeaderBytes - 4);
+  if (ctLen == 0 || qint64(ctLen) > kMaxBackupBytes || qint64(kDlVaultHeaderBytes) + ctLen + kBackupTagBytes != bytes.size()) return {};
+  *wellFormed = true;
+  const QByteArray header = bytes.left(kDlVaultHeaderBytes);
+  const QByteArray salt = bytes.mid(18, kDlVaultSaltBytes), nonce = bytes.mid(18 + kDlVaultSaltBytes, kBackupNonceBytes);
+  QByteArray ciphertext = bytes.mid(kDlVaultHeaderBytes, int(ctLen)), tag = bytes.right(kBackupTagBytes), key, plain;
+  const bool ok = scryptBackupKey(password, salt, &key) && backupCipher(false, key, nonce, ciphertext, &plain, &tag, header);
+  wipe(&key); wipe(&ciphertext);
+  if (!ok || plain.size() < 4) { wipe(&plain); return {}; }
+  const quint32 jsonLen = getU32(plain, 0);
+  if (jsonLen == 0 || qint64(jsonLen) > plain.size() - 4) { wipe(&plain); return {}; }
+  QByteArray json = plain.mid(4, int(jsonLen)); wipe(&plain); return json;
 }
 bool validEnvelope(const QByteArray &bytes) { const QJsonObject root = QJsonDocument::fromJson(bytes).object(); const int ver = root.value(QStringLiteral("schemaVersion")).toInt(); return (ver == 2 || ver == 3 || ver == 4) && root.value(QStringLiteral("kdf")).toString() == QLatin1String("PBKDF2-HMAC-SHA256") && root.value(QStringLiteral("records")).isArray(); }
 }
@@ -134,8 +199,13 @@ bool CredentialVaultManager::authorizeSensitiveAction(const QString &vaultId, co
     return false;
   }
   const qint64 now = timeProvider_ ? timeProvider_() : QDateTime::currentMSecsSinceEpoch();
-  sensitiveAuthorizationExpiry_.insert(vaultId, now + kSensitiveAuthorizationMs);
+  sensitiveAuthorizationExpiry_.insert(vaultId, now + sensitiveAuthorizationWindowMs(vaultId));
   return true;
+}
+qint64 CredentialVaultManager::sensitiveAuthorizationWindowMs(const QString &vaultId) const {
+  const Entry *candidate = entry(vaultId);
+  const qint64 timeoutMs = candidate && candidate->vault ? candidate->vault->autoLockTimeoutMs() : 60 * 1000;
+  return std::clamp(timeoutMs, kMinSensitiveAuthorizationMs, kMaxSensitiveAuthorizationMs);
 }
 bool CredentialVaultManager::hasSensitiveAuthorization(const QString &vaultId) const {
   const Entry *candidate = entry(vaultId);
@@ -148,8 +218,20 @@ void CredentialVaultManager::clearSensitiveAuthorization(const QString &vaultId)
   else sensitiveAuthorizationExpiry_.remove(vaultId);
 }
 QString CredentialVaultManager::lastError() const { if (!lastError_.isEmpty()) return lastError_; const Entry *candidate = activeEntry(); return candidate ? candidate->vault->lastError() : QStringLiteral("vault-not-found"); }
-int CredentialVaultManager::autoLockTimeoutMs() const { const Entry *candidate = activeEntry(); return candidate ? candidate->vault->autoLockTimeoutMs() : 5 * 60000; }
-bool CredentialVaultManager::setAutoLockTimeoutMs(int timeoutMs) { Entry *candidate = activeEntry(); return candidate ? candidate->vault->setAutoLockTimeoutMs(timeoutMs) : setError(QStringLiteral("vault-not-found")); }
+int CredentialVaultManager::autoLockTimeoutMs() const { const Entry *candidate = activeEntry(); return candidate ? candidate->vault->autoLockTimeoutMs() : 60000; }
+bool CredentialVaultManager::setAutoLockTimeoutMs(int timeoutMs) {
+  if (entries_.isEmpty()) return setError(QStringLiteral("vault-not-found"));
+  bool anyOk = false;
+  for (Entry &candidate : entries_) {
+    if (candidate.vault && candidate.vault->setAutoLockTimeoutMs(timeoutMs)) {
+      anyOk = true;
+    } else if (candidate.vault) {
+      lastError_ = candidate.vault->lastError();
+    }
+  }
+  if (anyOk) emit changed();
+  return anyOk;
+}
 
 bool CredentialVaultManager::isUnlockRateLimited() const {
   const Entry *candidate = activeEntry();
@@ -242,20 +324,41 @@ bool CredentialVaultManager::exportBackup(const QString &filePath, const QString
     }
     vaults.append(vaultObj);
   }
-  QByteArray plain = QJsonDocument(QJsonObject{{QStringLiteral("schemaVersion"), 1}, {QStringLiteral("vaults"), vaults}}).toJson(QJsonDocument::Compact), salt, nonce, key, ciphertext, tag;
-  const bool ok = randomBytes(&salt, 16) && randomBytes(&nonce, kBackupNonceBytes) && backupKey(backupPassword, salt, &key) && backupCipher(true, key, nonce, plain, &ciphertext, &tag);
+  QByteArray json = QJsonDocument(QJsonObject{{QStringLiteral("schemaVersion"), 1}, {QStringLiteral("vaults"), vaults}}).toJson(QJsonDocument::Compact), salt, nonce, key, ciphertext, tag;
+  if (legacyBackupFormatForTesting_) {
+    // Test-only: the pre-.dlvault JSON archive, to prove legacy backups still import.
+    const bool legacyOk = randomBytes(&salt, 16) && randomBytes(&nonce, kBackupNonceBytes) && backupKey(backupPassword, salt, &key) && backupCipher(true, key, nonce, json, &ciphertext, &tag);
+    wipe(&json); wipe(&key); if (!legacyOk) { wipe(&ciphertext); return setError(QStringLiteral("backup-crypto-failed")); }
+    const QJsonObject archive{{QStringLiteral("format"), QStringLiteral("DaliNira encrypted vault backup")}, {QStringLiteral("schemaVersion"), 1}, {QStringLiteral("kdf"), QStringLiteral("PBKDF2-HMAC-SHA256")}, {QStringLiteral("iterations"), kBackupIterations}, {QStringLiteral("salt"), QString::fromLatin1(encoded(salt))}, {QStringLiteral("nonce"), QString::fromLatin1(encoded(nonce))}, {QStringLiteral("tag"), QString::fromLatin1(encoded(tag))}, {QStringLiteral("ciphertext"), QString::fromLatin1(encoded(ciphertext))}};
+    QSaveFile legacy(filePath); const QByteArray bytes = QJsonDocument(archive).toJson(QJsonDocument::Compact);
+    return legacy.open(QIODevice::WriteOnly) && legacy.write(bytes) == bytes.size() && legacy.commit() ? true : setError(QStringLiteral("backup-write-failed"));
+  }
+  QByteArray plain; putU32(&plain, quint32(json.size())); plain.append(json); wipe(&json);
+  plain.append(QByteArray((kDlVaultPadBlock - plain.size() % kDlVaultPadBlock) % kDlVaultPadBlock, '\0'));
+  bool ok = randomBytes(&salt, kDlVaultSaltBytes) && randomBytes(&nonce, kBackupNonceBytes) && scryptBackupKey(backupPassword, salt, &key);
+  const QByteArray header = dlVaultHeader(salt, nonce, quint32(plain.size()));  // GCM ciphertext length == plaintext length
+  ok = ok && backupCipher(true, key, nonce, plain, &ciphertext, &tag, header) && ciphertext.size() == plain.size();
   wipe(&plain); wipe(&key); if (!ok) { wipe(&ciphertext); return setError(QStringLiteral("backup-crypto-failed")); }
-  const QJsonObject archive{{QStringLiteral("format"), QStringLiteral("DaliNira encrypted vault backup")}, {QStringLiteral("schemaVersion"), 1}, {QStringLiteral("kdf"), QStringLiteral("PBKDF2-HMAC-SHA256")}, {QStringLiteral("iterations"), kBackupIterations}, {QStringLiteral("salt"), QString::fromLatin1(encoded(salt))}, {QStringLiteral("nonce"), QString::fromLatin1(encoded(nonce))}, {QStringLiteral("tag"), QString::fromLatin1(encoded(tag))}, {QStringLiteral("ciphertext"), QString::fromLatin1(encoded(ciphertext))}};
-  QSaveFile target(filePath); const QByteArray output = QJsonDocument(archive).toJson(QJsonDocument::Compact); const bool written = target.open(QIODevice::WriteOnly) && target.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && target.write(output) == output.size() && target.commit(); QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner); wipe(&ciphertext); wipe(&tag); return written ? true : setError(QStringLiteral("backup-write-failed"));
+  QByteArray output = header + ciphertext + tag;
+  QSaveFile target(filePath); const bool written = target.open(QIODevice::WriteOnly) && target.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) && target.write(output) == output.size() && target.commit(); QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner); wipe(&ciphertext); wipe(&tag); return written ? true : setError(QStringLiteral("backup-write-failed"));
 }
 bool CredentialVaultManager::importBackup(const QString &filePath, const QString &backupPassword, QStringList *importedVaultNames) {
   QMutexLocker listLock(&vaultListMutex_);
   if (importedVaultNames) importedVaultNames->clear();
   if (!CredentialVault::isStrongMasterPassword(backupPassword)) return setError(QStringLiteral("weak-backup-password"));
   QFile source(filePath); if (!source.open(QIODevice::ReadOnly) || source.size() <= 0 || source.size() > kMaxBackupBytes) return setError(QStringLiteral("backup-read-failed"));
-  const QJsonObject archive = QJsonDocument::fromJson(source.readAll()).object(); if (archive.value(QStringLiteral("format")).toString() != QLatin1String("DaliNira encrypted vault backup") || archive.value(QStringLiteral("schemaVersion")).toInt() != 1 || archive.value(QStringLiteral("kdf")).toString() != QLatin1String("PBKDF2-HMAC-SHA256") || archive.value(QStringLiteral("iterations")).toInt() != kBackupIterations) return setError(QStringLiteral("invalid-backup"));
-  QByteArray salt = decoded(archive.value(QStringLiteral("salt"))), nonce = decoded(archive.value(QStringLiteral("nonce"))), tag = decoded(archive.value(QStringLiteral("tag"))), ciphertext = decoded(archive.value(QStringLiteral("ciphertext"))), key, plain;
-  const bool decrypted = salt.size() == 16 && nonce.size() == kBackupNonceBytes && tag.size() == kBackupTagBytes && !ciphertext.isEmpty() && ciphertext.size() <= kMaxBackupBytes && backupKey(backupPassword, salt, &key) && backupCipher(false, key, nonce, ciphertext, &plain, &tag); wipe(&key); wipe(&ciphertext); if (!decrypted) { wipe(&plain); return setError(QStringLiteral("invalid-backup-password-or-file")); }
+  const QByteArray fileBytes = source.readAll(); QByteArray plain;
+  if (isDlVault(fileBytes)) {
+    bool wellFormed = false;
+    plain = openDlVault(fileBytes, backupPassword, &wellFormed);
+    if (!wellFormed) return setError(QStringLiteral("invalid-backup"));
+    if (plain.isEmpty()) return setError(QStringLiteral("invalid-backup-password-or-file"));
+  } else {
+    // Legacy JSON backups (.dalinira-vault-backup) stay importable; new backups are always .dlvault.
+    const QJsonObject archive = QJsonDocument::fromJson(fileBytes).object(); if (archive.value(QStringLiteral("format")).toString() != QLatin1String("DaliNira encrypted vault backup") || archive.value(QStringLiteral("schemaVersion")).toInt() != 1 || archive.value(QStringLiteral("kdf")).toString() != QLatin1String("PBKDF2-HMAC-SHA256") || archive.value(QStringLiteral("iterations")).toInt() != kBackupIterations) return setError(QStringLiteral("invalid-backup"));
+    QByteArray salt = decoded(archive.value(QStringLiteral("salt"))), nonce = decoded(archive.value(QStringLiteral("nonce"))), tag = decoded(archive.value(QStringLiteral("tag"))), ciphertext = decoded(archive.value(QStringLiteral("ciphertext"))), key;
+    const bool decrypted = salt.size() == 16 && nonce.size() == kBackupNonceBytes && tag.size() == kBackupTagBytes && !ciphertext.isEmpty() && ciphertext.size() <= kMaxBackupBytes && backupKey(backupPassword, salt, &key) && backupCipher(false, key, nonce, ciphertext, &plain, &tag); wipe(&key); wipe(&ciphertext); if (!decrypted) { wipe(&plain); return setError(QStringLiteral("invalid-backup-password-or-file")); }
+  }
   const QJsonObject payload = QJsonDocument::fromJson(plain).object(); wipe(&plain); const QJsonArray vaults = payload.value(QStringLiteral("vaults")).toArray(); if (payload.value(QStringLiteral("schemaVersion")).toInt() != 1 || vaults.isEmpty() || vaults.size() + entries_.size() > kMaxVaults) return setError(QStringLiteral("invalid-backup"));
   QVector<Entry> imported;
   for (const QJsonValue &value : vaults) {
@@ -290,8 +393,132 @@ bool CredentialVaultManager::importBackup(const QString &filePath, const QString
   emit changed(); return true;
 }
 bool CredentialVaultManager::save(const CredentialSecret &secret, bool *updated) { return saveToVault(activeId_, secret, updated); }
-bool CredentialVaultManager::saveToVault(const QString &id, const CredentialSecret &secret, bool *updated) { Entry *candidate = entry(id); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->save(secret, updated); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
-bool CredentialVaultManager::update(const QString &id, const CredentialSecret &secret) { QString vaultId, recordId; if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; } Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->update(recordId, secret); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
+bool CredentialVaultManager::saveToVault(const QString &id, const CredentialSecret &secret, bool *updated) {
+  Entry *candidate = entry(id);
+  if (!candidate) return setError(QStringLiteral("vault-not-found"));
+  const bool ok = candidate->vault->save(secret, updated);
+  if (!ok) {
+    lastError_ = candidate->vault->lastError();
+  } else if (!secret.category.trimmed().isEmpty()) {
+    addCategory(secret.category, id);
+  }
+  return ok;
+}
+bool CredentialVaultManager::update(const QString &id, const CredentialSecret &secret) {
+  QString vaultId, recordId;
+  if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; }
+  Entry *candidate = entry(vaultId);
+  if (!candidate) return setError(QStringLiteral("vault-not-found"));
+  const bool ok = candidate->vault->update(recordId, secret);
+  if (!ok) {
+    lastError_ = candidate->vault->lastError();
+  } else if (!secret.category.trimmed().isEmpty()) {
+    addCategory(secret.category, vaultId);
+  }
+  return ok;
+}
+bool CredentialVaultManager::moveToCategory(const QString &id, const QString &category) {
+  QString vaultId, recordId;
+  if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; }
+  Entry *candidate = entry(vaultId);
+  if (!candidate) return setError(QStringLiteral("vault-not-found"));
+  const QString clean = category.trimmed().left(60);
+  const bool ok = candidate->vault->moveToCategory(recordId, clean);
+  if (!ok) {
+    lastError_ = candidate->vault->lastError();
+  } else if (!clean.isEmpty()) {
+    addCategory(clean, vaultId);
+  }
+  return ok;
+}
+QStringList CredentialVaultManager::categories(const QString &vaultId) const {
+  const QString targetId = vaultId.isEmpty() ? activeId_ : vaultId;
+  QStringList result;
+  auto appendUnique = [&result](const QString &raw) {
+    const QString clean = raw.trimmed().left(60);
+    if (clean.isEmpty()) return;
+    for (const QString &existing : result) {
+      if (existing.compare(clean, Qt::CaseInsensitive) == 0) return;
+    }
+    result.append(clean);
+  };
+  if (!targetId.isEmpty()) {
+    QFile file(dataDirectory_ + QStringLiteral("/credential-vault/categories.json"));
+    if (file.open(QIODevice::ReadOnly)) {
+      const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+      for (const QJsonValue &v : root.value(targetId).toArray()) appendUnique(v.toString());
+    }
+    if (const Entry *candidate = entry(targetId); candidate && candidate->vault && !candidate->vault->isLocked()) {
+      for (const CredentialMetadata &meta : candidate->vault->list()) appendUnique(meta.category);
+    }
+  }
+  return result;
+}
+bool CredentialVaultManager::addCategory(const QString &name, const QString &vaultId) {
+  const QString targetId = vaultId.isEmpty() ? activeId_ : vaultId;
+  const QString clean = name.trimmed().left(60);
+  if (targetId.isEmpty() || clean.isEmpty() || !entry(targetId)) return setError(QStringLiteral("invalid-category"));
+  QStringList list = categories(targetId);
+  for (const QString &existing : list) {
+    if (existing.compare(clean, Qt::CaseInsensitive) == 0) return true;
+  }
+  list.append(clean);
+  const QString dirPath = dataDirectory_ + QStringLiteral("/credential-vault");
+  QDir().mkpath(dirPath);
+  const QString path = dirPath + QStringLiteral("/categories.json");
+  QJsonObject root;
+  if (QFile file(path); file.open(QIODevice::ReadOnly)) {
+    root = QJsonDocument::fromJson(file.readAll()).object();
+  }
+  QJsonArray arr;
+  for (const QString &item : list) arr.append(item);
+  root.insert(targetId, arr);
+  QSaveFile out(path);
+  const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
+  if (!out.open(QIODevice::WriteOnly) || !out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+      out.write(bytes) != bytes.size() || !out.commit()) {
+    return setError(QStringLiteral("write-failed"));
+  }
+  QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  emit changed();
+  return true;
+}
+bool CredentialVaultManager::removeCategory(const QString &name, const QString &vaultId) {
+  const QString targetId = vaultId.isEmpty() ? activeId_ : vaultId;
+  const QString clean = name.trimmed();
+  if (targetId.isEmpty() || clean.isEmpty()) return setError(QStringLiteral("invalid-category"));
+  Entry *candidate = entry(targetId);
+  if (!candidate) return setError(QStringLiteral("vault-not-found"));
+  if (candidate->vault && !candidate->vault->isLocked()) {
+    for (const CredentialMetadata &meta : candidate->vault->list()) {
+      if (meta.category.compare(clean, Qt::CaseInsensitive) == 0) {
+        if (!candidate->vault->moveToCategory(meta.id, {})) {
+          lastError_ = candidate->vault->lastError();
+          return false;
+        }
+      }
+    }
+  }
+  const QString path = dataDirectory_ + QStringLiteral("/credential-vault/categories.json");
+  QJsonObject root;
+  if (QFile file(path); file.open(QIODevice::ReadOnly)) {
+    root = QJsonDocument::fromJson(file.readAll()).object();
+  }
+  QJsonArray next;
+  for (const QJsonValue &v : root.value(targetId).toArray()) {
+    const QString item = v.toString().trimmed();
+    if (!item.isEmpty() && item.compare(clean, Qt::CaseInsensitive) != 0) next.append(item);
+  }
+  root.insert(targetId, next);
+  QSaveFile out(path);
+  const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
+  if (out.open(QIODevice::WriteOnly) && out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+      out.write(bytes) == bytes.size() && out.commit()) {
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  }
+  emit changed();
+  return true;
+}
 bool CredentialVaultManager::changeMasterPassword(const QString &currentPassword, const QString &nextPassword) { Entry *candidate = activeEntry(); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->changeMasterPassword(currentPassword, nextPassword); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
 bool CredentialVaultManager::remove(const QString &id) { QString vaultId, recordId; if (!splitId(id, &vaultId, &recordId)) { vaultId = activeId_; recordId = id; } Entry *candidate = entry(vaultId); if (!candidate) return setError(QStringLiteral("vault-not-found")); const bool ok = candidate->vault->remove(recordId); if (!ok) lastError_ = candidate->vault->lastError(); return ok; }
 bool CredentialVaultManager::hasRecoveryKey(const QString &vaultId) const { const Entry *candidate = entry(vaultId); return candidate && candidate->vault && candidate->vault->hasRecoveryKey(); }
@@ -307,23 +534,55 @@ QVector<VaultMetadata> CredentialVaultManager::vaultsForOrigin(const QUrl &url) 
   if (origin.isEmpty()) return result;
   for (const Entry &candidate : entries_) {
     if (!candidate.vault || !candidate.vault->exists()) continue;
-    if (candidate.vault->isLocked()) {
-      result.append({candidate.id, candidate.name, true});
-      continue;
-    }
-    if (candidate.vault->hasOrigin(origin)) {
-      result.append({candidate.id, candidate.name, candidate.vault->isLocked()});
+    // A locked vault is offered (for "unlock and fill") only when its salted
+    // origin hint says it holds a login for this site; an unlocked vault only
+    // when it really does.
+    const bool locked = candidate.vault->isLocked();
+    if (locked ? candidate.vault->hasOriginHint(origin) : candidate.vault->hasOrigin(origin)) {
+      result.append({candidate.id, candidate.name, locked});
     }
   }
   return result;
 }
 bool CredentialVaultManager::hasMatchingCredential(const QUrl &url) const {
   if (!exists()) return false;
+  return !vaultsForOrigin(url).isEmpty();
+}
+
+QString CredentialVaultManager::maskIdentity(const QString &value) {
+  // Partially masks an account identifier so it is recognizable to the owner
+  // but not readable over the shoulder, in screenshots or screen shares:
+  //   muhannetturkmen12@gmail.com -> mu••••••12@g••••.com
+  //   johndoe                     -> jo••••e
+  const auto maskPart = [](const QString &part, int keepStart, int keepEnd) {
+    const int n = part.size();
+    if (n <= 2) return QString(qMax(n, 1), QChar(0x2022));
+    keepStart = qMin(keepStart, n - 1);
+    keepEnd = qMin(keepEnd, qMax(0, n - keepStart - 1));
+    const int hidden = qMax(3, n - keepStart - keepEnd);
+    return part.left(keepStart) + QString(qMin(hidden, 8), QChar(0x2022)) + part.right(keepEnd);
+  };
+  const QString v = value.trimmed();
+  if (v.isEmpty()) return {};
+  const int at = v.indexOf(QLatin1Char('@'));
+  if (at > 0 && at < v.size() - 1) {
+    const QString local = v.left(at);
+    const QString domain = v.mid(at + 1);
+    const int dot = domain.lastIndexOf(QLatin1Char('.'));
+    const QString domainName = dot > 0 ? domain.left(dot) : domain;
+    const QString tld = dot > 0 ? domain.mid(dot) : QString();
+    return maskPart(local, 2, local.size() > 6 ? 2 : 0) + QLatin1Char('@') +
+           maskPart(domainName, 1, 0) + tld;
+  }
+  return maskPart(v, 2, v.size() > 6 ? 1 : 0);
+}
+
+bool CredentialVaultManager::hasSavedOriginForUi(const QUrl &url) const {
+  if (!exists()) return false;
   const QString origin = canonicalHttpsOrigin(url);
   if (origin.isEmpty()) return false;
   for (const Entry &candidate : entries_) {
-    if (candidate.vault && candidate.vault->exists() &&
-        (candidate.vault->isLocked() || candidate.vault->hasOrigin(origin))) {
+    if (candidate.vault && candidate.vault->exists() && candidate.vault->hasOriginHint(origin)) {
       return true;
     }
   }

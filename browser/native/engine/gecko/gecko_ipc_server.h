@@ -115,6 +115,9 @@ class GeckoIpcServer : public QObject {
   bool supportsPageTools() const { return authenticated_ && pageTools_; }
   // User-approved login form autofill (login-fill-v1).
   bool supportsLoginFill() const { return authenticated_ && loginFill_; }
+  // Login form detection & submission capture (login-capture-v1).
+  void setLoginCaptureEnabled(bool enabled) { if (!authenticated_) loginCaptureRequested_ = enabled; }
+  bool supportsLoginCapture() const { return authenticated_ && loginCapture_; }
   // Private display windows (private-windows-v1, with multi-window-v1).
   bool supportsPrivateWindows() const { return authenticated_ && privateWindows_; }
   bool supportsLifecycleFreeze() const { return lifecycleFreeze_; }
@@ -275,6 +278,8 @@ class GeckoIpcServer : public QObject {
   bool audioEffects_ = false;
   bool pageTools_ = false;
   bool loginFill_ = false;
+  bool loginCapture_ = false;
+  bool loginCaptureRequested_ = true;
   bool privateWindows_ = false;
   bool lifecycleFreeze_ = false;
   bool lifecycleDiscard_ = false;

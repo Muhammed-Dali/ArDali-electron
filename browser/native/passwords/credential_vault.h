@@ -24,6 +24,7 @@ struct CredentialMetadata {
   QString iconPngBase64;
   QString vaultId;
   QString vaultName;
+  QString category;
 };
 
 struct CredentialSecret {
@@ -31,10 +32,11 @@ struct CredentialSecret {
   QString username;
   QString password;
   QString iconPngBase64;
+  QString category;
 
   CredentialSecret() = default;
-  CredentialSecret(const QString &o, const QString &u, const QString &p, const QString &icon = {})
-      : origin(o), username(u), password(p), iconPngBase64(icon) {}
+  CredentialSecret(const QString &o, const QString &u, const QString &p, const QString &icon = {}, const QString &cat = {})
+      : origin(o), username(u), password(p), iconPngBase64(icon), category(cat) {}
   CredentialSecret(const CredentialSecret &) = default;
   CredentialSecret(CredentialSecret &&) noexcept = default;
   CredentialSecret &operator=(const CredentialSecret &) = default;
@@ -51,6 +53,7 @@ struct CredentialSecret {
     origin.fill(QChar());
     origin.clear();
     iconPngBase64.clear();
+    category.clear();
   }
 };
 
@@ -76,6 +79,7 @@ class CredentialVault final : public QObject {
   void lock();
   bool save(const CredentialSecret &secret, bool *updated = nullptr);
   bool update(const QString &id, const CredentialSecret &secret);
+  bool moveToCategory(const QString &id, const QString &category);
   bool changeMasterPassword(const QString &currentPassword, const QString &nextPassword);
   // Recovery key ("forgot master password"). The data key is wrapped a second
   // time with a random 160-bit recovery key (shown to the user once, as
@@ -95,6 +99,9 @@ class CredentialVault final : public QObject {
   bool reveal(const QString &id, CredentialSecret *secret) const;
   QVector<CredentialMetadata> forOrigin(const QUrl &url) const;
   bool hasOrigin(const QString &origin) const;
+  // Salted locked-vault origin hint for UI gating (never leaks plaintext
+  // domains on disk; returns false for unsaved sites even while locked).
+  bool hasOriginHint(const QString &origin) const;
 
   int schemaVersion() const;
   bool isDeviceBound() const;
@@ -135,6 +142,8 @@ class CredentialVault final : public QObject {
   qint64 nowEpochMs() const;
 
   QString originToken(const QString &canonicalOrigin) const;
+  QString originHintToken(const QString &canonicalOrigin) const;
+  void rebuildOriginIndexes();
   void loadOriginIndex();
   void persistOriginIndex();
   void clearPersistedOriginIndex();
@@ -168,6 +177,8 @@ class CredentialVault final : public QObject {
   mutable QByteArray dataKey_;
   QVector<Record> records_;
   mutable QSet<QString> storedOriginHashes_;
+  QByteArray originHintSalt_;
+  mutable QSet<QString> storedOriginHintHashes_;
   mutable int failedUnlocks_ = 0;
   mutable qint64 cooldownExpiryEpochMs_ = 0;
   mutable std::chrono::steady_clock::time_point cooldownExpirySteady_{};
@@ -175,6 +186,6 @@ class CredentialVault final : public QObject {
   std::function<qint64()> timeProvider_;
   mutable qint64 lastActivityMs_ = 0;
   mutable QRecursiveMutex mutex_;
-  int autoLockTimeoutMs_ = 5 * 60 * 1000;
+  int autoLockTimeoutMs_ = 60 * 1000;
   QTimer *idleTimer_ = nullptr;
 };

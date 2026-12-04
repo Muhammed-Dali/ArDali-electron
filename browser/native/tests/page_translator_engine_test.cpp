@@ -37,6 +37,12 @@ class StubEngineView final : public dalinira::engine::EngineView {
     if (script.contains(QStringLiteral("runtime.reset()"))) return callback(QStringLiteral(R"({"ok":true})"));
     if (script.contains(QStringLiteral("extractNodes(")) && emptyNodes)
       return callback(QStringLiteral(R"({"nodes":[]})"));
+    if (script.contains(QStringLiteral("extractNodes(")) && nodeCount > 0) {
+      QString nodes;
+      for (int i = 0; i < nodeCount; ++i)
+        nodes += QStringLiteral("%1{\"id\":%2,\"text\":\"Line %2\",\"type\":\"\",\"attr\":\"\"}").arg(i ? "," : "").arg(i);
+      return callback(QStringLiteral("{\"nodes\":[%1]}").arg(nodes));
+    }
     if (!script.contains(QStringLiteral("detect()"))) return callback(QVariant());
     ++detects;
     if (deferDetect) { pendingDetect = std::move(callback); return; }
@@ -54,6 +60,7 @@ class StubEngineView final : public dalinira::engine::EngineView {
   int scripts = 0;
   int detects = 0;
   bool emptyNodes = false;
+  int nodeCount = 0;
   bool deferDetect = false;
   bool deferOperations = false;
   std::function<void(const QVariant &)> pendingDetect;
@@ -262,6 +269,24 @@ int main(int argc, char *argv[]) {
     const auto states = spy.states;
     acknowledge(QStringLiteral(R"({"ok":true})"));
     assert(translator.state() == PageTranslator::State::Idle && spy.states == states && spy.finishedTrue == 1);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[10] A large page whose batches all fail: one error, bounded retries, no re-entrancy crash..." << std::endl;
+    StubEngineView view;
+    view.answer = DetectAnswer::English;
+    view.nodeCount = 1000;  // 25 batches of 40
+    PageTranslator translator(&view, &service);
+    Spy spy; spy.watch(&translator);
+    translator.detectLanguage();
+    assert(translator.state() == PageTranslator::State::Detected);
+    service.setEnabled(false);  // every batch now fails synchronously
+    translator.translatePage(QStringLiteral("tr"));
+    assert(translator.state() == PageTranslator::State::Error);
+    assert(spy.finishedFalse == 1 && spy.finishedTrue == 0);
+    assert(spy.error == I18n::text(QStringLiteral("translate.disabled_in_settings")));
+    service.setEnabled(true);
     std::cout << "[PASS]" << std::endl;
   }
 

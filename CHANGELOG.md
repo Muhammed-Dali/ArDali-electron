@@ -2,6 +2,23 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.0.1] - 2026-12-05
+
+### Fixed
+
+- Arch binary packages (`dalinira-bin`, pacman repository `dalinira`) are built from the Arch source recipe with the native Wayland transport (`dalinira-browser-<version>-arch-x86_64.tar.zst`); in 9.0.0 they repacked the Debian 12 archive, which has no native Wayland, so Tor tabs could not start. The Arch build now requires the transport and the package checks fail without it.
+- Lang Password: login forms with hidden decoy fields (GitHub) are detected; the key appears on field click, not on page load; no fill offer without a saved login or when already signed in; save prompt only after submit; masked account names; the inline key unlocks and fills in one step; specific unlock error messages.
+- Tor popup: fixed size while connecting; shows why Tor is unavailable on X11/XWayland instead of silently switching off.
+- Smart Quick Access overlays are smooth and translucent on X11/XWayland.
+- Custom search engines show their site icon in the address bar suggestions.
+
+### Changed
+
+- Lang Password vault backups use the binary, encrypted `.dlvault` format (AES-256-GCM, scrypt, padded) with its own MIME type and file icon; old backups still import. New backup, import and re-authentication dialogs.
+- Lang Password auto-lock defaults to 60 seconds, adjustable up to 3 minutes.
+- When Tor reaches 100%, one Tor tab opens automatically; Tor tabs use the tab accent line in Tor colour.
+- Settings show search engine icons and fetch the icon of an added engine.
+
 ## [9.0.0] - 2026-12-03
 
 ### Changed

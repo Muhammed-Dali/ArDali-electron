@@ -6,7 +6,7 @@ on:
       release_tag:
         description: Published release to submit as dalinira-bin
         required: true
-        default: v9.0.0
+        default: v9.0.1
         type: string
 
 permissions:
@@ -41,16 +41,16 @@ jobs:
           recipe_dir="packaging/aur/${AUR_PACKAGE}"
           test "$(sed -n 's/^pkgname=//p' "${recipe_dir}/PKGBUILD")" = "${AUR_PACKAGE}"
           test "$(sed -n 's/^pkgver=//p' "${recipe_dir}/PKGBUILD")" = "${version}"
-          archive="dalinira-browser-${version}-linux-x86_64.tar.zst"
+          archive="dalinira-browser-${version}-arch-x86_64.tar.zst"
           gh release download "${RELEASE_TAG}" --pattern "${archive}" --pattern SHA256SUMS --dir "${RUNNER_TEMP}"
           checksum_line="$(cd "${RUNNER_TEMP}" && sha256sum -- "${archive}")"
           grep -Fx -- "${checksum_line}" "${RUNNER_TEMP}/SHA256SUMS"
           checksum="${checksum_line%% *}"
           cp "${recipe_dir}/PKGBUILD" "${RUNNER_TEMP}/PKGBUILD"
           cp "${recipe_dir}/.SRCINFO" "${RUNNER_TEMP}/.SRCINFO"
-          # One source: the portable archive (it carries the Gecko runtime).
-          sed -i "s/^sha256sums=('UNSET-reviewed-portable-archive-sha256')$/sha256sums=('${checksum}')/" "${RUNNER_TEMP}/PKGBUILD"
-          sed -i "s/sha256sums = UNSET-reviewed-portable-archive-sha256$/sha256sums = ${checksum}/" "${RUNNER_TEMP}/.SRCINFO"
+          # One source: the Arch Native Wayland archive (it carries the Gecko runtime).
+          sed -i "s/^sha256sums=('UNSET-reviewed-arch-archive-sha256')$/sha256sums=('${checksum}')/" "${RUNNER_TEMP}/PKGBUILD"
+          sed -i "s/sha256sums = UNSET-reviewed-arch-archive-sha256$/sha256sums = ${checksum}/" "${RUNNER_TEMP}/.SRCINFO"
           grep -F "pkgver = ${version}" "${RUNNER_TEMP}/.SRCINFO"
           grep -Fx "pkgbase = ${AUR_PACKAGE}" "${RUNNER_TEMP}/.SRCINFO"
           test "$(sed -n 's/^pkgname = //p' "${RUNNER_TEMP}/.SRCINFO")" = "${AUR_PACKAGE}"

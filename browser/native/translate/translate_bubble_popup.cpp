@@ -384,6 +384,7 @@ void TranslateBubblePopup::updateUi() {
     return;
   }
 
+  statusLabel_->setToolTip(QString());
   switch (translator_->state()) {
     case PageTranslator::State::Idle:
     case PageTranslator::State::Detected:
@@ -430,6 +431,8 @@ void TranslateBubblePopup::updateUi() {
       } else {
         statusLabel_->setText(I18n::text(QStringLiteral("translate.error_short")));
       }
+      // The short label fits the bubble; the hover text says what failed.
+      statusLabel_->setToolTip(err);
       statusLabel_->setStyleSheet(QStringLiteral("color: #f28b82; font-size: 11px;"));
       openSettingsBtn_->show();
       sourceLangBtn_->setEnabled(true);
